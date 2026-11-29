@@ -1089,12 +1089,12 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
   let titleHits = [];
   for (let i = 0; i < 20 && titleHits.length < 2; i++) {
     await sleep(700);
-    titleHits = await alice.ok('GET', `/api/workspaces/${wsx.id}/search?titles=1&q=${encodeURIComponent(`alpha`)}`);
+    titleHits = await alice.ok('GET', `/api/workspaces/${wsx.id}/search?source=titles&q=${encodeURIComponent(`alpha`)}`);
   }
   assert.equal(titleHits.filter((h) => h.title.includes(run)).length, 2, 'titles are found anywhere in the title');
-  const pct = await alice.ok('GET', `/api/workspaces/${wsx.id}/search?titles=1&q=${encodeURIComponent('100%')}`);
+  const pct = await alice.ok('GET', `/api/workspaces/${wsx.id}/search?source=titles&q=${encodeURIComponent('100%')}`);
   assert.deepEqual(pct.map((h) => h.title), [`100% Alpha ${run}`], 'a % in the search is just a character');
-  assert.equal((await alice.ok('GET', `/api/workspaces/${wsx.id}/search?titles=1&q=${encodeURIComponent('%')}`)).filter((h) => h.title.includes(run)).length, 1, 'and so is a bare %');
+  assert.equal((await alice.ok('GET', `/api/workspaces/${wsx.id}/search?source=titles&q=${encodeURIComponent('%')}`)).filter((h) => h.title.includes(run)).length, 1, 'and so is a bare %');
   t1.close(); t2.close();
   await alice.ok('PUT', settings, { treeLazyOver: null });
   assert.equal((await treeOf()).partial, false, 'a small workspace sends everything');

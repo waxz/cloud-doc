@@ -39,7 +39,7 @@ Files and page history live in **WebDAV storage** that people own (cloud-drive, 
 <td valign="top">
 
 ### 💬 Comments that work
-Select text, pick a colour, and you have a **highlight**. Add words and it becomes a thread. A separate **discussion** panel handles the page as a whole, with `@mentions`, `#tags`, tables and links.
+Select text and choose **Take note** to write a shared note anchored to that passage, or pick a colour for a quick **highlight**. Collaborators can reply in the same thread. A separate **discussion** panel handles the page as a whole, with `@mentions`, `#tags`, tables and links.
 
 </td>
 <td valign="top">
@@ -138,9 +138,9 @@ A phone-first layout (slide-out page tree, bottom-sheet panels), a hideable page
 | | |
 | --- | --- |
 | **Editing** | Real-time collaboration with live cursors · block editor · tables, code, LaTeX · inline PDFs that fit the page, with zoom, fit and page-jump tools (and highlights drawn on them), images, video, audio · undo/redo of your own changes · `Ctrl+S` versions · outline and word count |
-| **Comments** | Highlights (4 shapes, 7 colours) in page order and a page-level discussion by thread · replies, resolve, search · rich text with links, tables and images · `@members` and `#tags` as filters · links that jump to the highlighted text |
+| **Comments** | Shared notes anchored to selected passages · highlights (4 shapes, 7 colours) in page order and a page-level discussion by thread · replies, resolve, search · rich text with links, tables and images · `@members` and `#tags` as filters · links that jump to the highlighted text |
 | **Files** | Workspace-level files shared between pages · usage tracking · warnings before deleting something in use · delete-with-the-page choice |
-| **Layout** | Article (serif) page style · drag blocks side by side into columns, drag to resize · picture sizes · one reading width everywhere · columns stack on phones |
+| **Layout** | Article (serif) page style with per-browser text size and line spacing controls · drag blocks side by side into columns, drag to resize · picture sizes · one reading width everywhere · columns stack on phones |
 | **Structure** | Workspaces → projects → nested pages · collapsible projects · drag and drop · emoji icons · favorites · roles per project (viewer, commenter, editor, admin) · **read-only projects** |
 | **Sharing** | Links for view, comment or edit, with subpages and expiry · view links publish a page without sign-in |
 | **History** | Automatic and named versions, preview and restore, kept in your storage |

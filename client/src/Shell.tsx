@@ -20,6 +20,7 @@ import { useDisclosure, useMediaQuery } from '@mantine/hooks';
 import {
   IconChevronDown,
   IconChevronRight,
+  IconAffiliate,
   IconLock,
   IconLogout,
   IconMoon,
@@ -40,10 +41,11 @@ import { WorkspaceForm } from './WorkspaceForm';
 import { AdminPanel, Loading, OnceOpened, PageView, ProjectSettings, UserSettings, WorkspaceFiles, WorkspaceSettings } from './lazy';
 import { getFavorites, requestFind } from './util';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, atLeast, type DeletePreview, type Me, type Page, type Project, type SearchHit, type Workspace } from './api';
+import { api, atLeast, type DeletePreview, type Me, type Page, type Project, type SearchHit, type SearchResult, type Workspace } from './api';
 import { PageTree } from './PageTree';
 import { href, navigate } from './route';
 import { colorFor, errorText, pollWhenVisible } from './util';
+import { GraphPanel } from './GraphPanel';
 
 interface Props {
   me: Me;
@@ -89,10 +91,13 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
   const [pages, setPages] = useState<Record<string, Page[]>>({});
   const [query, setQuery] = useState('');
   // Search either the words inside pages (on the server) or just page titles (instant, here, no request).
-  const [searchMode, setSearchMode] = useState<'text' | 'title'>(() => {
-    try { return localStorage.getItem('cloud-doc-search-mode') === 'title' ? 'title' : 'text'; } catch { return 'text'; }
+  const [searchMode, setSearchMode] = useState<'all' | 'pages' | 'comments' | 'titles'>(() => {
+    try {
+      const saved = localStorage.getItem('cloud-doc-search-mode');
+      return saved === 'title' || saved === 'titles' ? 'titles' : saved === 'pages' || saved === 'comments' || saved === 'all' ? saved : 'all';
+    } catch { return 'all'; }
   });
-  const pickSearchMode = (mode: 'text' | 'title') => {
+  const pickSearchMode = (mode: 'all' | 'pages' | 'comments' | 'titles') => {
     setSearchMode(mode);
     try { localStorage.setItem('cloud-doc-search-mode', mode); } catch { /* not remembered */ }
   };
@@ -125,8 +130,9 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
       window.removeEventListener('keydown', onKey);
     };
   }, []);
-  const [hits, setHits] = useState<SearchHit[] | null>(null);
+  const [hits, setHits] = useState<SearchResult[] | null>(null);
   const [wsSettings, setWsSettings] = useState(false);
+  const [graphOpen, setGraphOpen] = useState(false);
   const [projectDialog, setProjectDialog] = useState<{ project: Project | null } | null>(null);
   const [newWorkspace, setNewWorkspace] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
@@ -197,8 +203,9 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
 
 
   useEffect(() => {
-    if (!query.trim() || searchMode === 'title') return setHits(null);
-    const t = setTimeout(() => api.search(wid, query).then(setHits, (e) => onError(errorText(e))), 200);
+    if (!query.trim() || searchMode === 'titles') return setHits(null);
+    const source = searchMode === 'comments' ? 'comments' : searchMode === 'pages' ? 'pages' : 'all';
+    const t = setTimeout(() => api.search(wid, query, source).then(setHits, (e) => onError(errorText(e))), 200);
     return () => clearTimeout(t);
   }, [query, searchMode, wid, onError]);
 
@@ -283,15 +290,15 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
   // A workspace too big to hold whole in the browser looks titles up on the server instead.
   const [serverTitleHits, setServerTitleHits] = useState<SearchHit[] | null>(null);
   useEffect(() => {
-    if (!partial || searchMode !== 'title' || !query.trim()) return setServerTitleHits(null);
-    const t = setTimeout(() => api.search(wid, query, true).then(setServerTitleHits, (e) => onError(errorText(e))), 200);
+    if (!partial || searchMode !== 'titles' || !query.trim()) return setServerTitleHits(null);
+    const t = setTimeout(() => api.search(wid, query, 'titles').then((items) => setServerTitleHits(items.filter((hit): hit is SearchHit => hit.kind !== 'comment' && hit.kind !== 'discussion')), (e) => onError(errorText(e))), 200);
     return () => clearTimeout(t);
   }, [partial, searchMode, query, wid, onError]);
 
   // Title search: matching pages across the workspace, each with the pages above it, found without asking the server.
   const titleHits = useMemo(() => {
     const q = query.trim().toLocaleLowerCase();
-    if (searchMode !== 'title' || !q) return null;
+    if (searchMode !== 'titles' || !q) return null;
     if (partial) {
       return (serverTitleHits ?? []).map((h) => ({
         page: { id: h.id, project_id: h.project_id, parent_id: null, title: h.title, icon: (h as { icon?: string }).icon ?? '', position: 0, updated_at: 0 } as Page,
@@ -308,6 +315,11 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
     return all.filter((p) => (p.title || 'Untitled').toLocaleLowerCase().includes(q)).slice(0, 50).map((p) => ({ page: p, trail: trail(p) }));
   }, [query, searchMode, pages, projectName, partial, serverTitleHits]);
   const linkFor = useCallback((id: string) => href.workspace(wid, id), [wid]);
+  const openGraphTarget = (id: string, threadId?: string) => {
+    navigate(href.workspace(wid, id, threadId));
+    setGraphOpen(false);
+    nav.close();
+  };
   const showSidebar = (
     <Tooltip label="Show sidebar (Ctrl+\)">
       <ActionIcon variant="subtle" color="gray" size="lg" aria-label="Show sidebar" onClick={() => hideNav(false)}><IconLayoutSidebarLeftExpand size={18} /></ActionIcon>
@@ -371,11 +383,14 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
             <Button variant="subtle" color="gray" size="compact-sm" justify="flex-start" leftSection={<IconPaperclip size={15} />} onClick={() => setFilesOpen(true)} aria-label="Workspace files">
               Files
             </Button>
+            <Button variant="subtle" color="gray" size="compact-sm" justify="flex-start" leftSection={<IconAffiliate size={15} />} onClick={() => setGraphOpen(true)} aria-label="Open knowledge graph">
+              Graph
+            </Button>
           </Group>
           <TextInput
             mt={6}
             size="sm"
-            placeholder={searchMode === 'title' ? 'Find a page by title  (Ctrl K)' : 'Search pages  (Ctrl K)'}
+            placeholder={searchMode === 'titles' ? 'Find a page by title  (Ctrl K)' : searchMode === 'comments' ? 'Search comments & discussion  (Ctrl K)' : searchMode === 'pages' ? 'Search articles  (Ctrl K)' : 'Search workspace  (Ctrl K)'}
             ref={searchInput}
             leftSection={<IconSearch size={15} />}
             value={query}
@@ -388,8 +403,8 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
             size="xs"
             fullWidth
             value={searchMode}
-            onChange={(v) => pickSearchMode(v as 'text' | 'title')}
-            data={[{ value: 'text', label: 'Text' }, { value: 'title', label: 'Titles' }]}
+            onChange={(v) => pickSearchMode(v as 'all' | 'pages' | 'comments' | 'titles')}
+            data={[{ value: 'all', label: 'All' }, { value: 'pages', label: 'Pages' }, { value: 'comments', label: 'Comments' }, { value: 'titles', label: 'Titles' }]}
             aria-label="What to search"
           />
         </AppShell.Section>
@@ -412,25 +427,45 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
                 </Text>
               )}
               {hits.map((h) => (
-                <div key={h.id} className={`hit${h.id === pageId ? ' is-active' : ''}`}>
-                  <div className="hit-title" onClick={() => open(h.id, true)}>{h.title || 'Untitled'} <span className="hit-project">· {projectName[h.project_id]}</span></div>
-                  {h.matches.length > 0 ? h.matches.map((m) => (
-                    <div
-                      key={m.n}
-                      className="hit-match"
-                      title="Jump to this match"
-                      onClick={() => {
-                        requestFind({ pageId: h.id, words: query.split(/\s+/).filter(Boolean), n: m.n, before: m.before, text: m.text });
-                        open(h.id, true);
-                      }}
-                    >
-                      <span className="hit-before">…{m.before}</span><mark>{m.text}</mark><span className="hit-after">{m.after}…</span>
-                    </div>
-                  )) : (
-                    // Title-only match: the page text has nothing to show.
-                    <div className="hit-snippet" dangerouslySetInnerHTML={{ __html: escapeSnippet(h.snippet) }} />
-                  )}
-                </div>
+                h.kind === 'page' ? (
+                  <div key={h.id} className={`hit${h.id === pageId ? ' is-active' : ''}`}>
+                    <div className="hit-title" onClick={() => open(h.id, true)}>{h.title || 'Untitled'} <span className="hit-project">· {projectName[h.project_id]}</span></div>
+                    {h.matches.length > 0 ? h.matches.map((m) => (
+                      <div
+                        key={m.n}
+                        className="hit-match"
+                        title="Jump to this match"
+                        onClick={() => {
+                          requestFind({ pageId: h.id, words: query.split(/\s+/).filter(Boolean), n: m.n, before: m.before, text: m.text });
+                          open(h.id, true);
+                        }}
+                      >
+                        <span className="hit-before">…{m.before}</span><mark>{m.text}</mark><span className="hit-after">{m.after}…</span>
+                      </div>
+                    )) : (
+                      <div className="hit-snippet" dangerouslySetInnerHTML={{ __html: escapeSnippet(h.snippet) }} />
+                    )}
+                  </div>
+                ) : (
+                  <div
+                    key={`${h.kind}-${h.thread_id}`}
+                    className="hit hit-annotation"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => openGraphTarget(h.page_id, h.thread_id)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        openGraphTarget(h.page_id, h.thread_id);
+                      }
+                    }}
+                  >
+                    <div className="hit-title">{h.kind === 'comment' ? 'Passage note' : 'Discussion'} · {h.title || 'Untitled'}</div>
+                    <div className="hit-project">{h.author_name} · {projectName[h.project_id]}</div>
+                    {h.quote && <div className="hit-snippet">“{h.quote}”</div>}
+                    <div className="hit-snippet">{h.snippet}</div>
+                  </div>
+                )
               ))}
             </Stack>
           ) : (
@@ -624,6 +659,9 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
       <OnceOpened open={!!userSettings}><UserSettings opened={!!userSettings} tab={userSettings ?? 'profile'} onClose={() => setUserSettings(null)} onChanged={onMeChanged} onError={onError} /></OnceOpened>
       {me.user.role === 'admin' && <OnceOpened open={admin}><AdminPanel me={me.user} opened={admin} onClose={() => setAdmin(false)} onError={onError} /></OnceOpened>}
       <OnceOpened open={filesOpen}><WorkspaceFiles workspaceId={wid} opened={filesOpen} onClose={() => setFilesOpen(false)} me={me.user} pageId={pageId ?? null} canInsert={!!pageId} onOpenPage={(id) => open(id)} onError={onError} /></OnceOpened>
+      <Modal opened={graphOpen} onClose={() => setGraphOpen(false)} title="Workspace knowledge graph" size="min(1100px, 94vw)" centered>
+        <GraphPanel wid={wid} onOpenPage={openGraphTarget} />
+      </Modal>
       <DeletePageDialog page={deleting?.page ?? null} preview={deleting?.preview ?? null} onCancel={() => setDeleting(null)} onConfirm={confirmDelete} />
     </AppShell>
   );

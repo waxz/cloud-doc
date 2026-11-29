@@ -152,11 +152,11 @@ export async function deletePage(req: Request, env: Env, u: User | null, id: str
 
 // ---------- search ----------
 
-export async function search(env: Env, u: User | null, wid: string, q: string, titlesOnly = false): Promise<Response> {
+export async function search(env: Env, u: User | null, wid: string, q: string, source = 'all'): Promise<Response> {
   const user = requireUser(u);
   await requireWorkspace(env, user, wid);
   const visible = (await visibleProjects(env, user, wid)).map((p) => p.id);
-  if (titlesOnly) {
+  if (source === 'titles') {
     // Page titles only, matched anywhere in the title (the sidebar's "Titles" filter when the tree is too big to hold in the browser).
     const needle = q.trim().replace(/[\\%_]/g, (c) => `\\${c}`);
     if (!needle || visible.length === 0) return json([]);
@@ -167,25 +167,170 @@ export async function search(env: Env, u: User | null, wid: string, q: string, t
     )
       .bind(JSON.stringify(visible), `%${needle}%`)
       .all<{ id: string; project_id: string; title: string; icon: string }>();
-    return json(results.map((r) => ({ ...r, snippet: '', matches: [] })));
+    return json(results.map((r) => ({ ...r, kind: 'page', snippet: '', matches: [] })));
   }
+  const searchComments = source === 'comments';
   // Each word becomes a quoted prefix term, so user input can't break the FTS5 syntax.
   const terms = q
     .split(/\s+/)
     .filter(Boolean)
     .map((t) => `"${t.replace(/"/g, '""')}"*`);
   if (terms.length === 0 || visible.length === 0) return json([]);
-  const { results } = await env.DB.prepare(
+  const pageRows = searchComments ? null : await env.DB.prepare(
     `SELECT page_id AS id, project_id, title, snippet(pages_fts, 3, '<mark>', '</mark>', '…', 12) AS snippet, body
      FROM pages_fts WHERE pages_fts MATCH ? AND project_id IN (${visible.map(() => '?').join(',')})
      ORDER BY rank LIMIT 20`
   )
     .bind(terms.join(' '), ...visible)
     .all<{ id: string; project_id: string; title: string; snippet: string; body: string }>();
+  const results = pageRows?.results ?? [];
   const words = q.split(/\s+/).filter(Boolean).map(fold);
   // Finding the matches reads each page's whole text: do it for the best few only, and cap how much
   // of a long page is read, to stay inside the Free plan's CPU time per request.
-  return json(results.map(({ body, ...hit }, index) => ({ ...hit, matches: index < 10 ? findMatches(body.slice(0, 200_000), words) : [] })));
+  const pageHits = searchComments ? [] : results.map(({ body, ...hit }, index) => ({
+    ...hit,
+    kind: 'page' as const,
+    matches: index < 10 ? findMatches(body.slice(0, 200_000), words) : [],
+  }));
+  const commentHits = source === 'pages' ? [] : await searchCommentThreads(env, user.id, visible, q);
+  return json([...pageHits, ...commentHits]);
+}
+
+interface SearchCommentHit {
+  kind: 'comment' | 'discussion';
+  thread_id: string;
+  page_id: string;
+  project_id: string;
+  title: string;
+  author_name: string;
+  snippet: string;
+  quote: string | null;
+  created_at: number;
+}
+
+async function searchCommentThreads(env: Env, userId: string, projects: string[], query: string): Promise<SearchCommentHit[]> {
+  const words = query.trim().split(/\s+/).filter(Boolean).slice(0, 8);
+  if (!words.length || !projects.length) return [];
+  const like = (word: string) => `%${word.replace(/[\\%_]/g, (c) => `\\${c}`).toLocaleLowerCase()}%`;
+  const conditions = words.map(() => "lower(m.body || ' ' || COALESCE(root.quote, '')) LIKE ? ESCAPE '\\'").join(' AND ');
+  const { results } = await env.DB.prepare(
+    `SELECT root.id AS thread_id, root.page_id, p.project_id, p.title, root.author_name, root.quote,
+            substr(m.body, 1, 240) AS snippet, MAX(m.created_at) AS created_at
+     FROM comments root
+     JOIN pages p ON p.id = root.page_id
+     JOIN comments m ON m.thread_id = root.id
+     WHERE root.id = root.thread_id
+       AND p.project_id IN (SELECT value FROM json_each(?1))
+       AND (root.visibility = 'public' OR root.author_id = ?2 OR (root.visibility = 'mentioned' AND instr(root.visible_to_json, '"' || ?2 || '"') > 0))
+       AND (m.visibility = 'public' OR m.author_id = ?2 OR (m.visibility = 'mentioned' AND instr(m.visible_to_json, '"' || ?2 || '"') > 0))
+       AND ${conditions}
+     GROUP BY root.id
+     ORDER BY created_at DESC LIMIT 30`
+  ).bind(JSON.stringify(projects), userId, ...words.map(like)).all<Omit<SearchCommentHit, 'kind'> & { quote: string | null }>();
+  return results.map((item) => ({ ...item, kind: item.quote ? 'comment' : 'discussion' }));
+}
+
+export interface GraphNode {
+  id: string;
+  kind: 'article' | 'comment' | 'discussion' | 'keyword';
+  label: string;
+  pageId?: string;
+  threadId?: string;
+}
+
+export interface GraphEdge {
+  source: string;
+  target: string;
+  kind: 'references' | 'annotates' | 'tagged';
+}
+
+const GRAPH_PAGE_LIMIT = 200;
+const GRAPH_THREAD_LIMIT = 300;
+const GRAPH_EDGE_LIMIT = 2000;
+const GRAPH_KEYWORD_LIMIT = 200;
+
+/** A bounded, access-filtered workspace graph for article links, tags, and annotation threads. */
+export async function graph(env: Env, u: User | null, wid: string): Promise<Response> {
+  const user = requireUser(u);
+  await requireWorkspace(env, user, wid);
+  const projects = (await visibleProjects(env, user, wid)).map((p) => p.id);
+  if (!projects.length) return json({ nodes: [], edges: [], truncated: false });
+
+  const [pageRows, threadRows] = await Promise.all([
+    env.DB.prepare(
+      `SELECT p.id, p.project_id, p.title, COALESCE(f.body, '') AS body
+       FROM pages p LEFT JOIN pages_fts f ON f.page_id = p.id
+       WHERE p.project_id IN (SELECT value FROM json_each(?1))
+       ORDER BY p.updated_at DESC LIMIT ?2`
+    ).bind(JSON.stringify(projects), GRAPH_PAGE_LIMIT + 1).all<{ id: string; project_id: string; title: string; body: string }>(),
+    env.DB.prepare(
+      `SELECT c.id, c.page_id, c.quote, c.body, c.author_name, p.title AS page_title
+       FROM comments c JOIN pages p ON p.id = c.page_id
+       WHERE c.id = c.thread_id
+         AND p.project_id IN (SELECT value FROM json_each(?1))
+         AND (c.visibility = 'public' OR c.author_id = ?2 OR (c.visibility = 'mentioned' AND instr(c.visible_to_json, '"' || ?2 || '"') > 0))
+       ORDER BY c.created_at DESC LIMIT ?3`
+    ).bind(JSON.stringify(projects), user.id, GRAPH_THREAD_LIMIT + 1)
+      .all<{ id: string; page_id: string; quote: string | null; body: string; author_name: string; page_title: string }>(),
+  ]);
+  const pages = pageRows.results.slice(0, GRAPH_PAGE_LIMIT);
+  const threads = threadRows.results.slice(0, GRAPH_THREAD_LIMIT);
+  const nodes: GraphNode[] = [];
+  const edges: GraphEdge[] = [];
+  const pageIds = new Set(pages.map((page) => page.id));
+  const knownKeywords = new Set<string>();
+  const edgeKeys = new Set<string>();
+  let truncated = pageRows.results.length > GRAPH_PAGE_LIMIT || threadRows.results.length > GRAPH_THREAD_LIMIT;
+  const addEdge = (source: string, target: string, kind: GraphEdge['kind']) => {
+    if (source === target || edges.length >= GRAPH_EDGE_LIMIT) {
+      if (edges.length >= GRAPH_EDGE_LIMIT) truncated = true;
+      return;
+    }
+    const key = `${source}\0${target}\0${kind}`;
+    if (edgeKeys.has(key)) return;
+    edgeKeys.add(key);
+    edges.push({ source, target, kind });
+  };
+  const addTags = (source: string, text: string) => {
+    for (const match of text.matchAll(/#([\p{L}\p{N}_-]{1,48})(?![\p{L}\p{N}_-])/gu)) {
+      const label = match[1]!.toLocaleLowerCase();
+      const id = `keyword:${label}`;
+      if (!knownKeywords.has(id)) {
+        if (knownKeywords.size >= GRAPH_KEYWORD_LIMIT) {
+          truncated = true;
+          continue;
+        }
+        knownKeywords.add(id);
+        nodes.push({ id, kind: 'keyword', label: `#${label}` });
+      }
+      addEdge(source, id, 'tagged');
+    }
+  };
+
+  const pageLink = new RegExp(`/w/${wid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/p/([\\w-]+)`, 'g');
+  for (const page of pages) {
+    nodes.push({ id: page.id, kind: 'article', label: page.title || 'Untitled' });
+    for (const match of page.body.matchAll(pageLink)) {
+      const target = match[1]!;
+      if (pageIds.has(target)) addEdge(page.id, target, 'references');
+    }
+    addTags(page.id, page.body);
+  }
+  for (const thread of threads) {
+    const id = `thread:${thread.id}`;
+    const kind = thread.quote ? 'comment' : 'discussion';
+    const passage = thread.quote ? `“${thread.quote.slice(0, 72)}”` : '';
+    nodes.push({
+      id,
+      kind,
+      label: passage || thread.body.slice(0, 96) || `${kind === 'comment' ? 'Note' : 'Discussion'} on ${thread.page_title || 'Untitled'}`,
+      pageId: thread.page_id,
+      threadId: thread.id,
+    });
+    if (pageIds.has(thread.page_id)) addEdge(thread.page_id, id, 'annotates');
+    addTags(id, `${thread.quote ?? ''} ${thread.body}`);
+  }
+  return json({ nodes, edges, truncated });
 }
 
 /** Lower-cases and drops accents one character at a time, so offsets still line up with the original. */

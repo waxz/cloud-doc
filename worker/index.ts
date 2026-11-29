@@ -83,7 +83,8 @@ route('PUT', '/api/workspaces/:w/limits', (r, e, u, [w]) => ws.setWorkspaceLimit
 route('GET', '/api/workspaces/:w/projects', (r, e, u, [w]) => ws.listProjects(e, u, w!));
 route('GET', '/api/workspaces/:w/tree', (r, e, u, [w], url) => ws.listWorkspacePages(e, u, w!, url));
 route('POST', '/api/workspaces/:w/projects', (r, e, u, [w]) => ws.createProject(r, e, u, w!));
-route('GET', '/api/workspaces/:w/search', (r, e, u, [w], url) => pages.search(e, u, w!, url.searchParams.get('q') ?? '', url.searchParams.get('titles') === '1'));
+route('GET', '/api/workspaces/:w/search', (r, e, u, [w], url) => pages.search(e, u, w!, url.searchParams.get('q') ?? '', url.searchParams.get('source') ?? 'all'));
+route('GET', '/api/workspaces/:w/graph', (r, e, u, [w]) => pages.graph(e, u, w!));
 
 route('PATCH', '/api/projects/:p', (r, e, u, [p]) => ws.updateProject(r, e, u, p!));
 route('DELETE', '/api/projects/:p', (r, e, u, [p]) => ws.deleteProject(e, u, p!));

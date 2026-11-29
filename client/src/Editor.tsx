@@ -13,7 +13,7 @@ import {
   useComponentsContext,
   useCreateBlockNote,
 } from '@blocknote/react';
-import { ActionIcon, Alert, Avatar, Button, Checkbox, Group, Loader, Popover, SegmentedControl, SimpleGrid, Stack, Text, Tooltip, UnstyledButton } from '@mantine/core';
+import { ActionIcon, Alert, Avatar, Button, Checkbox, Group, Loader, Popover, SegmentedControl, SimpleGrid, Slider, Stack, Text, Tooltip, UnstyledButton } from '@mantine/core';
 import { IconFileTypePdf, IconMessagePlus, IconMoodSmile } from '@tabler/icons-react';
 import { useMediaQuery } from '@mantine/hooks';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -22,7 +22,7 @@ import { Awareness } from 'y-protocols/awareness';
 import * as Y from 'yjs';
 import { api, TAB_ID, type Comment } from './api';
 import { attachLiveMode } from './liveMode';
-import { IconArticle, IconLayoutColumns } from '@tabler/icons-react';
+import { IconArticle, IconLayoutColumns, IconTextSize } from '@tabler/icons-react';
 import { COMMENT_COLORS, HIGHLIGHT_SHAPES, PageContext, type HighlightShape, schema, type Schema } from './blocks';
 import { errorText, formatBytes, highlightPositions, pollWhenVisible, takeFind } from './util';
 
@@ -33,6 +33,35 @@ export interface Person {
 }
 
 export type Editor = BlockNoteEditor<Schema['blockSchema'], Schema['inlineContentSchema'], Schema['styleSchema']>;
+
+interface ReadingSettings {
+  fontSize: number;
+  lineHeight: number;
+}
+
+const READING_SETTINGS_KEY = 'cloud-doc-reading-settings';
+
+function defaultReadingSettings(): ReadingSettings {
+  const mobile = window.matchMedia('(max-width: 48em)').matches;
+  return { fontSize: mobile ? 17 : 19, lineHeight: mobile ? 1.7 : 1.8 };
+}
+
+function loadReadingSettings(): ReadingSettings {
+  const defaults = defaultReadingSettings();
+  try {
+    const stored = JSON.parse(localStorage.getItem(READING_SETTINGS_KEY) ?? 'null') as Partial<ReadingSettings> | null;
+    if (
+      stored
+      && Number.isInteger(stored.fontSize) && stored.fontSize! >= 16 && stored.fontSize! <= 24
+      && Number.isFinite(stored.lineHeight) && stored.lineHeight! >= 1.5 && stored.lineHeight! <= 2.2
+    ) {
+      return { fontSize: stored.fontSize!, lineHeight: stored.lineHeight! };
+    }
+  } catch {
+    // Reading preferences are optional when browser storage is unavailable or malformed.
+  }
+  return defaults;
+}
 
 interface Props {
   pageId: string;
@@ -318,6 +347,8 @@ export function PageEditor({ pageId, me, canEdit, canAdmin, canComment, dark, on
   // Set when the room says the page is past the size limit (editors are locked out of it, admins can trim it).
   const [oversize, setOversize] = useState<{ limit: number } | null>(null);
   const [layoutOpen, setLayoutOpen] = useState(false);
+  const [readingSettingsOpen, setReadingSettingsOpen] = useState(false);
+  const [readingSettings, setReadingSettings] = useState(loadReadingSettings);
   const [synced, setSynced] = useState(false);
   const syncedRef = useRef(false);
   const [peers, setPeers] = useState<Peer[]>([]);
@@ -328,6 +359,14 @@ export function PageEditor({ pageId, me, canEdit, canAdmin, canComment, dark, on
   const [activeThread, setActiveThread] = useState<string | null>(null);
   const lastDocTextRef = useRef<string>('');
   const pendingAnchorSaves = useRef<Map<string, { start: number; end: number; quote?: string; timer: any }>>(new Map());
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(READING_SETTINGS_KEY, JSON.stringify(readingSettings));
+    } catch {
+      // Reading preferences are optional when browser storage is unavailable.
+    }
+  }, [readingSettings]);
 
   // What the server already has for each comment, so unchanged positions are never re-sent.
   // Moves are gathered and sent as one request: a single edit can shift every highlight below it.
@@ -1043,7 +1082,14 @@ export function PageEditor({ pageId, me, canEdit, canAdmin, canComment, dark, on
   }, [highlightComments]);
 
   return (
-    <div className={`${synced ? 'page' : 'page is-loading'}${layout === 'article' ? ' is-article' : ''}`} aria-busy={!synced}>
+    <div
+      className={`${synced ? 'page' : 'page is-loading'}${layout === 'article' ? ' is-article' : ''}`}
+      aria-busy={!synced}
+      style={layout === 'article' ? {
+        '--article-font-size': `${readingSettings.fontSize}px`,
+        '--article-line-height': readingSettings.lineHeight,
+      } as React.CSSProperties : undefined}
+    >
       {!synced && (
         <div className="page-loading" role="status">
           <Loader size="md" />
@@ -1076,6 +1122,66 @@ export function PageEditor({ pageId, me, canEdit, canAdmin, canComment, dark, on
                   <Text size="xs" c="dimmed">
                     Article sets the page in a serif reading layout. Select a picture to float it left or right so the text wraps around it; its caption sits beneath it.
                   </Text>
+                </Stack>
+              </Popover.Dropdown>
+            </Popover>
+          )}
+          {layout === 'article' && (!canEdit || viewMode === 'read') && (
+            <Popover opened={readingSettingsOpen} onChange={setReadingSettingsOpen} position="bottom-end" shadow="md" withinPortal>
+              <Popover.Target>
+                <Tooltip label="Reading settings">
+                  <ActionIcon
+                    variant={readingSettingsOpen ? 'light' : 'subtle'}
+                    color={readingSettingsOpen ? undefined : 'gray'}
+                    size="md"
+                    aria-label="Reading settings"
+                    onClick={() => setReadingSettingsOpen((open) => !open)}
+                  >
+                    <IconTextSize size={18} />
+                  </ActionIcon>
+                </Tooltip>
+              </Popover.Target>
+              <Popover.Dropdown w={280}>
+                <Stack gap="md">
+                  <Group justify="space-between">
+                    <Text size="sm" fw={600}>Reading settings</Text>
+                    <Button
+                      size="compact-xs"
+                      variant="subtle"
+                      onClick={() => setReadingSettings(defaultReadingSettings())}
+                    >
+                      Reset
+                    </Button>
+                  </Group>
+                  <div>
+                    <Group justify="space-between" mb={4}>
+                      <Text size="xs">Text size</Text>
+                      <Text size="xs" c="dimmed">{readingSettings.fontSize}px</Text>
+                    </Group>
+                    <Slider
+                      min={16}
+                      max={24}
+                      step={1}
+                      value={readingSettings.fontSize}
+                      thumbLabel="Reading text size"
+                      onChange={(fontSize) => setReadingSettings((current) => ({ ...current, fontSize }))}
+                    />
+                  </div>
+                  <div>
+                    <Group justify="space-between" mb={4}>
+                      <Text size="xs">Line spacing</Text>
+                      <Text size="xs" c="dimmed">{readingSettings.lineHeight.toFixed(1)}</Text>
+                    </Group>
+                    <Slider
+                      min={1.5}
+                      max={2.2}
+                      step={0.1}
+                      value={readingSettings.lineHeight}
+                      thumbLabel="Reading line spacing"
+                      onChange={(lineHeight) => setReadingSettings((current) => ({ ...current, lineHeight: Math.round(lineHeight * 10) / 10 }))}
+                    />
+                  </div>
+                  <Text size="xs" c="dimmed">Saved only in this browser.</Text>
                 </Stack>
               </Popover.Dropdown>
             </Popover>
@@ -1752,7 +1858,7 @@ function SelectionComment({ editor, onComment, pageId, onError }: {
           setAt(null);
         }}
       >
-        Comment
+        Take note
       </button>
     </div>
   );

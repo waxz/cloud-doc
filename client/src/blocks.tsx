@@ -646,7 +646,7 @@ function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentab
               setSelection(null);
             }}
           >
-            Comment
+            Take note
           </button>
         </div>
       )}
