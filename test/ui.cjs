@@ -140,6 +140,26 @@ const opened = []; // pages, for a screenshot of each when something fails
   await shot(alice, 'ui-page-media');
   console.log('✓ emoji icon; image and PDF uploaded from the tree render in the page');
 
+  // --- Article reading controls are personal to this browser ---
+  await btn(alice, 'Page layout').click();
+  await alice.getByText('Article', { exact: true }).click();
+  await alice.locator('.page-bar').getByText('Read', { exact: true }).click();
+  await btn(alice, 'Reading settings').click();
+  const textSize = alice.getByRole('slider', { name: 'Reading text size' });
+  await textSize.focus();
+  await textSize.press('End');
+  await alice.waitForFunction(() => {
+    const page = document.querySelector('.page.is-article');
+    return page && getComputedStyle(page).getPropertyValue('--article-font-size').trim() === '24px';
+  });
+  await btn(alice, 'Reset').click();
+  await alice.waitForFunction(() => {
+    const page = document.querySelector('.page.is-article');
+    return page && getComputedStyle(page).getPropertyValue('--article-font-size').trim() === '19px';
+  });
+  await alice.locator('.page-bar').getByText('Edit', { exact: true }).click();
+  console.log('✓ Article reading controls adjust typography and reset to defaults');
+
   // --- admin: a registration link for Bob ---
   await userMenu(alice, 'Admin');
   await alice.getByRole('tab', { name: 'Registration links' }).click();
@@ -208,7 +228,7 @@ const opened = []; // pages, for a screenshot of each when something fails
   await panel.getByText('Highlights').first().waitFor();
   await panel.locator('.composer .comment-editor .bn-editor').click();
   await bob.keyboard.type('Is March realistic?');
-  await submitTwice(bob, panel.getByRole('button', { name: 'Comment', exact: true }));
+  await submitTwice(bob, panel.getByRole('button', { name: 'Save note', exact: true }));
   await alice.getByRole('button', { name: 'Highlights', exact: true }).click();
   await alice.getByText('Is March realistic?').waitFor({ timeout: 8000 });
   await alice.locator('.dthread-actions').getByRole('button', { name: 'Reply', exact: true }).first().click();
@@ -320,7 +340,7 @@ const opened = []; // pages, for a screenshot of each when something fails
   await nav(alice).getByText('Hiring plan').first().waitFor();
   const order = await alice.evaluate(() => {
     const y = (sel) => document.querySelector(sel)?.getBoundingClientRect().top ?? -1;
-    return { settings: y('button[aria-label="Workspace settings"]'), files: y('button[aria-label="Workspace files"]'), search: y('input[placeholder^="Search pages"]'), tree: y('.tree-row') };
+    return { settings: y('button[aria-label="Workspace settings"]'), files: y('button[aria-label="Workspace files"]'), search: y('input[placeholder^="Search workspace"]'), tree: y('.tree-row') };
   });
   assert.ok(order.settings > 0 && order.settings < order.search && order.files < order.search && order.search < order.tree, 'workspace settings and files sit above the search and the tree');
   await alice.locator('.me-button').click();
@@ -348,7 +368,7 @@ const opened = []; // pages, for a screenshot of each when something fails
   await alice.getByPlaceholder(/Find a page by title/).fill('engineers');
   await nav(alice).getByText('No page with that title').waitFor();
   assert.equal(searchRequests, 0, 'title search asks the server for nothing');
-  await nav(alice).getByText('Text', { exact: true }).click();
+  await nav(alice).getByText('Pages', { exact: true }).click();
   // The page is saved and indexed a couple of seconds after the last edit (its body within a minute).
   for (let i = 0; ; i++) {
     const found = await alice.evaluate(async () => (await (await fetch(`/api/workspaces/${location.pathname.split('/')[2]}/search?q=hiring`)).json()).length);
@@ -356,7 +376,7 @@ const opened = []; // pages, for a screenshot of each when something fails
     assert.ok(i < 20, 'the page reaches the search index');
     await alice.waitForTimeout(1000);
   }
-  await alice.getByPlaceholder(/Search pages/).fill('hiring');
+  await alice.getByPlaceholder(/Search articles/).fill('hiring');
   await nav(alice).locator('.hit-title', { hasText: 'Hiring plan' }).waitFor();
   await alice.getByRole('button', { name: 'Exit search' }).click();
   console.log('✓ explorer: projects fold, title search is local, workspace buttons on top, theme switch in the header');
@@ -412,12 +432,12 @@ const opened = []; // pages, for a screenshot of each when something fails
   // title search falls back to the server
   await nav(alice).getByText('Titles', { exact: true }).click();
   const titleCalls = [];
-  alice.on('request', (r) => r.url().includes('titles=1') && titleCalls.push(r.url()));
+  alice.on('request', (r) => r.url().includes('source=titles') && titleCalls.push(r.url()));
   await alice.getByPlaceholder(/Find a page by title/).fill('road');
   await nav(alice).locator('.hit-title', { hasText: 'Roadmap' }).waitFor();
   assert.ok(titleCalls.length > 0, 'with a big tree, titles are looked up on the server');
   await alice.getByRole('button', { name: 'Exit search' }).click();
-  await nav(alice).getByText('Text', { exact: true }).click();
+  await nav(alice).getByText('Pages', { exact: true }).click();
   await setLazy(null);
   await alice.reload();
   await alice.waitForFunction((n) => document.querySelectorAll('.navbar .tree-row').length === n, rowsWhole, { timeout: 15000 });
@@ -575,6 +595,46 @@ const opened = []; // pages, for a screenshot of each when something fails
   await phone.getByRole('button', { name: 'Full width again' }).click();
   await phone.waitForFunction(() => ![...document.querySelectorAll('.page .bn-editor > .bn-block-group > .bn-block-outer')].some((o) => getComputedStyle(o).borderLeftWidth === '3px'));
   console.log('✓ phone: drawer navigation, page with media, panels as bottom sheets, fields 16px, toolbar fits, columns editable');
+
+  // --- selected text can become a shared note anchored to a paper passage ---
+  await newPage(alice, 'General');
+  await alice.fill('.title', 'Trial paper');
+  await alice.locator('.bn-editor').click();
+  await alice.keyboard.type('A randomized trial found a modest benefit at 12 weeks.');
+  await editorHas(alice, 'modest benefit');
+  await btn(alice, 'Page layout').click();
+  await alice.getByText('Article', { exact: true }).click();
+  await alice.locator('.page-bar').getByText('Read', { exact: true }).click();
+  await alice.locator('.bn-editor').getByText('A randomized trial found a modest benefit at 12 weeks.').dblclick();
+  await btn(alice, 'Take note').click();
+  await alice.locator('.side-panel .composer-note-label').getByText('Shared note · anchored to this passage').waitFor();
+  await alice.locator('.side-panel .composer .comment-editor .bn-editor').click();
+  await alice.keyboard.type('Shared note: verify the subgroup analysis.');
+  await submitTwice(alice, btn(alice, 'Save note'));
+  await alice.getByText('Shared note: verify the subgroup analysis.', { exact: true }).waitFor();
+  await bob.goto(alice.url());
+  await bob.getByRole('button', { name: 'Highlights', exact: true }).click();
+  await bob.locator('.side-panel').getByText('Shared note: verify the subgroup analysis.', { exact: true }).waitFor();
+  console.log('✓ research paper: selected text becomes an anchored shared note visible to a collaborator');
+
+  // --- search can target annotations and the workspace graph includes their tagged relationships ---
+  await nav(alice).getByText('Comments', { exact: true }).click();
+  await nav(alice).locator('input[placeholder^="Search comments"]').fill('subgroup analysis');
+  await alice.locator('.hit-annotation').filter({ hasText: 'Passage note' }).waitFor();
+  await alice.locator('.hit-annotation').filter({ hasText: 'Passage note' }).click();
+  await alice.waitForURL((u) => !!u.searchParams.get('comment'));
+  await alice.locator('.side-panel .dthread').waitFor();
+  await btn(alice, 'Open knowledge graph').click();
+  await alice.locator('.graph-canvas svg').waitFor();
+  await alice.locator('.graph-node.article').first().waitFor();
+  await alice.locator('.graph-node.comment').first().waitFor();
+  await alice.locator('.graph-node.discussion').first().waitFor();
+  await alice.locator('.graph-node.keyword', { hasText: '#plan' }).waitFor();
+  await alice.locator('.graph-edge.annotates').first().waitFor({ state: 'attached' });
+  await alice.locator('.graph-edge.tagged').first().waitFor({ state: 'attached' });
+  await alice.keyboard.press('Escape');
+  await alice.getByRole('heading', { name: 'Workspace knowledge graph' }).waitFor({ state: 'hidden' });
+  console.log('✓ search finds passage notes; graph connects articles, notes, discussions and #tags');
 
   // a second workspace, made from the workspace menu: lands in it, with no error about it not existing
   await alice.locator('.ws-switch').click();

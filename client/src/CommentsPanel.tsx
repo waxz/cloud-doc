@@ -300,6 +300,9 @@ export function CommentsPanel({ mode, pageId, role, me, editor, refreshKey, quot
               <ActionIcon size="xs" variant="subtle" color="gray" aria-label="Remove quote" onClick={() => { setQuote(''); setQuoteAnchor(undefined); setQuoteColor(undefined); setQuoteShape(undefined); }}><IconX size={12} /></ActionIcon>
             </div>
           )}
+          {mode === 'highlights' && quote && (
+            <Text size="xs" c="dimmed" className="composer-note-label">Shared note · anchored to this passage</Text>
+          )}
           <div className="comment-editor" onKeyDown={submitOnShortcut(post, !!draft.trim() && !posting)}>
             <BlockNoteView editor={commentEditor} theme="light" formattingToolbar slashMenu={false} onChange={() => setDraft(editorText(commentEditor))}>
               <CommentSlashMenu editor={commentEditor} />
@@ -308,12 +311,14 @@ export function CommentsPanel({ mode, pageId, role, me, editor, refreshKey, quot
           </div>
           <Group justify="space-between" mt={6} wrap="nowrap" gap={6}>
             <Text size="xs" c="dimmed">Ctrl+Enter to send · @ to mention</Text>
-            <Button size="compact-sm" radius="xl" disabled={!draft.trim() || posting} loading={posting} onClick={post}>{mode === 'highlights' ? 'Comment' : 'Post'}</Button>
+            <Button size="compact-sm" radius="xl" disabled={!draft.trim() || posting} loading={posting} onClick={post}>
+              {mode === 'highlights' && quote ? 'Save note' : mode === 'highlights' ? 'Comment' : 'Post'}
+            </Button>
           </Group>
         </Paper>
       )}
       {mode === 'highlights' && !quote && canComment && (
-        <Text size="xs" c="dimmed" className="panel-hint">Select text in the page and pick a colour, or press Comment, to add a highlight.</Text>
+        <Text size="xs" c="dimmed" className="panel-hint">Select a passage and choose Take note to share an anchored note, or pick a colour for a quick highlight.</Text>
       )}
       {!me && <Text size="sm" c="dimmed">Sign in to comment.</Text>}
       {mode === 'discussion' && threads.total > 0 && (

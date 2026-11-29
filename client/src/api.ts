@@ -220,11 +220,41 @@ export interface PageInfo {
   path: { id: string; title: string }[];
 }
 export interface SearchHit {
+  kind: 'page';
   id: string;
   project_id: string;
   title: string;
   snippet: string;
   matches: { n: number; before: string; text: string; after: string }[];
+}
+export interface SearchCommentHit {
+  kind: 'comment' | 'discussion';
+  thread_id: string;
+  page_id: string;
+  project_id: string;
+  title: string;
+  author_name: string;
+  snippet: string;
+  quote: string | null;
+  created_at: number;
+}
+export type SearchResult = SearchHit | SearchCommentHit;
+export interface GraphNode {
+  id: string;
+  kind: 'article' | 'comment' | 'discussion' | 'keyword';
+  label: string;
+  pageId?: string;
+  threadId?: string;
+}
+export interface GraphEdge {
+  source: string;
+  target: string;
+  kind: 'references' | 'annotates' | 'tagged';
+}
+export interface WorkspaceGraph {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  truncated: boolean;
 }
 export interface Member {
   id: string;
@@ -426,7 +456,9 @@ export const api = {
   workspaceStorages: (wid: string) => call<WorkspaceStorageInfo>('GET', `/api/workspaces/${wid}/storages`),
   setWorkspaceStorages: (wid: string, storageIds: string[]) =>
     call<void>('PUT', `/api/workspaces/${wid}/storages`, { storageIds }),
-  search: (wid: string, q: string, titles = false) => call<SearchHit[]>('GET', `/api/workspaces/${wid}/search?q=${enc(q)}${titles ? '&titles=1' : ''}`),
+  search: (wid: string, q: string, source: 'all' | 'pages' | 'comments' | 'titles' = 'all') =>
+    call<SearchResult[]>('GET', `/api/workspaces/${wid}/search?q=${enc(q)}&source=${source}`),
+  graph: (wid: string) => call<WorkspaceGraph>('GET', `/api/workspaces/${wid}/graph`),
 
   /** The page tree. For a big workspace `partial` is true: only the top level plus the children of `open`, and the way down to `focus`. */
   tree: (wid: string, open: string[] = [], focus?: string) =>
