@@ -128,6 +128,11 @@ const opened = []; // pages, for a screenshot of each when something fails
   await treeRow(alice, 'Roadmap').locator('.tree-icon', { hasText: '🚀' }).waitFor();
   await alice.click('.bn-editor');
   await alice.keyboard.type('Ship the beta in March.');
+  await btn(alice, 'Undo').click();
+  await alice.waitForFunction(() => !document.querySelector('.bn-editor')?.textContent.includes('Ship the beta in March.'));
+  await btn(alice, 'Redo').click();
+  await editorHas(alice, 'Ship the beta in March.');
+  console.log('✓ editor toolbar undo and redo restore collaborative page edits');
   await treeRow(alice, 'Roadmap').hover();
   await alice.getByRole('button', { name: 'Actions for Roadmap' }).click();
   const chooser = alice.waitForEvent('filechooser');

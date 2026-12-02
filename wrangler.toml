@@ -17,7 +17,7 @@ watch_dir = "client"
 directory = "./dist/client"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
-run_worker_first = ["/api/*", "/parties/*"]
+run_worker_first = ["/api/*", "/parties/*", "/mcp"]
 
 # Migrations are bundled into the Worker, which applies pending ones itself
 # on first use (see worker/migrate.ts).

@@ -113,6 +113,30 @@ export async function movePage(req: Request, env: Env, u: User | null, id: strin
   return json(row);
 }
 
+export async function editArticle(
+  env: Env,
+  u: User | null,
+  id: string,
+  input: { title?: unknown; appendContent?: unknown },
+): Promise<Response> {
+  const user = requireUser(u);
+  const access = await requirePage(new Request('https://mcp.local/'), env, user, id, 'editor');
+  await requireProject(env, user, access.page.project_id, 'editor');
+  const title = input.title === undefined ? undefined : str(input.title, 'title', 200);
+  const appendContent = input.appendContent === undefined ? undefined : str(input.appendContent, 'appendContent', 5000);
+  if (title === undefined && appendContent === undefined) throw new HttpError(400, 'provide a title or appendContent');
+  const response = await (await room(env, id)).fetch(new Request('http://room/mcp-edit', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ title, appendContent }),
+  }));
+  if (!response.ok) {
+    const result = await response.json() as { error?: string };
+    throw new HttpError(response.status, result.error ?? 'article edit failed');
+  }
+  return json({ id, title: title ?? access.page.title, appended: appendContent !== undefined });
+}
+
 /**
  * Deletes a page and its subpages: rows, search entries, live rooms and history. Files belong to the
  * workspace and stay, unless `files` says to delete the ones no other page uses (and the user may delete).

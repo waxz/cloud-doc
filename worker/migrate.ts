@@ -19,6 +19,7 @@ import appSettings from '../migrations/0018_app_settings.sql';
 import workspaceLimits from '../migrations/0019_workspace_limits.sql';
 import projectReadOnly from '../migrations/0020_project_read_only.sql';
 import workspaceCommentLimit from '../migrations/0021_workspace_comment_limit.sql';
+import mcpTokens from '../migrations/0022_mcp_tokens.sql';
 
 /**
  * Migrations bundled into the Worker, applied on first use so a plain
@@ -48,6 +49,7 @@ const MIGRATIONS: [name: string, sql: string][] = [
   ['0019_workspace_limits.sql', workspaceLimits],
   ['0020_project_read_only.sql', projectReadOnly],
   ['0021_workspace_comment_limit.sql', workspaceCommentLimit],
+  ['0022_mcp_tokens.sql', mcpTokens],
 ];
 
 /** Splits a migration into statements (no semicolons inside strings in these files). */

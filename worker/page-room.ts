@@ -4,7 +4,7 @@ import * as Y from 'yjs';
 import { type Role, atLeast } from './access.js';
 import type { Env } from './env.js';
 import { useStorageKey } from './secret.js';
-import { HttpError, json, newId } from './http.js';
+import { HttpError, json, newId, readJson, str } from './http.js';
 import { WebDav, checkQuota, checkWorkspaceQuota, historyKey, maxPageBytes, resolveStorage, storageById, workspaceOfPage, pastStorageLimit } from './storage.js';
 import { fileIdsIn, syncFileRefs } from './files.js';
 import { deriveId, fileIdsInText, rewriteDocument } from './rewrite.js';
@@ -502,6 +502,24 @@ export class PageRoom extends YServer<Env> {
         } else Y.applyUpdate(this.document, bytes);
         await this.persist(true);
         return new Response(null, { status: 204 });
+      }
+      if (request.method === 'POST' && path === '/mcp-edit') {
+        const body = await readJson<{ title?: unknown; appendContent?: unknown }>(request);
+        const title = body.title === undefined ? undefined : str(body.title, 'title', 200);
+        const appendContent = body.appendContent === undefined ? undefined : str(body.appendContent, 'appendContent', 5000);
+        if (title === undefined && appendContent === undefined) throw new HttpError(400, 'provide a title or appendContent');
+        if (this.isOversize()) throw new HttpError(413, 'this page is over its size limit and cannot be edited');
+        this.document.transact(() => {
+          if (title !== undefined) this.document.getMap('meta').set('title', title);
+          if (appendContent !== undefined) {
+            const paragraph = new Y.XmlElement('paragraph');
+            paragraph.insert(0, [new Y.XmlText(appendContent)]);
+            this.document.getXmlFragment(FRAGMENT).push([paragraph]);
+          }
+        });
+        await this.persist(true);
+        await this.reindex(true);
+        return json({ title: this.title(), appended: appendContent !== undefined });
       }
       const body = (await request.json().catch(() => ({}))) as {
         by?: string;

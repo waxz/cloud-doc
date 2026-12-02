@@ -319,6 +319,57 @@ assert.equal(await Promise.race([heard, sleep(3000).then(() => false)]), true, '
 assert.ok(!(await alice.ok('GET', `/api/pages/${sPage.id}/comments`)).some((x) => x.id === child.id), 'deleting a reply deletes the replies to it');
 console.log('✓ comments: threads, quotes, replies, resolve, own-edit only, live notice');
 
+// --- MCP tokens: authenticated discovery, permission-checked reads and writes, revocation ---
+const aliceMcp = await alice.ok('POST', '/api/mcp-tokens', { name: 'API test' });
+assert.match(aliceMcp.token, /^cdm_[A-Za-z0-9_-]{40,64}$/);
+assert.equal((await alice.ok('GET', '/api/mcp-tokens'))[0].name, 'API test');
+const mcpCall = async (token, body) => {
+  const response = await fetch(`${BASE}/mcp`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${token}`,
+      'content-type': 'application/json',
+      accept: 'application/json',
+    },
+    body: JSON.stringify(body),
+  });
+  const text = await response.text();
+  return { status: response.status, data: text ? JSON.parse(text) : null };
+};
+assert.equal((await mcpCall('invalid', { jsonrpc: '2.0', id: 1, method: 'tools/list' })).status, 401);
+const initialized = await mcpCall(aliceMcp.token, {
+  jsonrpc: '2.0', id: 1, method: 'initialize',
+  params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'api-test', version: '1' } },
+});
+assert.equal(initialized.data.result.protocolVersion, '2025-11-25');
+const listedTools = await mcpCall(aliceMcp.token, { jsonrpc: '2.0', id: 2, method: 'tools/list' });
+assert.ok(listedTools.data.result.tools.some((tool) => tool.name === 'edit_article'));
+const callMcpTool = async (token, id, name, args) => mcpCall(token, {
+  jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args },
+});
+const articleRead = await callMcpTool(aliceMcp.token, 3, 'read_article', { pageId: sPage.id });
+assert.match(articleRead.data.result.content[0].text, /zebrafish/);
+const mcpTitle = `MCP title ${run}`;
+const editedArticle = await callMcpTool(aliceMcp.token, 4, 'edit_article', {
+  pageId: sPage.id, title: mcpTitle, appendContent: `MCP appended ${run}`,
+});
+assert.equal(editedArticle.data.result.isError, undefined);
+assert.equal(JSON.parse(editedArticle.data.result.content[0].text).title, mcpTitle);
+assert.equal((await alice.ok('GET', `/api/pages/${sPage.id}`)).page.title, mcpTitle);
+const mcpDiscussion = await callMcpTool(aliceMcp.token, 5, 'add_comment', {
+  pageId: sPage.id, body: `MCP discussion ${run}`,
+});
+assert.equal(JSON.parse(mcpDiscussion.data.result.content[0].text).body, `MCP discussion ${run}`);
+assert.ok((await alice.ok('GET', `/api/pages/${sPage.id}/comments`)).some((comment) => comment.body === `MCP discussion ${run}`));
+const bobMcp = await bob.ok('POST', '/api/mcp-tokens', { name: 'Viewer test' });
+const deniedEdit = await callMcpTool(bobMcp.token, 6, 'edit_article', { pageId: sPage.id, appendContent: 'not allowed' });
+assert.equal(deniedEdit.data.result.isError, true, 'MCP writes enforce project roles');
+await callMcpTool(aliceMcp.token, 7, 'edit_article', { pageId: sPage.id, title: 'Launch plan' });
+await bob.ok('DELETE', `/api/mcp-tokens/${bobMcp.id}`);
+await alice.ok('DELETE', `/api/mcp-tokens/${aliceMcp.id}`);
+assert.equal((await mcpCall(aliceMcp.token, { jsonrpc: '2.0', id: 8, method: 'tools/list' })).status, 401);
+console.log('✓ MCP: per-user bearer tokens, tool discovery, permission-checked reads/writes, revocation');
+
 // --- history (snapshots in the saver's storage) ---
 await bob.expect(403, 'POST', `/api/pages/${sPage.id}/versions`);
 const v1 = await alice.ok('POST', `/api/pages/${sPage.id}/versions`);

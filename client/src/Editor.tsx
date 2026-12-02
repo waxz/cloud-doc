@@ -14,7 +14,7 @@ import {
   useCreateBlockNote,
 } from '@blocknote/react';
 import { ActionIcon, Alert, Avatar, Button, Checkbox, Group, Loader, Popover, SegmentedControl, SimpleGrid, Slider, Stack, Text, Tooltip, UnstyledButton } from '@mantine/core';
-import { IconFileTypePdf, IconMessagePlus, IconMoodSmile } from '@tabler/icons-react';
+import { IconArrowBackUp, IconArrowForwardUp, IconFileTypePdf, IconMessagePlus, IconMoodSmile } from '@tabler/icons-react';
 import { useMediaQuery } from '@mantine/hooks';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import YProvider from 'y-partyserver/provider';
@@ -537,6 +537,23 @@ export function PageEditor({ pageId, me, canEdit, canAdmin, canComment, dark, on
     };
     return [make(doc.getMap('meta')), make(doc.getXmlFragment('document-store'))] as const;
   }, [doc]);
+  const [historyScope, setHistoryScope] = useState<'meta' | 'body'>('body');
+  const [, setHistoryRevision] = useState(0);
+  useEffect(() => {
+    const update = () => setHistoryRevision((revision) => revision + 1);
+    const events = ['stack-item-added', 'stack-item-popped', 'stack-cleared'] as const;
+    for (const manager of [undoMeta, undoBody]) {
+      for (const event of events) manager.on(event, update);
+    }
+    return () => {
+      for (const manager of [undoMeta, undoBody]) {
+        for (const event of events) manager.off(event, update);
+      }
+    };
+  }, [undoMeta, undoBody]);
+  const activeUndo = historyScope === 'meta' ? undoMeta : undoBody;
+  const canUndo = activeUndo.undoStack.length > 0;
+  const canRedo = activeUndo.redoStack.length > 0;
   const [slow, setSlow] = useState(false);
   useEffect(() => {
     if (synced) return setSlow(false);
@@ -572,7 +589,9 @@ export function PageEditor({ pageId, me, canEdit, canAdmin, canComment, dark, on
       if (target?.closest('.comment-editor, .comment-reply-editor, input')) return; // those keep their own history
       event.preventDefault();
       event.stopImmediatePropagation(); // before the editor's own (empty) undo swallows the key
-      const manager = target?.classList.contains('title') ? undoMeta : undoBody;
+      const isTitle = !!target?.classList.contains('title');
+      setHistoryScope(isTitle ? 'meta' : 'body');
+      const manager = isTitle ? undoMeta : undoBody;
       if (redo) manager.redo();
       else manager.undo();
     };
@@ -1085,6 +1104,11 @@ export function PageEditor({ pageId, me, canEdit, canAdmin, canComment, dark, on
     <div
       className={`${synced ? 'page' : 'page is-loading'}${layout === 'article' ? ' is-article' : ''}`}
       aria-busy={!synced}
+      onFocusCapture={(event) => {
+        const target = event.target;
+        if (target instanceof HTMLElement && target.classList.contains('title')) setHistoryScope('meta');
+        else if (target instanceof HTMLElement && target.closest('.bn-editor')) setHistoryScope('body');
+      }}
       style={layout === 'article' ? {
         '--article-font-size': `${readingSettings.fontSize}px`,
         '--article-line-height': readingSettings.lineHeight,
@@ -1101,6 +1125,36 @@ export function PageEditor({ pageId, me, canEdit, canAdmin, canComment, dark, on
           {!synced ? 'Connecting…' : saveNote || (guest ? 'Shared page' : editable ? 'Live · editing' : 'Live · reading')}
         </Text>
         <Group gap="sm">
+          {editable && (
+            <>
+              <Tooltip label="Undo">
+                <ActionIcon
+                  variant="subtle"
+                  color="gray"
+                  size="md"
+                  aria-label="Undo"
+                  disabled={!canUndo}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => activeUndo.undo()}
+                >
+                  <IconArrowBackUp size={18} />
+                </ActionIcon>
+              </Tooltip>
+              <Tooltip label="Redo">
+                <ActionIcon
+                  variant="subtle"
+                  color="gray"
+                  size="md"
+                  aria-label="Redo"
+                  disabled={!canRedo}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => activeUndo.redo()}
+                >
+                  <IconArrowForwardUp size={18} />
+                </ActionIcon>
+              </Tooltip>
+            </>
+          )}
           {canEdit && synced && (
             <Popover opened={layoutOpen} onChange={setLayoutOpen} position="bottom-end" shadow="md" withinPortal>
               <Popover.Target>

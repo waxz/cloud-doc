@@ -12,6 +12,7 @@ import { useStorageKey } from './secret.js';
 import { checkRate } from './ratelimit.js';
 import { adminStats, flushUsage, recordUsage } from './usage.js';
 import { NAME_HEADER, ROLE_HEADER } from './page-room.js';
+import * as mcp from './mcp.js';
 import * as ws from './workspaces.js';
 
 export { PageRoom } from './page-room.js';
@@ -29,6 +30,9 @@ route('POST', '/api/auth/recover', (r, e) => recover(r, e));
 route('GET', '/api/auth/status', (r, e) => authStatus(e));
 route('GET', '/api/register/:t', (r, e, u, [t]) => registrationInfo(e, t!));
 route('GET', '/api/me', (r, e, u) => getMe(e, u));
+route('GET', '/api/mcp-tokens', (r, e, u) => mcp.listTokens(e, u));
+route('POST', '/api/mcp-tokens', (r, e, u) => mcp.createToken(r, e, u));
+route('DELETE', '/api/mcp-tokens/:t', (r, e, u, [t]) => mcp.revokeToken(e, u, t!));
 
 route('GET', '/api/settings', (r, e, u) => settings.getSettings(e, u));
 route('PATCH', '/api/settings/profile', (r, e, u) => settings.updateProfile(r, e, u));
@@ -170,14 +174,22 @@ export default {
       req = new Request(req, { headers });
     }
     let user: User | null = null;
+    let mcpTokenId: string | null = null;
     let res: Response;
     try {
       useStorageKey(env.STORAGE_KEY);
       await ensureSchema(env.DB);
-      user = await currentUser(req, env);
-      const rate = p.startsWith('/api/') || p.startsWith('/parties/') ? await checkRate(env, user, req) : null;
+      if (p === '/mcp') {
+        const auth = await mcp.resolveMcpToken(req, env);
+        user = auth?.user ?? null;
+        mcpTokenId = auth?.tokenId ?? null;
+      } else {
+        user = await currentUser(req, env);
+      }
+      const rate = p === '/mcp' || p.startsWith('/api/') || p.startsWith('/parties/') ? await checkRate(env, user, req) : null;
       if (rate && !rate.ok) res = json({ error: rate.message }, 429, { 'retry-after': String(rate.retryAfter) });
       else if (p.startsWith('/parties/')) res = await sync(req, env, user);
+      else if (p === '/mcp') res = await mcp.handleMcp(req, env, user, mcpTokenId);
       else {
         res = json({ error: 'not found' }, 404);
         for (const [method, re, handler] of routes) {
@@ -195,7 +207,7 @@ export default {
         res = json({ error: 'internal error' }, 500);
       }
     }
-    if (p.startsWith('/api/') || p.startsWith('/parties/')) {
+    if (p === '/mcp' || p.startsWith('/api/') || p.startsWith('/parties/')) {
       // Private data must not be kept by caches or sniffed into another type.
       if (res.status !== 101 && !res.headers.has('cache-control')) {
         res = new Response(res.body, res);
