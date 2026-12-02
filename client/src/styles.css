@@ -61,8 +61,8 @@ body { background: var(--mantine-color-body); -webkit-tap-highlight-color: trans
 .hit { padding: 6px 10px; border-radius: 6px; cursor: pointer; }
 .hit:hover { background: var(--hover); }
 .hit-title { font-weight: 500; font-size: 14px; }
-.hit-project { font-size: 11px; color: var(--muted); }
-.hit-snippet { color: var(--muted); font-size: 12px; }
+.hit-project { font-size: 12px; color: var(--muted); }
+.hit-snippet { color: var(--muted); font-size: 13px; }
 .hit-snippet mark { background: none; color: var(--accent); font-weight: 600; }
 .hit-annotation { cursor: pointer; }
 .hit-annotation:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -94,7 +94,7 @@ button.page-icon:hover { background: var(--hover); }
 .emoji:hover { background: var(--hover); }
 .title {
   display: block; width: 100%; border: 0; outline: 0; background: none; color: inherit; resize: none; overflow: hidden;
-  font: 700 38px/1.2 Inter, system-ui, sans-serif; padding: 0; margin: 0;
+  font: 700 clamp(1.5rem, 3.4vw, 2.375rem)/1.2 Inter, system-ui, sans-serif; padding: 0; margin: 0;
 }
 .title::placeholder { color: var(--muted); opacity: .5; }
 .pdf-frame { width: 100%; height: 640px; border: 0; border-radius: 6px; background: var(--side); display: block; }
@@ -259,7 +259,6 @@ button.page-icon:hover { background: var(--hover); }
   .page-header { padding: 0 8px; }
   .page-bar { padding: 0 16px; }
   .title-row { padding: 12px 16px 4px; }
-  .title { font-size: 30px; }
   .page-icon { font-size: 36px; }
   .page .bn-editor { padding-inline: 16px; }
   .pdf-frame { height: 70vh; }
@@ -294,7 +293,7 @@ button.page-icon:hover { background: var(--hover); }
 
 .editor-highlight-layer { position: fixed; inset: 0; pointer-events: none; z-index: 5; }
 
-.outline-item { display: block; width: 100%; padding: 5px 8px; border-radius: 6px; font-size: 13px; line-height: 1.35; text-align: left; overflow-wrap: anywhere; }
+.outline-item { display: block; width: 100%; padding: 5px 8px; border-radius: 6px; font-size: 14px; line-height: 1.35; text-align: left; overflow-wrap: anywhere; }
 .outline-item:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .hit.is-active .hit-title { color: var(--accent); }
 @media print {
@@ -313,7 +312,7 @@ button.page-icon:hover { background: var(--hover); }
 
 .hit-title { cursor: pointer; font-weight: 600; }
 .hit-title .hit-project { font-weight: 400; }
-.hit-match { font-size: 12px; line-height: 1.45; padding: 4px 6px; margin: 2px 0; border-radius: 6px; cursor: pointer; color: var(--mantine-color-dimmed); overflow-wrap: anywhere; }
+.hit-match { font-size: 13px; line-height: 1.45; padding: 4px 6px; margin: 2px 0; border-radius: 6px; cursor: pointer; color: var(--mantine-color-dimmed); overflow-wrap: anywhere; }
 .hit-match:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .hit-match mark { background: rgb(250 204 21 / 55%); color: inherit; border-radius: 2px; padding: 0 1px; }
 ::highlight(search-hit) { background: rgb(250 204 21 / 70%); color: inherit; }
@@ -328,7 +327,7 @@ button.page-icon:hover { background: var(--hover); }
 .comment-bubble:hover, .comment-bubble.is-active { background: var(--accent); color: #fff; transform: scale(1.12); }
 .bn-editor.over-highlight { cursor: pointer; }
 .thread { border-radius: 10px; }
-.thread-quote { font-size: 13px; }
+.thread-quote { font-size: 14px; }
 .tree-row { border-radius: 6px; transition: background .1s; }
 .crumbs a, .crumbs span { transition: color .1s; }
 .title { letter-spacing: -0.01em; }
@@ -358,7 +357,7 @@ button.page-icon:hover { background: var(--hover); }
 .comment-token:hover, .comment-token.is-on { filter: brightness(.9); box-shadow: 0 0 0 1px currentColor; }
 
 /* Comment text */
-.comment-rich { font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.comment-rich { font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
 .comment-rich > :first-child { margin-top: 0; } .comment-rich > :last-child { margin-bottom: 0; }
 .comment-p { margin: 2px 0; }
 .comment-heading { font-weight: 600; margin: 4px 0 2px; }
@@ -465,14 +464,14 @@ button.page-icon:hover { background: var(--hover); }
 .comments-panel .thread::before { content: ''; position: absolute; left: 6px; top: 12px; bottom: 12px; width: 3px; border-radius: 3px; background: var(--thread-accent, var(--line)); }
 .comments-panel .thread:hover { box-shadow: 0 6px 18px rgb(16 24 40 / 9%); border-color: var(--line); }
 .comments-panel .thread.is-active { outline: 0; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent), 0 6px 18px rgb(16 24 40 / 9%); }
-.comments-panel .thread-quote { background: color-mix(in srgb, var(--thread-accent, var(--line)) 16%, transparent); border-radius: 8px; padding: 5px 9px; font-size: 12.5px; line-height: 1.45; font-weight: 500; }
+.comments-panel .thread-quote { background: color-mix(in srgb, var(--thread-accent, var(--line)) 16%, transparent); border-radius: 8px; padding: 5px 9px; font-size: 14px; line-height: 1.45; font-weight: 500; }
 .comments-panel .thread .comment + .comment { margin-top: 10px; padding-top: 0; border-top: 0; }
 .comments-panel .thread .comment { position: relative; }
 .comments-panel .thread > .comment ~ .mantine-Collapse-root .comment { padding-left: 12px; margin-left: 9px; border-left: 2px solid color-mix(in srgb, var(--line) 80%, transparent); }
 .comments-panel .comment-avatar { width: 22px; height: 22px; font-size: 11px; }
 .comments-panel .comment-rich { margin-top: 3px; padding-left: 28px; }
 .comments-panel .comment > .mantine-Text-root, .comments-panel .comment > textarea { margin-left: 28px; }
-.comments-panel .thread-add { padding: 6px 10px; border-radius: 999px; background: var(--side); font-size: 12.5px; transition: background .12s; }
+.comments-panel .thread-add { padding: 6px 10px; border-radius: 999px; background: var(--side); font-size: 13px; transition: background .12s; }
 .comments-panel .thread-add:hover { background: var(--hover); }
 
 .composer { border: 1px solid var(--line); background: var(--side); box-shadow: 0 1px 2px rgb(16 24 40 / 4%); transition: border-color .12s, box-shadow .12s; }
@@ -481,13 +480,13 @@ button.page-icon:hover { background: var(--hover); }
 .comment-reply-editor { border-radius: 12px; }
 .composer-quote { border-radius: 0 8px 8px 0; }
 
-.panel-group { margin: 12px 2px 6px; font-size: 11px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.panel-group { margin: 12px 2px 6px; font-size: 12px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
 .comments-panel > div:first-of-type > .panel-group { margin-top: 2px; }
 .panel-group-toggle { display: flex; align-items: center; gap: 4px; width: 100%; border: 0; background: transparent; padding: 0; cursor: pointer; }
 .panel-group-toggle:hover { color: var(--mantine-color-text); }
 .panel-hint { padding: 0 2px; }
 .panel-empty { display: grid; gap: 4px; justify-items: center; text-align: center; padding: 32px 16px; border: 1px dashed var(--line); border-radius: 14px; }
-.thread-replies-toggle { display: inline-flex; align-items: center; gap: 3px; margin: 6px 0 4px 28px; padding: 0; border: 0; background: transparent; color: var(--accent); font-size: 12px; font-weight: 600; cursor: pointer; }
+.thread-replies-toggle { display: inline-flex; align-items: center; gap: 3px; margin: 6px 0 4px 28px; padding: 0; border: 0; background: transparent; color: var(--accent); font-size: 13px; font-weight: 600; cursor: pointer; }
 .thread-replies-toggle:hover { text-decoration: underline; }
 
 /* ---- Discussion: threads laid out like a forum post with nested replies ---- */
@@ -497,9 +496,9 @@ button.page-icon:hover { background: var(--hover); }
 .dthread.is-active { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); }
 .dthread.is-resolved { background: var(--side); }
 .dthread.is-resolved > .comment .comment-rich { opacity: .7; }
-.dthread .comment-rich { padding-left: 0; margin-top: 6px; font-size: 13.5px; }
+.dthread .comment-rich { padding-left: 0; margin-top: 6px; font-size: 14px; }
 .dthread-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin: 8px -6px 0; }
-.dbtn { display: inline-flex; align-items: center; gap: 4px; padding: 4px 9px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer; transition: background .12s, color .12s; }
+.dbtn { display: inline-flex; align-items: center; gap: 4px; padding: 4px 9px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; cursor: pointer; transition: background .12s, color .12s; }
 .dbtn:hover:not(:disabled) { background: var(--hover); color: var(--mantine-color-text); }
 .dbtn:disabled { cursor: default; opacity: .6; }
 .dthread-replies { display: flex; margin-top: 8px; }
@@ -507,7 +506,7 @@ button.page-icon:hover { background: var(--hover); }
 .dthread-rail::before { content: ''; position: absolute; left: 10px; top: 0; bottom: 0; width: 2px; border-radius: 2px; background: color-mix(in srgb, var(--line) 85%, transparent); transition: background .12s; }
 .dthread-rail:hover::before { background: var(--accent); }
 .dthread-replies-body { flex: 1; min-width: 0; display: grid; gap: 12px; padding-bottom: 4px; }
-.dthread-replies-body .comment-rich { font-size: 13px; }
+.dthread-replies-body .comment-rich { font-size: 14px; }
 .thread-composer { margin-top: 8px; }
 .dnode-flat { display: grid; gap: 12px; }
 
@@ -516,7 +515,7 @@ button.page-icon:hover { background: var(--hover); }
    in. Touch fields are therefore 16px everywhere: inputs, the comment editors, the PDF page box. */
 @media (pointer: coarse) {
   input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']),
-  textarea, select,
+  textarea:not(.title), select,
   .mantine-Input-input, .mantine-Textarea-input, .mantine-Select-input, .mantine-MultiSelect-inputField,
   .comment-editor .bn-editor, .comment-reply-editor .bn-editor,
   .comment-editor .bn-inline-content, .comment-reply-editor .bn-inline-content,

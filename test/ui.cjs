@@ -110,6 +110,12 @@ const opened = []; // pages, for a screenshot of each when something fails
   // --- a page with an emoji, text and uploads from the tree ---
   await newPage(alice, 'General');
   await alice.fill('.title', 'Roadmap');
+  const desktopTitleSize = await alice.locator('.title').evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
+  assert.ok(desktopTitleSize <= 38, 'page titles stay within the desktop type scale');
+  await alice.setViewportSize({ width: 1024, height: 820 });
+  const laptopTitleSize = await alice.locator('.title').evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
+  assert.ok(laptopTitleSize >= 34 && laptopTitleSize <= 35, `laptop page title should scale fluidly; got ${laptopTitleSize}px`);
+  await alice.setViewportSize({ width: 1280, height: 820 });
   await alice.fill('.title', 'R&D <guide> &amp;');
   await btn(alice, 'Export page').click();
   const htmlDownloadPromise = alice.waitForEvent('download');
@@ -119,6 +125,12 @@ const opened = []; // pages, for a screenshot of each when something fails
   assert.match(htmlExport, /<!doctype html>\s*<html lang="en">/, 'HTML export is a complete standalone document');
   assert.match(htmlExport, /<title>R&amp;D &lt;guide&gt; &amp;amp;<\/title>/, 'HTML export preserves title text instead of decoding entities');
   assert.match(htmlExport, /<h1>R&amp;D &lt;guide&gt; &amp;amp;<\/h1>/, 'HTML heading uses escaped title text');
+  const exportedPage = await alice.context().newPage();
+  await exportedPage.setViewportSize({ width: 390, height: 844 });
+  await exportedPage.setContent(htmlExport);
+  const exportedTitleSize = await exportedPage.locator('h1').evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
+  assert.ok(exportedTitleSize <= 26, `exported article title should scale down on phones; got ${exportedTitleSize}px`);
+  await exportedPage.close();
   assert.match(htmlExport, /name="viewport"/, 'HTML export adapts to mobile screens');
   assert.match(htmlExport, /@media print/, 'HTML export includes print styling');
   assert.match(htmlExport, /class="document-header"/, 'HTML export provides a consistent document header');
@@ -577,6 +589,21 @@ const opened = []; // pages, for a screenshot of each when something fails
   await phone.getByRole('button', { name: 'Page actions' }).click();
   await phone.getByRole('menuitem', { name: 'Highlights' }).click();
   await phone.getByRole('dialog').locator('.comments-panel').waitFor();
+  await phone.locator('.title').waitFor();
+  const phoneType = await phone.evaluate(() => ({
+    title: parseFloat(getComputedStyle(document.querySelector('.title')).fontSize),
+    comment: (() => {
+      const probe = document.createElement('div');
+      probe.className = 'comment-rich';
+      document.body.append(probe);
+      const size = parseFloat(getComputedStyle(probe).fontSize);
+      probe.remove();
+      return size;
+    })(),
+  }));
+  assert.ok(phoneType.title <= 26, `phone page title should stay compact; got ${phoneType.title}px`);
+  assert.ok(phoneType.title >= 24, `phone page title should remain readable; got ${phoneType.title}px`);
+  assert.ok(phoneType.comment >= 14, `phone comment text should remain readable; got ${phoneType.comment}px`);
   await phone.waitForTimeout(400);
   await shot(phone, 'ui-phone-comments');
   // Safari zooms into fields under 16px, and a toolbar wider than the screen stretches the page.

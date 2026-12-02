@@ -251,7 +251,7 @@ export function PageView({ pageId, me, dark, leading, trailing, linkFor, onTitle
       .document { width: min(100%, 860px); margin: 0 auto; padding: clamp(28px, 6vw, 72px); background: #fff; border: 1px solid #e6e9ef; border-radius: 12px; box-shadow: 0 12px 40px rgb(24 39 75 / 8%); }
       .document-header { margin-bottom: 36px; padding-bottom: 24px; border-bottom: 1px solid #e6e9ef; }
       h1, h2, h3, h4 { color: #171c25; line-height: 1.25; letter-spacing: -0.025em; }
-      h1 { margin: 0; font-size: clamp(2rem, 5vw, 3rem); font-weight: 720; }
+      h1 { margin: 0; font-size: clamp(1.5rem, 3.4vw, 2.375rem); font-weight: 720; }
       h2, h3, h4 { margin: 1.8em 0 0.6em; }
       p { margin: 0.8em 0; }
       a { color: #245fcb; text-decoration-thickness: 1px; text-underline-offset: 3px; overflow-wrap: anywhere; }
