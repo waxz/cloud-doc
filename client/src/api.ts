@@ -152,6 +152,12 @@ export interface Settings {
   sharedStorages: SharedStorageForMe[];
   workspaces: { id: string; name: string; displayName: string; storage_id: string | null; storage_ids: { id: string; name: string }[] }[];
 }
+export interface McpToken {
+  id: string;
+  name: string;
+  created_at: number;
+  last_used_at: number | null;
+}
 export interface AdminUser {
   id: string;
   email: string;
@@ -441,6 +447,9 @@ export const api = {
   // Shared reads are per page and kept briefly: never carry them from one account to the next.
   login: (email: string, password: string) => afterWrite('', call<Me>('POST', '/api/auth/login', { email, password })),
   logout: () => afterWrite('', call<void>('POST', '/api/auth/logout')),
+  mcpTokens: () => call<McpToken[]>('GET', '/api/mcp-tokens'),
+  createMcpToken: (name: string) => call<McpToken & { token: string }>('POST', '/api/mcp-tokens', { name }),
+  revokeMcpToken: (id: string) => call<void>('DELETE', `/api/mcp-tokens/${enc(id)}`),
 
   createWorkspace: (name: string, storageId: string) => afterWrite('', call<Workspace>('POST', '/api/workspaces', { name, storageId })),
   renameWorkspace: (wid: string, name: string) => call<void>('PATCH', `/api/workspaces/${wid}`, { name }),

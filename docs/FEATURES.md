@@ -45,6 +45,22 @@ The screen is three columns: the explorer on the left (hide it with the button b
 
 - **Search** across the projects you can see: accent-insensitive, prefix matching. Each page lists up to four matches with the text around them; clicking one opens the page, scrolls to that spot and marks it. The results stay up while you visit them, until you press the exit button (or Esc).
 - `Ctrl/Cmd+K` jumps to search from anywhere.
+- **MCP server:** create a bearer token in *Settings → MCP access*, then connect an MCP-compatible client to `/mcp`. Tools list workspaces and articles, search article text and discussions, read articles and visible comments, append text or rename an article, and create comments or passage notes. Write tools enforce the same project roles, read-only settings, visibility, and workspace limits as the web app. Tokens inherit the owner's permissions; revoke them from the same settings tab. A token is shown only once.
+
+For example, configure an HTTP MCP client with the instance URL and the token as an `Authorization: Bearer …` header:
+
+```json
+{
+  "mcpServers": {
+    "cloud-doc": {
+      "url": "https://your-cloud-doc.example/mcp",
+      "headers": {
+        "Authorization": "Bearer cdm_your_token"
+      }
+    }
+  }
+}
+```
 
 ## Sharing and access
 

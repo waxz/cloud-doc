@@ -1,6 +1,6 @@
-import { Button, Divider, Group, Loader, Modal, PasswordInput, Progress, Select, Stack, Tabs, Text, TextInput, Title } from '@mantine/core';
+import { Alert, Button, Divider, Group, Loader, Modal, PasswordInput, Progress, Select, Stack, Tabs, Text, TextInput, Title } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { IconDatabase, IconUser } from '@tabler/icons-react';
+import { IconDatabase, IconKey, IconUser } from '@tabler/icons-react';
 import { useCallback, useEffect, useState } from 'react';
 import { api, type Settings } from './api';
 import { StorageManager } from './StorageManager';
@@ -36,12 +36,18 @@ export function UserSettings({ opened, tab = 'profile', onClose, onChanged, onEr
             <Tabs.Tab value="profile" leftSection={<IconUser size={16} />}>
               Profile
             </Tabs.Tab>
+            <Tabs.Tab value="mcp" leftSection={<IconKey size={16} />}>
+              MCP access
+            </Tabs.Tab>
             <Tabs.Tab value="storage" leftSection={<IconDatabase size={16} />}>
               Storage
             </Tabs.Tab>
           </Tabs.List>
           <Tabs.Panel value="profile">
             <Profile settings={settings} onSaved={() => (load(), onChanged())} onError={onError} />
+          </Tabs.Panel>
+          <Tabs.Panel value="mcp">
+            <McpAccess onError={onError} />
           </Tabs.Panel>
           <Tabs.Panel value="storage">
             <StorageTab settings={settings} onChanged={load} onError={onError} />
@@ -101,6 +107,94 @@ function Profile({ settings, onSaved, onError }: { settings: Settings; onSaved: 
           {done}
         </Text>
       )}
+    </Stack>
+  );
+}
+
+function McpAccess({ onError }: { onError: (message: string) => void }) {
+  const [tokens, setTokens] = useState<Awaited<ReturnType<typeof api.mcpTokens>>>([]);
+  const [name, setName] = useState('');
+  const [createdToken, setCreatedToken] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      setTokens(await api.mcpTokens());
+    } catch (error) {
+      onError(errorText(error));
+    } finally {
+      setLoading(false);
+    }
+  }, [onError]);
+  useEffect(() => { void load(); }, [load]);
+
+  const create = async () => {
+    setBusy(true);
+    try {
+      const token = await api.createMcpToken(name.trim());
+      setCreatedToken(token.token);
+      setName('');
+      await load();
+    } catch (error) {
+      onError(errorText(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const revoke = async (id: string) => {
+    setBusy(true);
+    try {
+      await api.revokeMcpToken(id);
+      if (tokens.length === 1) setCreatedToken('');
+      await load();
+    } catch (error) {
+      onError(errorText(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Stack>
+      <Text size="sm" c="dimmed">
+        Connect an MCP-compatible AI client to search, read, and make changes in the workspaces you can access. MCP tools follow your existing Cloud Doc permissions.
+      </Text>
+      <TextInput label="MCP endpoint" value={`${window.location.origin}/mcp`} readOnly />
+      {createdToken && (
+        <Alert color="yellow" title="Copy this token now">
+          <Stack gap="xs">
+            <Text size="sm">It is shown only once. Anyone with this token can read or change content allowed by your Cloud Doc permissions.</Text>
+            <TextInput aria-label="New MCP bearer token" value={createdToken} readOnly />
+          </Stack>
+        </Alert>
+      )}
+      <Group align="flex-end">
+        <TextInput
+          label="Token name"
+          placeholder="e.g. Claude Desktop"
+          value={name}
+          onChange={(event) => setName(event.currentTarget.value)}
+          style={{ flex: 1 }}
+          maxLength={80}
+        />
+        <Button onClick={() => void create()} disabled={!name.trim() || busy} loading={busy}>Create token</Button>
+      </Group>
+      <Divider label="Active tokens" labelPosition="left" />
+      {loading ? <Loader size="sm" /> : tokens.length === 0 ? (
+        <Text size="sm" c="dimmed">No MCP tokens yet.</Text>
+      ) : tokens.map((token) => (
+        <Group key={token.id} justify="space-between" wrap="nowrap">
+          <div>
+            <Text size="sm" fw={500}>{token.name}</Text>
+            <Text size="xs" c="dimmed">
+              Created {new Date(token.created_at).toLocaleString()}
+              {token.last_used_at ? ` · Last used ${new Date(token.last_used_at).toLocaleString()}` : ' · Not used yet'}
+            </Text>
+          </div>
+          <Button size="xs" color="red" variant="subtle" disabled={busy} onClick={() => void revoke(token.id)}>Revoke</Button>
+        </Group>
+      ))}
     </Stack>
   );
 }
