@@ -237,7 +237,7 @@ function InstanceSettings({ onError }: { onError: (m: string) => void }) {
       <Stack gap="xs">
         <Switch
           label="Open registration (playground)"
-          description="Anyone can create an account from the sign-in page, without a registration link. New accounts are plain members of the playground workspace below and cannot create workspaces of their own. Turn it off to close sign-up again; accounts already made keep working."
+          description="Anyone can create an account from the sign-in page, without a registration link. Members of the playground workspace can read its projects but cannot edit or create projects or workspaces. Workspace owners and admins retain access. Turn it off to close sign-up again; accounts already made keep working."
           checked={saved.openRegistration}
           disabled={!saved.playgroundWorkspace}
           onChange={async (e) => {
@@ -250,7 +250,7 @@ function InstanceSettings({ onError }: { onError: (m: string) => void }) {
         />
         <Select
           label="Playground workspace"
-          description="Where new accounts land. Give it limits in its settings, and make its Demo project read-only (project settings); other projects can be edited by any member."
+          description="Where new accounts land. Members can read all projects but cannot edit or create projects. Workspace owners and admins can maintain the playground."
           placeholder={workspaces.length ? 'Choose a workspace' : 'No workspaces yet'}
           data={workspaces.map((w) => ({ value: w.id, label: w.name }))}
           value={saved.playgroundWorkspace}

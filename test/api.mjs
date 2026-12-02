@@ -927,6 +927,9 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
   assert.equal((await bob.call('POST', `/api/pages/${demoPage.id}/files`, new Uint8Array(10), { 'content-type': 'application/octet-stream', 'x-filename': 'x.bin' })).status, 403, 'and so are uploads');
   owner.close();
   reader.close();
+  const editorShare = await alice.ok('POST', `/api/pages/${demoPage.id}/shares`, { role: 'editor' });
+  await bob.ok('GET', `/api/share/${editorShare.token}`);
+  assert.equal((await bob.call('POST', `/api/pages/${demoPage.id}/comments`, { body: 'share bypass attempt' })).status, 403, 'a share link cannot bypass a read-only project');
   // only an admin of the project changes it
   await bob.expect(403, 'PATCH', `/api/projects/${demo.id}`, { readOnly: false });
   await alice.ok('PATCH', `/api/projects/${demo.id}`, { readOnly: false });
@@ -1011,8 +1014,19 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
   await pat.expect(403, 'POST', '/api/workspaces', { name: 'my own', storageId: home.id });
   const patProjects = await pat.ok('GET', `/api/workspaces/${pw.id}/projects`);
   assert.equal(patProjects.find((p) => p.id === demo.id).role, 'viewer', 'the demo project is read-only for them');
+  assert.equal(patProjects.find((p) => p.id === general.id).role, 'viewer', 'all playground projects are read-only for members');
   assert.equal((await pat.call('POST', `/api/projects/${demo.id}/pages`, {})).status, 403);
-  assert.equal((await pat.call('POST', `/api/projects/${general.id}/pages`, {})).status, 201, 'the other projects are theirs to edit');
+  assert.equal((await pat.call('POST', `/api/projects/${general.id}/pages`, {})).status, 403);
+  assert.equal((await pat.call('POST', `/api/workspaces/${pw.id}/projects`, { name: 'Pat project' })).status, 403, 'playground members cannot create editable projects');
+  assert.equal((await pat.ok('GET', `/api/workspaces/${pw.id}/tree`)).canCreateProjects, false);
+  const playgroundPage = await alice.ok('POST', `/api/projects/${general.id}/pages`, {});
+  const playgroundOwner = await alice.connect(playgroundPage.id);
+  const playgroundReader = await pat.connect(playgroundPage.id);
+  write(playgroundReader.doc, 'pat was here');
+  await sleep(700);
+  assert.doesNotMatch(text(playgroundOwner.doc), /pat was here/, 'a playground member cannot edit other projects');
+  playgroundOwner.close();
+  playgroundReader.close();
   await pat.expect(403, 'GET', '/api/admin/users');
 
   // a cap on accounts
@@ -1030,7 +1044,7 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
 
   // switched off: closed again, existing accounts still work
   await alice.ok('PUT', settings, { openRegistration: false });
-  assert.equal((await anon.call('POST', '/api/auth/signup', signupBody('after'))).status, 403);
+  assert.equal((await alice.call('POST', '/api/auth/signup', signupBody('after'))).status, 403);
   assert.equal((await pat.call('GET', '/api/me')).status, 200);
   // taking the workspace away closes it too
   await alice.ok('PUT', settings, { openRegistration: true });

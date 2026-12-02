@@ -614,12 +614,12 @@ const opened = []; // pages, for a screenshot of each when something fails
   await btn(alice, 'Take note').click();
   await alice.locator('.side-panel .composer-note-label').getByText('Shared note · anchored to this passage').waitFor();
   await alice.locator('.side-panel .composer .comment-editor .bn-editor').click();
-  await alice.keyboard.type('Shared note: verify the subgroup analysis.');
+  await alice.keyboard.type('Shared note: verify the subgroup analysis. #methods');
   await submitTwice(alice, btn(alice, 'Save note'));
-  await alice.getByText('Shared note: verify the subgroup analysis.', { exact: true }).waitFor();
+  await alice.getByText('Shared note: verify the subgroup analysis. #methods', { exact: true }).waitFor();
   await bob.goto(alice.url());
   await bob.getByRole('button', { name: 'Highlights', exact: true }).click();
-  await bob.locator('.side-panel').getByText('Shared note: verify the subgroup analysis.', { exact: true }).waitFor();
+  await bob.locator('.side-panel').getByText('Shared note: verify the subgroup analysis. #methods', { exact: true }).waitFor();
   console.log('✓ research paper: selected text becomes an anchored shared note visible to a collaborator');
 
   // --- search can target annotations and the workspace graph includes their tagged relationships ---
@@ -633,10 +633,20 @@ const opened = []; // pages, for a screenshot of each when something fails
   await alice.locator('.graph-canvas svg').waitFor();
   await alice.locator('.graph-node.article').first().waitFor();
   await alice.locator('.graph-node.comment').first().waitFor();
+  assert.equal(await alice.locator('.graph-node.comment').count(), 1, 'only highlighted comments with keywords appear');
   await alice.locator('.graph-node.discussion').first().waitFor();
+  await alice.locator('.graph-node.keyword', { hasText: '#methods' }).waitFor();
   await alice.locator('.graph-node.keyword', { hasText: '#plan' }).waitFor();
   await alice.locator('.graph-edge.annotates').first().waitFor({ state: 'attached' });
   await alice.locator('.graph-edge.tagged').first().waitFor({ state: 'attached' });
+  await alice.getByText('Articles', { exact: true }).click();
+  assert.equal(await alice.locator('.graph-node.article').count(), 0, 'article nodes can be filtered out');
+  assert.ok(await alice.locator('.graph-node.comment').count() > 0, 'other node types remain visible');
+  await alice.getByText('Annotations', { exact: true }).click();
+  assert.equal(await alice.locator('.graph-edge.annotates').count(), 0, 'annotation links can be filtered out');
+  await alice.getByRole('button', { name: 'Reset filters' }).click();
+  assert.ok(await alice.locator('.graph-node.article').count() > 0, 'reset restores all node types');
+  assert.ok(await alice.locator('.graph-edge.annotates').count() > 0, 'reset restores all link types');
   await alice.keyboard.press('Escape');
   await alice.getByRole('heading', { name: 'Workspace knowledge graph' }).waitFor({ state: 'hidden' });
   console.log('✓ search finds passage notes; graph connects articles, notes, discussions and #tags');
@@ -674,6 +684,8 @@ const opened = []; // pages, for a screenshot of each when something fails
   await newcomer.locator('.ws-switch').click();
   assert.equal(await newcomer.getByRole('menuitem', { name: 'New workspace' }).count(), 0, 'a playground account cannot make workspaces');
   await newcomer.keyboard.press('Escape');
+  await newcomer.getByText('General', { exact: true }).waitFor();
+  assert.equal(await newcomer.getByRole('button', { name: 'New project' }).count(), 0, 'a playground account cannot create projects');
   await userMenu(alice, 'Admin');
   await alice.getByRole('tab', { name: 'Settings' }).click();
   await alice.getByRole('switch', { name: /Open registration/ }).click({ force: true });

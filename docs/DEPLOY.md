@@ -72,9 +72,9 @@ Wrong secrets are limited to 5 tries, then 15 minutes' wait, and every use is wr
 
 To let people try the app safely, open **Admin → Settings**:
 
-1. Create a workspace to be the playground (on a storage you own, or a shared one), add a *Demo* project and mark it **read only** in its project settings; other projects stay editable by every member.
+1. Create a workspace to be the playground (on a storage you own, or a shared one), add demo content, and set limits. While it is selected as the playground, members can read its projects but cannot edit or create projects; workspace owners and admins can maintain it.
 2. Give new workspaces and this one limits: a storage limit (files and page history) and a page limit, in **Workspace settings** (admin only) or as defaults for new workspaces. Set the **largest single file** and the **requests per person** per minute and per hour.
-3. Pick the **playground workspace** and switch on **open registration**. The sign-in page then offers *Create an account*; new accounts join as members and cannot create workspaces. Set a cap on accounts if you like, and switch it off to close sign-up again.
+3. Pick the **playground workspace** and switch on **open registration**. The sign-in page then offers *Create an account*; new accounts join as members who can read but cannot edit or create projects or workspaces. Set a cap on accounts if you like, and switch it off to close sign-up again.
 
 On the Free plan keep the request limits and the account cap modest: the whole Worker stops answering for the day after 100,000 requests.
 

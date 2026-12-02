@@ -136,7 +136,7 @@ Fields are 16px on touch screens so Safari doesn't zoom in when they get focus, 
 - **Workspace limits** (*Workspace settings*, set by the instance admin): a storage limit for files and page history, and a page limit. They are checked on uploads, history versions, restores and page creation, and re-checked after the write so a burst of parallel requests can't squeeze past: exactly the ones that fit are kept.
 - **Largest single file** and **defaults for new workspaces** (*Admin → Settings*).
 - **Request limits per person**, per minute (default 600) and per hour; guests are limited by address; the admin is exempt. Over the limit, requests get a 429 with a Retry-After.
-- **Open registration**: a switch in *Admin → Settings*, with the playground workspace new accounts join (as members who cannot create workspaces), five sign-ups an hour per address, and an optional cap on accounts.
+- **Open registration**: a switch in *Admin → Settings*, with the playground workspace new accounts join. Members of the selected playground can read its projects but cannot edit or create projects or workspaces; workspace owners and admins retain access. Sign-ups are limited to five an hour per address, with an optional cap on accounts.
 - **Read-only projects** (*Project settings*): everyone with access reads, only workspace and project admins edit. Other projects are editable by any member.
 - **History** keeps the newest 30 automatic versions per page; the *History* panel shows how much a page's history and the workspace use, and can delete one version, the automatic ones, or all of it.
 

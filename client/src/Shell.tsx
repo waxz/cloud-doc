@@ -89,6 +89,7 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
   const { toggleColorScheme } = useMantineColorScheme();
   const [projects, setProjects] = useState<Project[]>([]);
   const [pages, setPages] = useState<Record<string, Page[]>>({});
+  const [canCreateProjects, setCanCreateProjects] = useState(false);
   const [query, setQuery] = useState('');
   // Search either the words inside pages (on the server) or just page titles (instant, here, no request).
   const [searchMode, setSearchMode] = useState<'all' | 'pages' | 'comments' | 'titles'>(() => {
@@ -161,12 +162,14 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
   useEffect(() => {
     wanted.current = new Set();
     lastTree.current = '';
+    setCanCreateProjects(false);
   }, [wid]);
   const refresh = useCallback(async () => {
     try {
       const tree = await api.tree(wid, [...wanted.current], pageIdRef.current);
       members.current = tree.members;
       setPartial(tree.partial);
+      setCanCreateProjects(tree.canCreateProjects);
       const text = JSON.stringify(tree);
       if (text === lastTree.current) return;
       lastTree.current = text;
@@ -537,9 +540,11 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
             ))}
             </>
           )}
-          <Button variant="subtle" color="gray" size="compact-sm" leftSection={<IconPlus size={14} />} onClick={() => setProjectDialog({ project: null })} my="xs">
-            New project
-          </Button>
+          {canCreateProjects && (
+            <Button variant="subtle" color="gray" size="compact-sm" leftSection={<IconPlus size={14} />} onClick={() => setProjectDialog({ project: null })} my="xs">
+              New project
+            </Button>
+          )}
         </AppShell.Section>
         <AppShell.Section p="xs" className="nav-footer">
           <Menu position="top-start" width={240} withinPortal>

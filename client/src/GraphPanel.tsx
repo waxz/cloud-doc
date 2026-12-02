@@ -1,7 +1,7 @@
-import { ActionIcon, Group, Loader, Stack, Text, Tooltip } from '@mantine/core';
+import { ActionIcon, Button, Checkbox, Group, Loader, Stack, Text, Tooltip } from '@mantine/core';
 import { IconMinus, IconPlus, IconZoomReset } from '@tabler/icons-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { api, type GraphNode, type WorkspaceGraph } from './api';
+import { api, type GraphEdge, type GraphNode, type WorkspaceGraph } from './api';
 import { errorText } from './util';
 
 interface Props {
@@ -12,6 +12,24 @@ interface Props {
 interface Point {
   x: number;
   y: number;
+}
+
+const nodeFilters: { kind: GraphNode['kind']; label: string }[] = [
+  { kind: 'article', label: 'Articles' },
+  { kind: 'comment', label: 'Passage notes' },
+  { kind: 'discussion', label: 'Discussions' },
+  { kind: 'keyword', label: 'Keywords' },
+];
+
+const edgeFilters: { kind: GraphEdge['kind']; label: string }[] = [
+  { kind: 'references', label: 'References' },
+  { kind: 'annotates', label: 'Annotations' },
+  { kind: 'tagged', label: 'Shared keywords' },
+];
+
+function toggleFilter<T extends string>(current: T[], value: T, checked: boolean): T[] {
+  if (current.includes(value) === checked) return current;
+  return checked ? [...current, value] : current.filter((item) => item !== value);
 }
 
 function graphPositions(graph: WorkspaceGraph): Map<string, Point> {
@@ -57,6 +75,8 @@ function nodeColor(kind: GraphNode['kind']): string {
 export function GraphPanel({ wid, onOpenPage }: Props) {
   const [graph, setGraph] = useState<WorkspaceGraph | null>(null);
   const [error, setError] = useState('');
+  const [shownNodes, setShownNodes] = useState<GraphNode['kind'][]>(nodeFilters.map((filter) => filter.kind));
+  const [shownEdges, setShownEdges] = useState<GraphEdge['kind'][]>(edgeFilters.map((filter) => filter.kind));
   const [scale, setScale] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const svg = useRef<SVGSVGElement>(null);
@@ -78,6 +98,11 @@ export function GraphPanel({ wid, onOpenPage }: Props) {
   if (!graph) return <Group justify="center" p="xl"><Loader size="sm" /><Text size="sm" c="dimmed">Building workspace graph…</Text></Group>;
   if (!graph.nodes.length) return <Text c="dimmed" ta="center" p="xl">Add articles, tags, or discussions to build your workspace graph.</Text>;
 
+  const visibleNodes = graph.nodes.filter((node) => shownNodes.includes(node.kind));
+  const visibleNodeIds = new Set(visibleNodes.map((node) => node.id));
+  const visibleEdges = graph.edges.filter((edge) =>
+    shownEdges.includes(edge.kind) && visibleNodeIds.has(edge.source) && visibleNodeIds.has(edge.target)
+  );
   const moveStart = (event: React.PointerEvent<SVGSVGElement>) => {
     if ((event.target as Element).closest('.graph-node')) return;
     drag.current = { x: event.clientX, y: event.clientY, offsetX: offset.x, offsetY: offset.y };
@@ -111,6 +136,51 @@ export function GraphPanel({ wid, onOpenPage }: Props) {
           <Tooltip label="Zoom in"><ActionIcon size="sm" variant="subtle" aria-label="Zoom in" onClick={() => setScale((value) => Math.min(2, value + 0.1))}><IconPlus size={15} /></ActionIcon></Tooltip>
         </Group>
       </Group>
+      <Group gap="xs" wrap="wrap" className="graph-filters" align="center">
+        <Text size="xs" c="dimmed">Show</Text>
+        <Group gap="xs" wrap="wrap" role="group" aria-label="Filter graph node types">
+          {nodeFilters.map((filter) => (
+            <Checkbox
+              key={filter.kind}
+              size="xs"
+              label={filter.label}
+              checked={shownNodes.includes(filter.kind)}
+              onChange={(event) => {
+                const checked = event.currentTarget.checked;
+                setShownNodes((current) => toggleFilter(current, filter.kind, checked));
+              }}
+            />
+          ))}
+        </Group>
+        <Text size="xs" c="dimmed">Links</Text>
+        <Group gap="xs" wrap="wrap" role="group" aria-label="Filter graph link types">
+          {edgeFilters.map((filter) => (
+            <Checkbox
+              key={filter.kind}
+              size="xs"
+              label={filter.label}
+              checked={shownEdges.includes(filter.kind)}
+              onChange={(event) => {
+                const checked = event.currentTarget.checked;
+                setShownEdges((current) => toggleFilter(current, filter.kind, checked));
+              }}
+            />
+          ))}
+        </Group>
+        <Button
+          size="compact-xs"
+          variant="subtle"
+          onClick={() => {
+            setShownNodes(nodeFilters.map((filter) => filter.kind));
+            setShownEdges(edgeFilters.map((filter) => filter.kind));
+          }}
+        >
+          Reset filters
+        </Button>
+        <Text size="xs" c="dimmed" aria-live="polite">
+          Showing {visibleNodes.length} of {graph.nodes.length} nodes · {visibleEdges.length} of {graph.edges.length} links
+        </Text>
+      </Group>
       {graph.truncated && <Text size="xs" c="dimmed">Showing the most recently updated articles and discussions; the graph is capped for large workspaces.</Text>}
       <div className="graph-canvas">
         <svg
@@ -133,7 +203,7 @@ export function GraphPanel({ wid, onOpenPage }: Props) {
             </marker>
           </defs>
           <g transform={`translate(${offset.x} ${offset.y}) translate(500 360) scale(${scale}) translate(-500 -360)`}>
-            {graph.edges.map((edge, index) => {
+            {visibleEdges.map((edge, index) => {
               const from = points.get(edge.source);
               const to = points.get(edge.target);
               if (!from || !to) return null;
@@ -149,7 +219,7 @@ export function GraphPanel({ wid, onOpenPage }: Props) {
                 />
               );
             })}
-            {graph.nodes.map((node) => {
+            {visibleNodes.map((node) => {
               const point = points.get(node.id);
               if (!point) return null;
               const actionable = node.kind === 'article' || !!node.pageId;

@@ -471,7 +471,7 @@ export const api = {
 
   /** The page tree. For a big workspace `partial` is true: only the top level plus the children of `open`, and the way down to `focus`. */
   tree: (wid: string, open: string[] = [], focus?: string) =>
-    call<{ projects: Project[]; pages: Record<string, Page[]>; members: number; partial: boolean }>(
+    call<{ projects: Project[]; pages: Record<string, Page[]>; members: number; partial: boolean; canCreateProjects: boolean }>(
       'GET',
       `/api/workspaces/${wid}/tree${open.length || focus ? `?${new URLSearchParams({ ...(open.length ? { open: open.join(',') } : {}), ...(focus ? { focus } : {}) })}` : ''}`
     ),
