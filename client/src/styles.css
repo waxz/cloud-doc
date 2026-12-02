@@ -548,6 +548,7 @@ button.page-icon:hover { background: var(--hover); }
 .page.is-article .bn-inline-content a { color: #0b5cab; text-decoration: underline; text-underline-offset: 3px; }
 [data-mantine-color-scheme='dark'] .page.is-article .bn-inline-content a { color: #74b0ff; }
 .page.is-article .bn-file-caption { font-size: 14px; }
+.page .bn-block-outer .bn-block .bn-block-content[data-content-type="heading"][data-level="1"] { font-size: clamp(1.75rem, 3.8vw, 2.25rem); }
 @media (max-width: 48em) { .page.is-article .bn-block-content { font-size: var(--article-font-size, 17px); line-height: var(--article-line-height, 1.7); } }
 
 
