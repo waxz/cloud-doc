@@ -315,9 +315,11 @@ export async function graph(env: Env, u: User | null, wid: string): Promise<Resp
     edgeKeys.add(key);
     edges.push({ source, target, kind });
   };
-  const addTags = (source: string, text: string) => {
-    for (const match of text.matchAll(/#([\p{L}\p{N}_-]{1,48})(?![\p{L}\p{N}_-])/gu)) {
-      const label = match[1]!.toLocaleLowerCase();
+  const extractTags = (text: string) =>
+    [...text.matchAll(/#([\p{L}\p{N}_-]{1,48})(?![\p{L}\p{N}_-])/gu)]
+      .map((match) => match[1]!.toLocaleLowerCase());
+  const addTags = (source: string, tags: string[]) => {
+    for (const label of tags) {
       const id = `keyword:${label}`;
       if (!knownKeywords.has(id)) {
         if (knownKeywords.size >= GRAPH_KEYWORD_LIMIT) {
@@ -338,11 +340,13 @@ export async function graph(env: Env, u: User | null, wid: string): Promise<Resp
       const target = match[1]!;
       if (pageIds.has(target)) addEdge(page.id, target, 'references');
     }
-    addTags(page.id, page.body);
+    addTags(page.id, extractTags(page.body));
   }
   for (const thread of threads) {
     const id = `thread:${thread.id}`;
     const kind = thread.quote ? 'comment' : 'discussion';
+    const tags = extractTags(`${thread.quote ?? ''} ${thread.body}`);
+    if (kind === 'comment' && !tags.length) continue;
     const passage = thread.quote ? `“${thread.quote.slice(0, 72)}”` : '';
     nodes.push({
       id,
@@ -352,7 +356,7 @@ export async function graph(env: Env, u: User | null, wid: string): Promise<Resp
       threadId: thread.id,
     });
     if (pageIds.has(thread.page_id)) addEdge(thread.page_id, id, 'annotates');
-    addTags(id, `${thread.quote ?? ''} ${thread.body}`);
+    addTags(id, tags);
   }
   return json({ nodes, edges, truncated });
 }

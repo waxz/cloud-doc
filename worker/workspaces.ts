@@ -262,7 +262,10 @@ export async function listProjects(env: Env, u: User | null, wid: string): Promi
  * asks again with more ids as the person unfolds the tree.
  */
 export async function listWorkspacePages(env: Env, u: User | null, wid: string, url?: URL): Promise<Response> {
-  const projects = await visibleProjects(env, requireUser(u), wid);
+  const user = requireUser(u);
+  const workspaceRole = await requireWorkspace(env, user, wid);
+  const canCreateProjects = workspaceRole !== 'member' || (await getAppSetting(env, 'playground_workspace')) !== wid;
+  const projects = await visibleProjects(env, user, wid);
   const pagesByProject: Record<string, unknown[]> = Object.fromEntries(projects.map((p) => [p.id, []]));
   let partial = false;
   if (projects.length) {
@@ -307,7 +310,7 @@ export async function listWorkspacePages(env: Env, u: User | null, wid: string, 
   }
   // Whether anyone else could be changing the tree: a workspace of one has nothing to poll for.
   const people = await env.DB.prepare('SELECT COUNT(*) AS n FROM workspace_members WHERE workspace_id = ?').bind(wid).first<{ n: number }>();
-  return json({ projects, pages: pagesByProject, members: people?.n ?? 1, partial });
+  return json({ projects, pages: pagesByProject, members: people?.n ?? 1, partial, canCreateProjects });
 }
 
 const parseDefaultRole = (v: unknown): Role | null => {
@@ -318,7 +321,10 @@ const parseDefaultRole = (v: unknown): Role | null => {
 
 export async function createProject(req: Request, env: Env, u: User | null, wid: string): Promise<Response> {
   const user = requireUser(u);
-  await requireWorkspace(env, user, wid);
+  const workspaceRole = await requireWorkspace(env, user, wid);
+  if (workspaceRole === 'member' && (await getAppSetting(env, 'playground_workspace')) === wid) {
+    throw new HttpError(403, 'playground members cannot create projects');
+  }
   const body = await readJson<{ name?: string; defaultRole?: string | null; readOnly?: boolean }>(req);
   const name = str(body.name, 'name', 80);
   // Absent means open to the workspace as editors; an explicit null makes it private.
