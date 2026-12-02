@@ -590,19 +590,29 @@ const opened = []; // pages, for a screenshot of each when something fails
   await phone.getByRole('menuitem', { name: 'Highlights' }).click();
   await phone.getByRole('dialog').locator('.comments-panel').waitFor();
   await phone.locator('.title').waitFor();
-  const phoneType = await phone.evaluate(() => ({
-    title: parseFloat(getComputedStyle(document.querySelector('.title')).fontSize),
-    comment: (() => {
-      const probe = document.createElement('div');
-      probe.className = 'comment-rich';
-      document.body.append(probe);
-      const size = parseFloat(getComputedStyle(probe).fontSize);
-      probe.remove();
-      return size;
-    })(),
-  }));
+  const phoneType = await phone.evaluate(() => {
+    const headingBlock = document.createElement('div');
+    headingBlock.className = 'bn-block-outer';
+    headingBlock.innerHTML = '<div class="bn-block"><div class="bn-block-content" data-content-type="heading" data-level="1"><span class="bn-inline-content">Phone heading size</span></div></div>';
+    document.querySelector('.bn-editor').append(headingBlock);
+    const heading = parseFloat(getComputedStyle(headingBlock.querySelector('.bn-block-content')).fontSize);
+    headingBlock.remove();
+    return {
+      title: parseFloat(getComputedStyle(document.querySelector('.title')).fontSize),
+      heading,
+      comment: (() => {
+        const probe = document.createElement('div');
+        probe.className = 'comment-rich';
+        document.body.append(probe);
+        const size = parseFloat(getComputedStyle(probe).fontSize);
+        probe.remove();
+        return size;
+      })(),
+    };
+  });
   assert.ok(phoneType.title <= 26, `phone page title should stay compact; got ${phoneType.title}px`);
   assert.ok(phoneType.title >= 24, `phone page title should remain readable; got ${phoneType.title}px`);
+  assert.ok(phoneType.heading <= 30, `phone H1 blocks should stay compact; got ${phoneType.heading}px`);
   assert.ok(phoneType.comment >= 14, `phone comment text should remain readable; got ${phoneType.comment}px`);
   await phone.waitForTimeout(400);
   await shot(phone, 'ui-phone-comments');
