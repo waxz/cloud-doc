@@ -31,6 +31,15 @@ const opened = []; // pages, for a screenshot of each when something fails
   };
   const shot = (p, name) => p.screenshot({ path: `${SHOTS}/${name}.png` });
   const btn = (p, name) => p.getByRole('button', { name, exact: true });
+  const headingSize = (p) => p.evaluate(() => {
+    const block = document.createElement('div');
+    block.className = 'bn-block-outer';
+    block.innerHTML = '<div class="bn-block"><div class="bn-block-content" data-content-type="heading" data-level="1"><span class="bn-inline-content">Responsive heading</span></div></div>';
+    document.querySelector('.bn-editor').append(block);
+    const size = parseFloat(getComputedStyle(block.querySelector('.bn-block-content')).fontSize);
+    block.remove();
+    return size;
+  });
   const submitTwice = async (p, button) => {
     let posts = 0;
     const isCommentPost = (request) => request.method() === 'POST'
@@ -109,12 +118,17 @@ const opened = []; // pages, for a screenshot of each when something fails
 
   // --- a page with an emoji, text and uploads from the tree ---
   await newPage(alice, 'General');
+  await alice.locator('.bn-editor').waitFor();
+  assert.equal(await headingSize(alice), 30, 'desktop H1 uses Tailwind lg typography');
   await alice.fill('.title', 'Roadmap');
   const desktopTitleSize = await alice.locator('.title').evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
   assert.ok(desktopTitleSize <= 38, 'page titles stay within the desktop type scale');
   await alice.setViewportSize({ width: 1024, height: 820 });
   const laptopTitleSize = await alice.locator('.title').evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
   assert.ok(laptopTitleSize >= 34 && laptopTitleSize <= 35, `laptop page title should scale fluidly; got ${laptopTitleSize}px`);
+  assert.equal(await headingSize(alice), 30, 'laptop H1 uses Tailwind lg typography');
+  await alice.setViewportSize({ width: 800, height: 820 });
+  assert.equal(await headingSize(alice), 24, 'tablet H1 uses Tailwind sm typography');
   await alice.setViewportSize({ width: 1280, height: 820 });
   await alice.fill('.title', 'R&D <guide> &amp;');
   await btn(alice, 'Export page').click();
@@ -591,15 +605,8 @@ const opened = []; // pages, for a screenshot of each when something fails
   await phone.getByRole('dialog').locator('.comments-panel').waitFor();
   await phone.locator('.title').waitFor();
   const phoneType = await phone.evaluate(() => {
-    const headingBlock = document.createElement('div');
-    headingBlock.className = 'bn-block-outer';
-    headingBlock.innerHTML = '<div class="bn-block"><div class="bn-block-content" data-content-type="heading" data-level="1"><span class="bn-inline-content">Phone heading size</span></div></div>';
-    document.querySelector('.bn-editor').append(headingBlock);
-    const heading = parseFloat(getComputedStyle(headingBlock.querySelector('.bn-block-content')).fontSize);
-    headingBlock.remove();
     return {
       title: parseFloat(getComputedStyle(document.querySelector('.title')).fontSize),
-      heading,
       comment: (() => {
         const probe = document.createElement('div');
         probe.className = 'comment-rich';
@@ -610,9 +617,10 @@ const opened = []; // pages, for a screenshot of each when something fails
       })(),
     };
   });
+  const phoneHeadingSize = await headingSize(phone);
   assert.ok(phoneType.title <= 26, `phone page title should stay compact; got ${phoneType.title}px`);
   assert.ok(phoneType.title >= 24, `phone page title should remain readable; got ${phoneType.title}px`);
-  assert.ok(phoneType.heading <= 30, `phone H1 blocks should stay compact; got ${phoneType.heading}px`);
+  assert.equal(phoneHeadingSize, 18, `phone H1 blocks should use Tailwind's compact mobile size; got ${phoneHeadingSize}px`);
   assert.ok(phoneType.comment >= 14, `phone comment text should remain readable; got ${phoneType.comment}px`);
   await phone.waitForTimeout(400);
   await shot(phone, 'ui-phone-comments');
