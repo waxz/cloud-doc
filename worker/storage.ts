@@ -2,18 +2,23 @@ import type { Env } from './env.js';
 import { openPassword } from './secret.js';
 import { HttpError } from './http.js';
 import { getAppSetting } from './auth.js';
+import { R2BindingBackend, R2S3Backend, type StorageBackend } from './r2.js';
 
-/** A user's WebDAV folder (cloud-drive, Nextcloud, any WebDAV server). */
+export type { StorageBackend };
+export type StorageKind = 'webdav' | 'r2_s3' | 'r2_binding';
+
+/** A user's or admin's storage (WebDAV drive, R2 S3 API, or R2 Worker binding). */
 export interface StorageRow {
   id: string;
   user_id: string;
   name: string;
+  kind?: StorageKind;
   url: string;
   username: string;
   password: string;
   /** 1 for a storage the admin shares with chosen users. */
   shared?: number;
-  /** The folder part of `url` ('' when the address was saved as one piece). */
+  /** The folder / prefix part of `url` ('' when the address was saved as one piece). */
   root_path?: string;
 }
 
@@ -23,13 +28,22 @@ const ROOT = 'cloud-doc';
 export const fileKey = (workspaceId: string, fileId: string, name: string) => `${ROOT}/${workspaceId}/files/${fileId}-${name}`;
 export const historyKey = (workspaceId: string, pageId: string, versionId: string) =>
   `${ROOT}/${workspaceId}/${pageId}/history/${versionId}.ydoc`;
+export const workspaceManifestKey = (workspaceId: string) => `${ROOT}/${workspaceId}/workspace.json`;
+export const pageDocKey = (workspaceId: string, pageId: string) => `${ROOT}/${workspaceId}/pages/${pageId}.ydoc`;
+export const pageCommentsKey = (workspaceId: string, pageId: string) => `${ROOT}/${workspaceId}/pages/${pageId}.comments.json`;
 const historyFolder = (workspaceId: string, pageId: string) => `${ROOT}/${workspaceId}/${pageId}/history/`;
 export const workspaceFolder = (workspaceId: string) => `${ROOT}/${workspaceId}/`;
 
 /** Folders known to exist, per storage, for this isolate. */
 const madeDirs = new Set<string>();
 
-export class WebDav {
+/** Clears cached WebDAV parent directory entries after a storage URL/folder changes. */
+export function forgetStorageDirs(storageId: string): void {
+  const prefix = `${storageId}:`;
+  for (const key of madeDirs) if (key.startsWith(prefix)) madeDirs.delete(key);
+}
+
+export class WebDav implements StorageBackend {
   constructor(private readonly s: Pick<StorageRow, 'id' | 'url' | 'username' | 'password'>) {}
 
   private url(key: string): string {
@@ -71,10 +85,15 @@ export class WebDav {
 
   async put(key: string, body: BodyInit | null, contentType: string, length?: string | null): Promise<void> {
     await this.ensureParents(key);
-    const res = await this.request('PUT', key, {
-      body,
-      headers: { 'content-type': contentType, ...(length ? { 'content-length': length } : {}) },
-    });
+    const headers = { 'content-type': contentType, ...(length ? { 'content-length': length } : {}) };
+    let res = await this.request('PUT', key, { body, headers });
+    if (res.status === 404 || res.status === 409) {
+      forgetStorageDirs(this.s.id);
+      if (!(body instanceof ReadableStream)) {
+        await this.ensureParents(key);
+        res = await this.request('PUT', key, { body, headers });
+      }
+    }
     if (!res.ok) throw new HttpError(502, `storage upload failed (${res.status})`);
   }
 
@@ -133,16 +152,33 @@ export class WebDav {
   }
 }
 
+export function storageClient(
+  env: Env,
+  s: Pick<StorageRow, 'id' | 'kind' | 'url' | 'username' | 'password' | 'root_path'>
+): StorageBackend {
+  if (s.kind === 'r2_binding') {
+    if (!env.R2) throw new HttpError(500, 'R2 Worker binding (`R2`) is not configured in wrangler.toml');
+    return new R2BindingBackend(env.R2, s.root_path ?? '');
+  }
+  if (s.kind === 'r2_s3') {
+    const { baseUrl, path } = splitUrl(s.url, s.root_path ?? '');
+    return new R2S3Backend(baseUrl, path, s.username, s.password);
+  }
+  return new WebDav(s);
+}
+
 export async function storageById(env: Env, id: string | null): Promise<StorageRow | null> {
   if (!id) return null;
-  return env.DB.prepare('SELECT id, user_id, name, url, username, password, shared, root_path FROM storages WHERE id = ?').bind(id).first<StorageRow>();
+  return env.DB.prepare('SELECT id, user_id, name, kind, url, username, password, shared, root_path FROM storages WHERE id = ?')
+    .bind(id)
+    .first<StorageRow>();
 }
 
 /** The storage a user writes to in a workspace: a bound personal override,
  * then a workspace binding, then their personal override/default. */
 export async function resolveStorage(env: Env, userId: string, workspaceId: string): Promise<StorageRow | null> {
   return env.DB.prepare(
-    `SELECT id, user_id, name, url, username, password, shared FROM storages WHERE id = COALESCE(
+    `SELECT id, user_id, name, kind, url, username, password, shared, root_path FROM storages WHERE id = COALESCE(
        (SELECT ws.storage_id FROM workspace_storage ws
         JOIN workspace_storage_bindings b ON b.workspace_id = ws.workspace_id AND b.storage_id = ws.storage_id
         WHERE ws.workspace_id = ? AND ws.user_id = ?),
@@ -151,6 +187,17 @@ export async function resolveStorage(env: Env, userId: string, workspaceId: stri
        (SELECT default_storage_id FROM users WHERE id = ?))`
   )
     .bind(workspaceId, userId, workspaceId, workspaceId, userId, userId)
+    .first<StorageRow>();
+}
+
+/** Primary storage bound to a workspace (for background mirroring of metadata, pages and comments). */
+export async function workspacePrimaryStorage(env: Env, workspaceId: string): Promise<StorageRow | null> {
+  return env.DB.prepare(
+    `SELECT s.id, s.user_id, s.name, s.kind, s.url, s.username, s.password, s.shared, s.root_path
+     FROM workspace_storage_bindings b JOIN storages s ON s.id = b.storage_id
+     WHERE b.workspace_id = ? ORDER BY b.created_at LIMIT 1`
+  )
+    .bind(workspaceId)
     .first<StorageRow>();
 }
 
@@ -166,6 +213,29 @@ export async function usage(env: Env, userId: string): Promise<number> {
 }
 
 const mb = (n: number) => `${Math.round(n / 1048576)} MB`;
+
+/**
+ * Batched shared storage usage keyed by `${storageId}|${granteeId}` so Settings and Admin Stats
+ * never run N+1 SQL queries per grant.
+ */
+export async function sharedUsageMap(env: Env, granteeId?: string): Promise<Map<string, number>> {
+  const filter = granteeId ? 'WHERE storage_id IS NOT NULL AND funder_id = ?1' : 'WHERE storage_id IS NOT NULL AND funder_id IS NOT NULL';
+  const stmt = env.DB.prepare(
+    `SELECT storage_id, funder_id, SUM(bytes) AS used FROM (
+       SELECT f.storage_id AS storage_id, COALESCE(b.granted_user_id, f.owner_id) AS funder_id, f.size AS bytes
+       FROM files f
+       LEFT JOIN workspace_storage_bindings b ON b.workspace_id = f.workspace_id AND b.storage_id = f.storage_id
+       UNION ALL
+       SELECT v.storage_id AS storage_id, COALESCE(b.granted_user_id, v.owner_id) AS funder_id, v.size AS bytes
+       FROM page_versions v
+       JOIN pages p ON p.id = v.page_id JOIN projects pr ON pr.id = p.project_id
+       LEFT JOIN workspace_storage_bindings b ON b.workspace_id = pr.workspace_id AND b.storage_id = v.storage_id
+     ) ${filter}
+     GROUP BY storage_id, funder_id`
+  );
+  const { results } = await (granteeId ? stmt.bind(granteeId) : stmt).all<{ storage_id: string; funder_id: string; used: number }>();
+  return new Map(results.map((r) => [`${r.storage_id}|${r.funder_id}`, r.used ?? 0]));
+}
 
 /** Bytes counted against a user's allocation of a shared storage: what workspaces funded by them keep there. */
 export async function sharedUsage(env: Env, storageId: string, granteeId: string): Promise<number> {
@@ -233,20 +303,26 @@ export async function workspaceOfPage(env: Env, pageId: string): Promise<string>
  */
 export async function deletePageHistory(env: Env, workspaceId: string, pageId: string): Promise<void> {
   const { results } = await env.DB.prepare(
-    `SELECT DISTINCT s.id, s.user_id, s.name, s.url, s.username, s.password FROM storages s
-     WHERE s.id IN (SELECT storage_id FROM page_versions WHERE page_id = ?)`
+    `SELECT DISTINCT s.id, s.user_id, s.name, s.kind, s.url, s.username, s.password, s.root_path FROM storages s
+     WHERE s.id IN (
+       SELECT storage_id FROM page_versions WHERE page_id = ?1
+       UNION SELECT storage_id FROM workspace_storage_bindings WHERE workspace_id = ?2
+     )`
   )
-    .bind(pageId)
+    .bind(pageId, workspaceId)
     .all<StorageRow>();
   for (const s of results) {
-    await new WebDav(s).delete(historyFolder(workspaceId, pageId)).catch((err) => console.error('storage cleanup failed', err));
+    const client = storageClient(env, s);
+    await client.delete(historyFolder(workspaceId, pageId)).catch((err) => console.error('storage cleanup failed', err));
+    await client.delete(pageDocKey(workspaceId, pageId)).catch(() => undefined);
+    await client.delete(pageCommentsKey(workspaceId, pageId)).catch(() => undefined);
   }
 }
 
-/** Removes everything a workspace keeps from every storage it used (files and page history). */
+/** Removes everything a workspace keeps from every storage it used (files, pages, comments and page history). */
 export async function deleteWorkspaceData(env: Env, workspaceId: string): Promise<void> {
   const { results } = await env.DB.prepare(
-    `SELECT DISTINCT s.id, s.user_id, s.name, s.url, s.username, s.password FROM storages s
+    `SELECT DISTINCT s.id, s.user_id, s.name, s.kind, s.url, s.username, s.password, s.root_path FROM storages s
      WHERE s.id IN (SELECT storage_id FROM files WHERE workspace_id = ?1
                     UNION SELECT v.storage_id FROM page_versions v JOIN pages p ON p.id = v.page_id JOIN projects pr ON pr.id = p.project_id WHERE pr.workspace_id = ?1
                     UNION SELECT storage_id FROM workspace_storage_bindings WHERE workspace_id = ?1)`
@@ -254,7 +330,7 @@ export async function deleteWorkspaceData(env: Env, workspaceId: string): Promis
     .bind(workspaceId)
     .all<StorageRow>();
   for (const s of results) {
-    await new WebDav(s).delete(workspaceFolder(workspaceId)).catch((err) => console.error('storage cleanup failed', err));
+    await storageClient(env, s).delete(workspaceFolder(workspaceId)).catch((err) => console.error('storage cleanup failed', err));
   }
 }
 
@@ -297,10 +373,18 @@ export interface ProbeResult {
  * the folder under it. With `create`, a missing folder is made (each level in turn).
  */
 export async function probeStorage(
-  s: Pick<StorageRow, 'id' | 'url' | 'username' | 'password'>,
+  env: Env,
+  s: Pick<StorageRow, 'id' | 'kind' | 'url' | 'username' | 'password' | 'root_path'>,
   rootPath: string,
   create: boolean
 ): Promise<ProbeResult> {
+  if (s.kind === 'r2_binding' || s.kind === 'r2_s3') {
+    try {
+      return await storageClient(env, { ...s, root_path: rootPath }).check();
+    } catch (err) {
+      return { ok: false, message: err instanceof Error ? err.message : String(err) };
+    }
+  }
   const parts = rootPath.split('/').filter(Boolean);
   const { baseUrl } = splitUrl(s.url, rootPath);
   const server = new WebDav({ ...s, url: baseUrl });

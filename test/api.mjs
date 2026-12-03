@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import WebSocket from 'ws';
 import YProvider from 'y-partyserver/provider';
 import * as Y from 'yjs';
+import { startS3 } from './s3-server.mjs';
 import { startWebDav } from './webdav-server.mjs';
 
 const BASE = process.env.WIKI_URL ?? 'http://127.0.0.1:8787';
@@ -49,9 +50,9 @@ class Client {
     assert.equal(r.status, status, `${this.label} ${method} ${path}: expected ${status}, got ${r.status} ${JSON.stringify(r.data)}`);
     return r.data;
   }
-  async signup(name, token) {
+  async signup(name, token, secret) {
     this.email = `${name.toLowerCase()}-${run}@example.com`;
-    const r = await this.ok('POST', '/api/auth/signup', { email: this.email, name, password: 'correct horse battery', token });
+    const r = await this.ok('POST', '/api/auth/signup', { email: this.email, name, password: 'correct horse battery', token, ...(secret ? { secret } : {}) });
     this.id = r.user.id;
     return r;
   }
@@ -96,10 +97,15 @@ const anon = new Client('anonymous');
 
 // --- first account, admin, registration links ---
 const dav = await startWebDav();
-assert.equal((await anon.ok('GET', '/api/auth/status')).setup, true, 'test/api.mjs needs an empty database (first account = admin)');
-assert.equal((await alice.signup('Alice')).user.role, 'admin', 'first account is the admin');
+const initStatus = await anon.ok('GET', '/api/auth/status');
+assert.equal(initStatus.setup, true, 'test/api.mjs needs an empty database (first account = admin)');
+assert.equal(typeof initStatus.storageEncryption, 'boolean');
+if (process.env.RECOVERY_SECRET) {
+  await anon.expect(401, 'POST', '/api/auth/signup', { email: `attacker-${run}@example.com`, name: 'Attacker', password: 'correct horse battery' });
+}
+assert.equal((await alice.signup('Alice', undefined, process.env.RECOVERY_SECRET)).user.role, 'admin', 'first account is the admin');
 assert.equal((await anon.ok('GET', '/api/auth/status')).setup, false);
-await anon.expect(403, 'POST', '/api/auth/signup', { email: `x-${run}@example.com`, name: 'X', password: 'correct horse battery' });
+await anon.expect(403, 'POST', '/api/auth/signup', { email: `x-${run}@example.com`, name: 'X', password: 'correct horse battery', ...(process.env.RECOVERY_SECRET ? { secret: process.env.RECOVERY_SECRET } : {}) });
 // a link for one email
 const bobLink = await alice.ok('POST', '/api/admin/links', { email: `bob-${run}@example.com`, expiresInDays: 7 });
 assert.deepEqual(await anon.ok('GET', `/api/register/${bobLink.token}`), { email: `bob-${run}@example.com`, workspace: null, storage: null });
@@ -165,6 +171,7 @@ console.log('✓ accounts, sessions, workspace members, invites, disable, last a
 assert.deepEqual(await alice.ok('POST', '/api/storages/test', { url: davUrl('alice'), username: dav.user, password: 'nope' }), { ok: false, message: 'Wrong username or password' });
 assert.equal((await alice.ok('POST', '/api/storages/test', { url: davUrl('missing'), username: dav.user, password: dav.pass })).message, 'Folder not found');
 await alice.expect(400, 'POST', '/api/users/me/storages', { name: 'x', url: `http://u:p@127.0.0.1/x` });
+await alice.expect(400, 'POST', '/api/users/me/storages', { name: 'plain', url: 'http://example.com/dav' });
 assert.equal(home.hasPassword, true);
 assert.equal(home.password, undefined, 'passwords never leave the server');
 assert.equal((await alice.ok('POST', `/api/storages/${home.id}/test`, {})).ok, true);
@@ -434,6 +441,14 @@ await carol.ok('GET', `/api/share/${cLink.token}`);
 await carol.ok('POST', `/api/pages/${sPage.id}/comments`, { body: 'Outside view: looks good' });
 assert.ok((await carol.ok('GET', `/api/pages/${sPage.id}/comments`)).length > 0, 'commenter link shows the discussion');
 await carol.expect(403, 'GET', `/api/pages/${sPage.id}/versions`);
+await carol.expect(403, 'GET', `/api/pages/${sPage.id}/comment-members`);
+const eLink = await alice.ok('POST', `/api/pages/${sPage.id}/shares`, { role: 'editor', includeSubpages: false });
+await carol.ok('GET', `/api/share/${eLink.token}`);
+await carol.expect(403, 'POST', `/api/pages/${sPage.id}/versions`);
+await carol.expect(403, 'POST', `/api/pages/${sPage.id}/versions/${v1.id}/restore`);
+await carol.expect(403, 'POST', `/api/pages/${sPage.id}/files`, png, { 'content-type': 'image/png', 'x-filename': 'share.png' });
+await alice.ok('DELETE', `/api/shares/${eLink.token}`);
+await carol.ok('GET', `/api/share/${cLink.token}`);
 await carol.expect(404, 'GET', `/api/pages/${sChild.id}`); // link didn't include subpages
 // edit links need a project admin
 const general2 = await bob.ok('POST', `/api/projects/${general.id}/pages`, {});
@@ -477,10 +492,13 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
   await bob.expect(400, 'PATCH', `/api/comments/${hl.id}`, { quoteShape: 'x' });
   await carol.expect(404, 'PATCH', `/api/comments/${hl.id}`, { quoteColor: 'red' });
 
-  // private threads: replies and mentions keep the thread visible to who needs it
+  // private threads: replies and mentions keep the thread visible to who needs it, and unmentioned commenters cannot hijack it
   const priv = await alice.ok('POST', `/api/pages/${hp.id}/comments`, { body: 'for @Bob only', visibility: 'mentioned', mentionIds: [(await bob.ok('GET', '/api/me')).user.id] });
   assert.ok((await bob.ok('GET', `/api/pages/${hp.id}/comments`)).some((c) => c.id === priv.id), 'mentioned member sees the private thread');
   assert.ok(!(await alice.ok('GET', `/api/pages/${hp.id}/comments`)).every((c) => c.id !== priv.id), 'author sees it');
+  await dave.expect(404, 'POST', `/api/pages/${hp.id}/comments`, { body: 'sneak in', threadId: priv.id });
+  await dave.expect(404, 'PATCH', `/api/comments/${priv.id}`, { resolved: true });
+  assert.ok(!(await dave.ok('GET', `/api/pages/${hp.id}/comments`)).some((c) => c.id === priv.id), 'unmentioned member cannot inject into private thread');
 
   // uploaded HTML/SVG can't run script in the app's origin
   const html = await alice.ok('POST', `/api/pages/${sPage.id}/files`, new TextEncoder().encode('<script>alert(1)</script>'), { 'content-type': 'text/html', 'x-filename': 'x.html' });
@@ -490,6 +508,20 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
   assert.equal(served.headers.get('x-content-type-options'), 'nosniff');
   const svg = await alice.ok('POST', `/api/pages/${sPage.id}/files`, new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>'), { 'content-type': 'image/svg+xml', 'x-filename': 'x.svg' });
   assert.match((await fetch(BASE + svg.url, { headers: { cookie: alice.cookieHeader } })).headers.get('content-disposition') ?? '', /^attachment/, 'svg downloads too');
+
+  // cross-origin mutating API calls are blocked (including non-JSON uploads and sandboxed Origin: null)
+  assert.equal((await fetch(`${BASE}/api/pages/${sPage.id}/files`, { method: 'POST', headers: { cookie: alice.cookieHeader, origin: 'https://evil.example', 'content-type': 'text/plain', 'content-length': '1', 'x-filename': 'a.txt' }, body: 'a' })).status, 403);
+  assert.equal((await fetch(`${BASE}/api/pages/${sPage.id}/files`, { method: 'POST', headers: { cookie: alice.cookieHeader, origin: 'null', 'content-type': 'text/plain', 'content-length': '1', 'x-filename': 'a.txt' }, body: 'a' })).status, 403);
+  assert.equal((await fetch(`${BASE}/api/settings/profile`, { method: 'PATCH', headers: { cookie: alice.cookieHeader, 'sec-fetch-site': 'cross-site', 'content-type': 'application/json' }, body: JSON.stringify({ name: 'X' }) })).status, 403);
+
+  // bad logins lock only the offending IP + email, never another IP for the same account
+  const brute = new Client('brute');
+  for (let i = 0; i < 10; i++) {
+    assert.equal((await brute.call('POST', '/api/auth/login', { email: alice.email, password: `wrong-${i}` }, { 'cf-connecting-ip': '198.51.100.60' })).status, 401);
+  }
+  assert.equal((await brute.call('POST', '/api/auth/login', { email: alice.email, password: 'correct horse battery' }, { 'cf-connecting-ip': '198.51.100.60' })).status, 429);
+  assert.equal((await brute.call('POST', '/api/auth/login', { email: alice.email, password: 'correct horse battery' }, { 'cf-connecting-ip': '198.51.100.61' })).status, 200);
+  await brute.call('POST', '/api/auth/logout');
 
   // API answers are never cached; a cross-site socket is refused
   const cache = await fetch(BASE + '/api/auth/status');
@@ -503,6 +535,39 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
   assert.equal(refused, 403, 'cross-site live connection refused');
 
   console.log('✓ release audit: tree/stats/inbox access, highlight styles, private threads, file sandboxing, headers');
+}
+
+// --- knowledge graph: inline links, Obsidian [./note.md] citations, and clean #keywords ---
+{
+  const targetPage = await alice.ok('POST', `/api/projects/${general.id}/pages`, {});
+  const wikiPage = await alice.ok('POST', `/api/projects/${general.id}/pages`, {});
+  const citePage = await alice.ok('POST', `/api/projects/${general.id}/pages`, {});
+  const lt = await alice.connect(targetPage.id);
+  lt.doc.getMap('meta').set('title', 'Architecture Spec');
+  const lw = await alice.connect(wikiPage.id);
+  lw.doc.getMap('meta').set('title', 'Glossary');
+  const lc = await alice.connect(citePage.id);
+  lc.doc.getMap('meta').set('title', 'Overview');
+  const p = new Y.XmlElement('paragraph');
+  const t = new Y.XmlText();
+  p.insert(0, [t]);
+  lc.doc.getXmlFragment('document-store').push([p]);
+  t.insert(0, 'Linked note', { link: { href: `/w/${ws.id}/p/${sPage.id}` } });
+  t.insert(t.length, ' plus [./Architecture Spec.md] and [[Glossary]] #roadmap https://example.com/#ignored #42');
+  await sleep(2500);
+  lt.close();
+  lw.close();
+  lc.close();
+  await sleep(300);
+  const g = await alice.ok('GET', `/api/workspaces/${ws.id}/graph`);
+  assert.ok(g.nodes.some((n) => n.id === citePage.id && n.kind === 'article'), 'cited article appears');
+  assert.ok(g.edges.some((e) => e.source === citePage.id && e.target === sPage.id && e.kind === 'references'), 'Yjs inline link creates reference edge');
+  assert.ok(g.edges.some((e) => e.source === citePage.id && e.target === targetPage.id && e.kind === 'references'), 'Obsidian [./note.md] citation creates reference edge');
+  assert.ok(g.edges.some((e) => e.source === citePage.id && e.target === wikiPage.id && e.kind === 'references'), '[[note]] wikilink creates reference edge');
+  assert.ok(g.nodes.some((n) => n.id === 'keyword:roadmap' && n.kind === 'keyword'), 'article #keyword appears');
+  assert.ok(g.edges.some((e) => e.source === citePage.id && e.target === 'keyword:roadmap' && e.kind === 'tagged'), 'article connects to #keyword');
+  assert.ok(!g.nodes.some((n) => n.id === 'keyword:ignored' || n.id === 'keyword:42'), 'URL #anchors and numeric #42 are not treated as keywords');
+  console.log('✓ knowledge graph: inline links, [./note.md] citations, wikilinks and #keywords');
 }
 
 // --- workspace files: shared between pages, kept when a page goes, asked about when deleted ---
@@ -819,6 +884,138 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
   console.log('✓ storage address: server URL + folder, checked, created on test or save');
 }
 
+// --- admin R2 S3 storage, live workspace sync, storage check/scan and live restore ---
+{
+  const s3 = await startS3();
+  await bob.expect(403, 'POST', '/api/users/me/storages', {
+    kind: 'r2_s3',
+    name: 'Bob R2',
+    baseUrl: s3.url,
+    path: 'bob',
+    username: s3.accessKey,
+    password: s3.secretKey,
+  });
+  const r2 = await alice.ok('POST', '/api/admin/shared-storages', {
+    kind: 'r2_s3',
+    name: 'Admin R2 Bucket',
+    baseUrl: s3.url,
+    path: 'org-prefix',
+    username: s3.accessKey,
+    password: s3.secretKey,
+  });
+  assert.equal(r2.kind, 'r2_s3');
+  assert.equal(r2.hasPassword, true);
+  assert.equal('password' in r2, false, 'S3 secret key is never returned');
+  assert.equal((await alice.ok('POST', `/api/admin/shared-storages/${r2.id}/test`, {})).ok, true);
+  await alice.ok('PUT', `/api/admin/shared-storages/${r2.id}/grants/${alice.id}`, { limitBytes: null });
+
+  const r2Ws = await alice.ok('POST', '/api/workspaces', { name: `R2Live ${run}`, storageId: r2.id });
+  const r2Proj = (await alice.ok('GET', `/api/workspaces/${r2Ws.id}/projects`))[0];
+  const r2Page = await alice.ok('POST', `/api/projects/${r2Proj.id}/pages`, {});
+  const live = await alice.connect(r2Page.id);
+  live.doc.getMap('meta').set('title', 'R2 Synced Article');
+  write(live.doc, 'Stored in R2 for full recovery #r2sync');
+  await alice.ok('POST', `/api/pages/${r2Page.id}/comments`, { body: 'Synced discussion on R2' });
+  await alice.ok('POST', `/api/pages/${r2Page.id}/files`, png, { 'content-type': 'image/png', 'x-filename': 'r2pic.png' });
+  await sleep(300);
+  live.close();
+
+  const syncRes = await alice.ok('POST', `/api/workspaces/${r2Ws.id}/sync-storage`, { offset: 0 });
+  assert.equal(syncRes.done, true);
+  assert.ok(s3.objects.has(`org-prefix/cloud-doc/${r2Ws.id}/workspace.json`), 'workspace metadata synced to R2');
+  assert.ok(s3.objects.has(`org-prefix/cloud-doc/${r2Ws.id}/pages/${r2Page.id}.ydoc`), 'article .ydoc synced to R2');
+  assert.ok(s3.objects.has(`org-prefix/cloud-doc/${r2Ws.id}/pages/${r2Page.id}.comments.json`), 'comments synced to R2');
+
+  const scan = await alice.ok('GET', `/api/storages/${r2.id}/scan`);
+  assert.equal(scan.check.ok, true);
+  const foundLive = scan.items.find((x) => x.kind === 'live' && x.folder === r2Ws.id);
+  assert.ok(foundLive && foundLive.complete && foundLive.counts.pages === 1 && foundLive.counts.files === 1, 'storage scan finds synced workspace');
+
+  let im = await alice.ok('POST', '/api/import', { kind: 'live', storageId: r2.id, folder: r2Ws.id, targetStorageId: r2.id });
+  for (let i = 0; !im.done && i < 40; i++) {
+    im = await alice.ok('POST', '/api/import', { kind: 'live', storageId: r2.id, folder: r2Ws.id, targetStorageId: r2.id, state: im.state });
+  }
+  assert.equal(im.done, true);
+  assert.deepEqual(im.state.failed, []);
+  const restoredWsId = im.state.workspaceId;
+  const restoredTree = await alice.ok('GET', `/api/workspaces/${restoredWsId}/tree`);
+  const restoredPg = Object.values(restoredTree.pages).flat().find((p) => p.title === 'R2 Synced Article');
+  assert.ok(restoredPg, 'restored workspace has synced article');
+  const rl = await alice.connect(restoredPg.id);
+  assert.match(text(rl.doc), /Stored in R2 for full recovery/);
+  rl.close();
+  const restoredComments = await alice.ok('GET', `/api/pages/${restoredPg.id}/comments`);
+  assert.equal(restoredComments.length, 1);
+  assert.equal(restoredComments[0].body, 'Synced discussion on R2');
+  const restoredFiles = await alice.ok('GET', `/api/pages/${restoredPg.id}/files`);
+  assert.equal(restoredFiles.length, 1);
+  assert.deepEqual([...(await alice.ok('GET', restoredFiles[0].url))], [...png], 'restored R2 file readable');
+
+  // Multi-user tenant isolation on the SAME shared storage
+  await alice.ok('PUT', `/api/admin/shared-storages/${r2.id}/grants/${bob.id}`, { limitBytes: null });
+  const bobR2Ws = await bob.ok('POST', '/api/workspaces', { name: `Bob R2 ${run}`, storageId: r2.id });
+  const bobR2Proj = (await bob.ok('GET', `/api/workspaces/${bobR2Ws.id}/projects`))[0];
+  const bobR2Page = await bob.ok('POST', `/api/projects/${bobR2Proj.id}/pages`, {});
+  const bobLive = await bob.connect(bobR2Page.id);
+  bobLive.doc.getMap('meta').set('title', 'Bob Private Note');
+  write(bobLive.doc, 'Secret content belonging only to Bob');
+  await sleep(250);
+  bobLive.close();
+  await bob.ok('POST', `/api/workspaces/${bobR2Ws.id}/sync-storage`, { offset: 0 });
+
+  const bobScan = await bob.ok('GET', `/api/storages/${r2.id}/scan`);
+  assert.ok(bobScan.items.some((x) => x.folder === bobR2Ws.id), 'Bob sees his own synced workspace');
+  assert.equal(bobScan.items.some((x) => x.folder === r2Ws.id || x.folder === restoredWsId), false, 'Bob cannot see Alice workspaces on shared storage');
+
+  const aliceScan2 = await alice.ok('GET', `/api/storages/${r2.id}/scan`);
+  assert.ok(aliceScan2.items.some((x) => x.folder === r2Ws.id), 'Alice sees her own synced workspace');
+  assert.equal(aliceScan2.items.some((x) => x.folder === bobR2Ws.id), false, 'Alice cannot see Bob workspace on shared storage');
+
+  await bob.expect(403, 'POST', '/api/import', { kind: 'live', storageId: r2.id, folder: r2Ws.id, targetStorageId: r2.id });
+  await alice.expect(403, 'POST', '/api/import', { kind: 'live', storageId: r2.id, folder: bobR2Ws.id, targetStorageId: r2.id });
+
+  await bob.ok('DELETE', `/api/workspaces/${bobR2Ws.id}`);
+  await alice.ok('DELETE', `/api/admin/shared-storages/${r2.id}/grants/${bob.id}`);
+
+  // D1 & DO usage metrics + cold DO offload to storage & transparent lazy re-hydration
+  const statsBefore = await alice.ok('GET', '/api/admin/stats');
+  assert.ok(statsBefore.d1 && statsBefore.d1.bytes > 0 && statsBefore.d1.rows.pages >= 2, 'admin stats report D1 usage');
+  assert.ok(statsBefore.durableObjects && statsBefore.durableObjects.warmRooms >= 1, 'admin stats report DO room count');
+  await bob.expect(403, 'POST', '/api/admin/maintenance/offload-cold', { minIdleDays: 0 });
+
+  let offloadedTotal = 0;
+  let freedTotal = 0;
+  for (let i = 0; i < 15; i++) {
+    const off = await alice.ok('POST', '/api/admin/maintenance/offload-cold', { minIdleDays: 0 });
+    offloadedTotal += off.offloadedPages;
+    freedTotal += off.freedBytes;
+    if (off.offloadedPages === 0 || off.remainingWarm === 0) break;
+  }
+  assert.ok(offloadedTotal >= 1 && freedTotal > 0, 'cold DO pages moved to object storage');
+  const statsAfter = await alice.ok('GET', '/api/admin/stats');
+  assert.ok(statsAfter.durableObjects.coldRooms >= 1 && statsAfter.durableObjects.coldBytes > 0, 'cold offloaded pages tracked in stats');
+
+  // Snapshot read serves directly from storage without breaking, and opening live re-hydrates transparently
+  const coldSnap = await alice.ok('GET', `/api/pages/${restoredPg.id}/snapshot`);
+  assert.ok(coldSnap.byteLength > 0, 'cold page snapshot serves from storage');
+  const rehydrated = await alice.connect(restoredPg.id);
+  assert.match(text(rehydrated.doc), /Stored in R2 for full recovery/, 'cold page re-hydrates seamlessly on open');
+  write(rehydrated.doc, 'Edited after cold re-hydration');
+  await sleep(300);
+  rehydrated.close();
+  const afterEdit = await alice.connect(restoredPg.id);
+  assert.match(text(afterEdit.doc), /Edited after cold re-hydration/, 'edit after cold re-hydration persists');
+  afterEdit.close();
+
+  await alice.ok('DELETE', `/api/workspaces/${restoredWsId}`);
+  await alice.ok('DELETE', `/api/workspaces/${r2Ws.id}`);
+  assert.equal([...s3.objects.keys()].filter((k) => k.includes(r2Ws.id)).length, 0, 'workspace delete cleans R2 prefix');
+  await alice.ok('DELETE', `/api/admin/shared-storages/${r2.id}/grants/${alice.id}`);
+  await alice.ok('DELETE', `/api/admin/shared-storages/${r2.id}`);
+  s3.close();
+  console.log('✓ admin R2 S3 storage, tenant isolation, auto-sync rate limit, DO/D1 stats & cold offload');
+}
+
 // --- workspace limits: a limited playground that can't be abused ---
 {
   const lim = await alice.ok('POST', '/api/workspaces', { name: `Playground ${run}`, storageId: home.id });
@@ -973,7 +1170,9 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
   assert.equal(raw.status, 429);
   assert.ok(Number(raw.headers.get('retry-after')) > 0, 'with how long to wait');
   assert.ok((await Promise.all(Array.from({ length: 80 }, () => alice.call('GET', '/api/me')))).every((r) => r.status === 200), 'the admin is not limited');
-  const guests = await Promise.all(Array.from({ length: 100 }, () => anon.call('GET', '/api/auth/status')));
+  const guests = await Promise.all(
+    Array.from({ length: 100 }, () => anon.call('GET', '/api/auth/status', undefined, { 'cf-connecting-ip': '198.51.100.2' }))
+  );
   assert.ok(guests.some((r) => r.status === 429), 'guests are limited by address');
   // per hour
   await alice.ok('PUT', settings, { ratePerMinute: 0, ratePerHour: 15 });
@@ -1202,9 +1401,12 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
     await anon.expect(401, 'POST', '/api/auth/login', { email: alice.email, password: 'correct horse battery' });
     await anon.ok('POST', '/api/auth/login', { email: alice.email, password: newPassword });
     assert.equal((await alice.ok('GET', '/api/me')).user.id, alice.id, 'recovery signs the admin in');
-    // guessing the secret is limited
+    // guessing the secret is limited per IP, without locking out another IP
     for (let i = 0; i < 5; i++) await anon.expect(401, 'POST', '/api/auth/recover', { secret: `wrong guess number ${i}`, email: alice.email, newPassword });
     await anon.expect(429, 'POST', '/api/auth/recover', { secret, email: alice.email, newPassword });
+    const recoverOther = new Client('recover-other');
+    assert.equal((await recoverOther.call('POST', '/api/auth/recover', { secret, email: alice.email, newPassword }, { 'cf-connecting-ip': '198.51.100.62' })).status, 200);
+    await recoverOther.call('POST', '/api/auth/logout');
     console.log('✓ admin contact email on the sign-in page; recovery mode: secret checked, password reset, sessions ended, guesses limited');
   }
 }

@@ -4,6 +4,7 @@ import type { Env } from './env.js';
 import { HttpError, json, newId, noContent, readJson, str } from './http.js';
 import { deletePageTree } from './pages.js';
 import { defaultLimits, deleteWorkspaceData, maxFileBytes, workspaceLimits, workspaceUsage } from './storage.js';
+import { syncWorkspaceManifest } from './sync-storage.js';
 import { usableStorage } from './settings.js';
 
 // ---------- workspaces and members ----------
@@ -47,6 +48,7 @@ export async function createWorkspace(req: Request, env: Env, u: User | null): P
       now
     ),
   ]);
+  await syncWorkspaceManifest(env, id, { force: true }).catch(() => undefined);
   return json({ id, name, displayName: name, ownerName: user.name, role: 'owner' }, 201);
 }
 
@@ -60,6 +62,7 @@ export async function renameWorkspace(req: Request, env: Env, u: User | null, wi
   ).bind(user.id, wid, name).first();
   if (conflict) throw new HttpError(409, `A workspace named "${name}" already exists in your account`);
   await env.DB.prepare('UPDATE workspaces SET name = ? WHERE id = ?').bind(name, wid).run();
+  await syncWorkspaceManifest(env, wid).catch(() => undefined);
   return json({ id: wid, name });
 }
 
@@ -71,7 +74,7 @@ export async function deleteWorkspace(env: Env, u: User | null, wid: string): Pr
   await deleteWorkspaceData(env, wid);
   const { results: projects } = await env.DB.prepare('SELECT id FROM projects WHERE workspace_id = ?')
     .bind(wid).all<{ id: string }>();
-  for (const project of projects) await deleteProject(env, u, project.id);
+  for (const project of projects) await deleteProject(env, u, project.id, true);
   await env.DB.prepare('DELETE FROM workspaces WHERE id = ?').bind(wid).run();
   return noContent();
 }
@@ -181,12 +184,12 @@ export async function listWorkspaceStorages(env: Env, u: User | null, wid: strin
   // What this user could add: their own storages and shared ones allocated to them. Storages already bound
   // are listed by name too, so members can see where the workspace keeps its data.
   const { results: available } = await env.DB.prepare(
-    `SELECT s.id, s.name, s.url, s.username, s.password, s.shared FROM storages s
+    `SELECT s.id, s.name, s.kind, s.url, s.username, s.password, s.shared, s.root_path FROM storages s
      WHERE (s.user_id = ?1 AND s.shared = 0)
         OR (s.shared = 1 AND EXISTS (SELECT 1 FROM storage_grants g WHERE g.storage_id = s.id AND g.user_id = ?1))
         OR s.id IN (SELECT storage_id FROM workspace_storage_bindings WHERE workspace_id = ?2)
      ORDER BY s.created_at`
-  ).bind(user.id, wid).all<{ id: string; name: string; url: string; username: string; password: string; shared: number; user_id: string }>();
+  ).bind(user.id, wid).all<{ id: string; name: string; kind?: string; url: string; username: string; password: string; shared: number; user_id: string }>();
   const { results: assigned } = await env.DB.prepare(
     `SELECT storage_id FROM workspace_storage_bindings WHERE workspace_id = ? ORDER BY created_at`
   ).bind(wid).all<{ storage_id: string }>();
@@ -195,7 +198,7 @@ export async function listWorkspaceStorages(env: Env, u: User | null, wid: strin
       id: s.id,
       name: s.name,
       // Another person's address and login are theirs; shared storages keep theirs from users.
-      ...(s.shared ? {} : { url: s.url, username: s.username, hasPassword: !!s.password }),
+      ...(s.shared ? {} : { kind: s.kind ?? 'webdav', url: s.url, username: s.username, hasPassword: !!s.password }),
       shared: !!s.shared,
     })),
     assigned: assigned.map((s) => s.storage_id),
@@ -342,6 +345,7 @@ export async function createProject(req: Request, env: Env, u: User | null, wid:
     // The creator administers it, even if the project is private.
     env.DB.prepare("INSERT INTO project_members (project_id, user_id, role) VALUES (?, ?, 'admin')").bind(id, user.id),
   ]);
+  await syncWorkspaceManifest(env, wid).catch(() => undefined);
   return json({ id, name, defaultRole, readOnly: !!body.readOnly, role: 'admin' }, 201);
 }
 
@@ -360,12 +364,12 @@ export async function updateProject(req: Request, env: Env, u: User | null, pid:
   return noContent();
 }
 
-export async function deleteProject(env: Env, u: User | null, pid: string): Promise<Response> {
+export async function deleteProject(env: Env, u: User | null, pid: string, skipHistoryCleanup = false): Promise<Response> {
   await requireProject(env, requireUser(u), pid, 'admin');
   const { results } = await env.DB.prepare('SELECT id FROM pages WHERE project_id = ? AND parent_id IS NULL')
     .bind(pid)
     .all<{ id: string }>();
-  for (const p of results) await deletePageTree(env, p.id);
+  for (const p of results) await deletePageTree(env, p.id, undefined, skipHistoryCleanup);
   await env.DB.prepare('DELETE FROM projects WHERE id = ?').bind(pid).run();
   return noContent();
 }

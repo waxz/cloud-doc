@@ -10,12 +10,23 @@ import * as pages from './pages.js';
 import * as settings from './settings.js';
 import { useStorageKey } from './secret.js';
 import { checkRate } from './ratelimit.js';
-import { adminStats, flushUsage, recordUsage } from './usage.js';
+import { adminStats, flushUsage, offloadColdData, recordUsage } from './usage.js';
 import { NAME_HEADER, ROLE_HEADER } from './page-room.js';
 import * as mcp from './mcp.js';
 import * as ws from './workspaces.js';
 
 export { PageRoom } from './page-room.js';
+
+function sameSiteOrigin(req: Request, url: URL): boolean {
+  if (req.headers.get('sec-fetch-site') === 'cross-site') return false;
+  const origin = req.headers.get('origin');
+  if (!origin) return true;
+  try {
+    return new URL(origin).host === url.host;
+  } catch {
+    return false;
+  }
+}
 
 type Handler = (req: Request, env: Env, user: User | null, params: string[], url: URL) => Promise<Response>;
 
@@ -60,6 +71,7 @@ route('DELETE', '/api/admin/shared-storages/:s/grants/:u', (r, e, u, [s, id]) =>
 route('GET', '/api/admin/settings', (r, e, u) => settings.adminGetSettings(e, u));
 route('PUT', '/api/admin/settings', (r, e, u) => settings.adminSetSettings(r, e, u));
 route('GET', '/api/admin/stats', (r, e, u) => adminStats(e, u));
+route('POST', '/api/admin/maintenance/offload-cold', (r, e, u) => offloadColdData(r, e, u));
 route('GET', '/api/admin/links', (r, e, u) => settings.adminListLinks(e, u));
 route('GET', '/api/admin/workspaces', (r, e, u) => settings.adminListWorkspaces(e, u));
 route('POST', '/api/admin/links', (r, e, u) => settings.adminCreateLink(r, e, u));
@@ -80,7 +92,9 @@ route('PUT', '/api/workspaces/:w/storages/:s', (r, e, u, [w, s]) => ws.bindWorks
 route('DELETE', '/api/workspaces/:w/storages/:s', (r, e, u, [w, s]) => ws.unbindWorkspaceStorage(e, u, w!, s!));
 route('POST', '/api/workspaces/:w/migrate', (r, e, u, [w]) => backup.migrateStep(r, e, u, w!));
 route('POST', '/api/workspaces/:w/backup', (r, e, u, [w]) => backup.backupStep(r, e, u, w!));
+route('POST', '/api/workspaces/:w/sync-storage', (r, e, u, [w]) => backup.syncWorkspaceStep(r, e, u, w!));
 route('GET', '/api/storages/:s/backups', (r, e, u, [s]) => backup.listBackups(e, u, s!));
+route('GET', '/api/storages/:s/scan', (r, e, u, [s]) => backup.scanStorage(e, u, s!));
 route('POST', '/api/import', (r, e, u) => backup.importStep(r, e, u));
 route('GET', '/api/workspaces/:w/usage', (r, e, u, [w]) => ws.getWorkspaceUsage(e, u, w!));
 route('PUT', '/api/workspaces/:w/limits', (r, e, u, [w]) => ws.setWorkspaceLimits(r, e, u, w!));
@@ -141,8 +155,7 @@ async function sync(req: Request, env: Env, user: User | null): Promise<Response
   if (!user) return new Response('guests read a snapshot of the page; sign in to join it live', { status: 401 });
   // Only this site's pages may open a live connection (the session cookie is Lax, which already
   // keeps it off cross-site sockets; this is the second lock).
-  const origin = req.headers.get('origin');
-  if (origin && new URL(origin).host !== new URL(req.url).host) return new Response('forbidden', { status: 403 });
+  if (!sameSiteOrigin(req, new URL(req.url))) return new Response('forbidden', { status: 403 });
   const res = await routePartykitRequest(req, env as unknown as Record<string, unknown>, {
     onBeforeConnect: async (r, lobby) => {
       try {
@@ -190,7 +203,9 @@ export default {
       if (rate && !rate.ok) res = json({ error: rate.message }, 429, { 'retry-after': String(rate.retryAfter) });
       else if (p.startsWith('/parties/')) res = await sync(req, env, user);
       else if (p === '/mcp') res = await mcp.handleMcp(req, env, user, mcpTokenId);
-      else {
+      else if (p.startsWith('/api/') && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !sameSiteOrigin(req, url)) {
+        res = json({ error: 'cross-origin request blocked' }, 403);
+      } else {
         res = json({ error: 'not found' }, 404);
         for (const [method, re, handler] of routes) {
           const m = re.exec(p);

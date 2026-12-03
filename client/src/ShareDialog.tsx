@@ -1,4 +1,5 @@
 import { ActionIcon, Badge, Button, Checkbox, CopyButton, Group, Modal, Select, Stack, Text, TextInput, Tooltip } from '@mantine/core';
+import { useMediaQuery } from '@mantine/hooks';
 import { useCallback, useEffect, useState } from 'react';
 import { api, ROLE_LABEL, type Role, type Share } from './api';
 import { href } from './route';
@@ -16,6 +17,7 @@ interface Props {
 const linkUrl = (token: string) => `${window.location.origin}${href.share(token)}`;
 
 export function ShareDialog({ pageId, opened, canShareEdit, onClose, onError }: Props) {
+  const phone = useMediaQuery('(max-width: 48em)');
   const [shares, setShares] = useState<Share[]>([]);
   const [role, setRole] = useState<Role>('viewer');
   const [subpages, setSubpages] = useState(true);
@@ -36,7 +38,7 @@ export function ShareDialog({ pageId, opened, canShareEdit, onClose, onError }: 
   };
 
   return (
-    <Modal opened={opened} onClose={onClose} title="Share and publish" size="lg">
+    <Modal opened={opened} onClose={onClose} title="Share and publish" size="lg" fullScreen={phone}>
       <Stack>
         <Text size="sm" c="dimmed">
           Anyone with a link gets its access. <b>Can view</b> links work without signing in, which publishes the page. Comment and edit
@@ -77,11 +79,11 @@ export function ShareDialog({ pageId, opened, canShareEdit, onClose, onError }: 
               Links
             </Text>
             {shares.map((s) => (
-              <Group key={s.token} gap="xs" wrap="nowrap">
-                <Badge variant="light" w={110}>
+              <Group key={s.token} gap="xs" wrap={phone ? 'wrap' : 'nowrap'}>
+                <Badge variant="light" w={phone ? undefined : 110}>
                   {ROLE_LABEL[s.role]}
                 </Badge>
-                <TextInput size="xs" readOnly value={linkUrl(s.token)} style={{ flex: 1 }} onFocus={(e) => e.currentTarget.select()} />
+                <TextInput size="xs" readOnly value={linkUrl(s.token)} style={{ flex: 1, minWidth: 160 }} onFocus={(e) => e.currentTarget.select()} />
                 <CopyButton value={linkUrl(s.token)}>
                   {({ copied, copy }) => (
                     <Button size="compact-xs" variant="light" onClick={copy}>

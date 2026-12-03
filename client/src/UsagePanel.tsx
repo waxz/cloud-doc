@@ -1,21 +1,31 @@
-import { Badge, Card, Group, Loader, Progress, SimpleGrid, Stack, Text } from '@mantine/core';
-import { useEffect, useState } from 'react';
+import { Alert, Badge, Button, Card, Group, Loader, Progress, Select, SimpleGrid, Stack, Text } from '@mantine/core';
+import { IconArchive } from '@tabler/icons-react';
+import { useCallback, useEffect, useState } from 'react';
 import { type AdminStats, api, type UserUsage } from './api';
 import { errorText, formatBytes, timeAgo } from './util';
 
 const HOUR = 3_600_000;
 const num = (n: number) => n.toLocaleString();
 
-/** Admin: what each user stores and how much they ask of the server. */
+/** Admin: what each user stores, D1/Durable Object footprint, cold-storage offloading, and request rate. */
 export function UsagePanel({ onError }: { onError: (message: string) => void }) {
   const [stats, setStats] = useState<AdminStats | null>(null);
+  const [idleDays, setIdleDays] = useState('30');
+  const [offloading, setOffloading] = useState(false);
+  const [offloadNote, setOffloadNote] = useState('');
+
+  const load = useCallback(
+    () => api.adminStats().then(setStats, (e) => onError(errorText(e))),
+    [onError]
+  );
+
   useEffect(() => {
-    const load = () => api.adminStats().then(setStats, (e) => onError(errorText(e)));
     load();
     // Refreshing costs requests too, so this is slow and only while the tab is visible.
     const timer = window.setInterval(() => document.visibilityState === 'visible' && load(), 60_000);
     return () => window.clearInterval(timer);
-  }, [onError]);
+  }, [load]);
+
   if (!stats) return <Loader size="sm" />;
 
   const total24 = stats.users.reduce((n, u) => n + u.requests_24h, 0);
@@ -28,6 +38,36 @@ export function UsagePanel({ onError }: { onError: (message: string) => void }) 
   });
   const peak = Math.max(1, ...hours.map((h) => h.requests));
   const share = (total24 / stats.dailyLimit) * 100;
+  const d1Pct = stats.d1.limitBytes ? Math.min(100, (stats.d1.bytes / stats.d1.limitBytes) * 100) : 0;
+  const doPct = stats.durableObjects.limitBytes ? Math.min(100, (stats.durableObjects.warmBytes / stats.durableObjects.limitBytes) * 100) : 0;
+
+  const runColdOffload = async () => {
+    setOffloading(true);
+    setOffloadNote('');
+    try {
+      let offloadedPages = 0;
+      let freedBytes = 0;
+      let prunedRows = 0;
+      let remaining = 0;
+      const days = Number(idleDays);
+      for (let i = 0; i < 20; i++) {
+        const res = await api.adminOffloadCold(days);
+        offloadedPages += res.offloadedPages;
+        freedBytes += res.freedBytes;
+        if (i === 0) prunedRows = res.prunedRows;
+        remaining = res.remainingWarm;
+        if (res.offloadedPages === 0 || remaining === 0) break;
+      }
+      setOffloadNote(
+        `Offloaded ${offloadedPages} cold DO page(s) to storage (${formatBytes(freedBytes)} freed from DO SQLite) and pruned ${num(prunedRows)} expired D1 row(s).`
+      );
+      await load();
+    } catch (e) {
+      onError(errorText(e));
+    } finally {
+      setOffloading(false);
+    }
+  };
 
   return (
     <Stack gap="md">
@@ -35,8 +75,59 @@ export function UsagePanel({ onError }: { onError: (message: string) => void }) 
         <Stat label="Requests, 24 h" value={num(total24)} />
         <Stat label="Of the free plan's daily 100k" value={`${share < 0.1 && total24 ? '<0.1' : share.toFixed(1)}%`} color={share > 80 ? 'red' : share > 50 ? 'orange' : undefined} />
         <Stat label="Errors, 24 h" value={num(errors24)} color={errors24 ? 'orange' : undefined} />
-        <Stat label="Stored (all users)" value={formatBytes(stored)} />
+        <Stat label="Stored in object storage" value={formatBytes(stored)} />
       </SimpleGrid>
+
+      <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="xs">
+        <Card withBorder padding="sm" radius="md">
+          <Group justify="space-between" mb={4}>
+            <Text size="sm" fw={600}>D1 Database</Text>
+            <Text size="xs" c="dimmed">
+              {formatBytes(stats.d1.bytes)} / {formatBytes(stats.d1.limitBytes)}
+            </Text>
+          </Group>
+          <Progress value={d1Pct} size="sm" color={d1Pct > 80 ? 'red' : d1Pct > 50 ? 'orange' : 'blue'} mb="xs" />
+          <Text size="xs" c="dimmed">
+            {stats.d1.measuredFromPragma ? 'SQLite pages' : 'Estimated rows'} ({formatBytes(stats.d1.estimatedBytes)} row payload · FTS {formatBytes(stats.d1.rows.ftsBytes)})
+          </Text>
+          <SimpleGrid cols={3} spacing="xs" mt="xs">
+            <Metric label="Pages" value={num(stats.d1.rows.pages)} />
+            <Metric label="Comments" value={num(stats.d1.rows.comments)} />
+            <Metric label="Files · Vers" value={`${num(stats.d1.rows.files)} · ${num(stats.d1.rows.versions)}`} />
+          </SimpleGrid>
+        </Card>
+
+        <Card withBorder padding="sm" radius="md">
+          <Group justify="space-between" mb={4}>
+            <Text size="sm" fw={600}>Durable Objects (PageRoom)</Text>
+            <Text size="xs" c="dimmed">
+              {formatBytes(stats.durableObjects.warmBytes)} / {formatBytes(stats.durableObjects.limitBytes)}
+            </Text>
+          </Group>
+          <Progress value={doPct} size="sm" color={doPct > 80 ? 'red' : doPct > 50 ? 'orange' : 'teal'} mb="xs" />
+          <Text size="xs" c="dimmed">
+            {num(stats.durableObjects.warmRooms)} active DO room(s) · {num(stats.durableObjects.coldRooms)} cold page(s) in storage ({formatBytes(stats.durableObjects.coldBytes)})
+          </Text>
+          <Group gap="xs" mt="xs" align="flex-end" wrap="wrap">
+            <Select
+              size="xs"
+              aria-label="Cold page idle age"
+              w={140}
+              value={idleDays}
+              onChange={(v) => v && setIdleDays(v)}
+              data={[
+                { value: '30', label: '30+ days idle' },
+                { value: '7', label: '7+ days idle' },
+                { value: '0', label: 'All inactive' },
+              ]}
+            />
+            <Button size="xs" variant="light" leftSection={<IconArchive size={14} />} loading={offloading} onClick={runColdOffload}>
+              Offload cold pages &amp; prune D1
+            </Button>
+          </Group>
+        </Card>
+      </SimpleGrid>
+      {offloadNote && <Alert color="teal" variant="light" py={6}>{offloadNote}</Alert>}
 
       <Card withBorder padding="sm" radius="md">
         <Text size="xs" c="dimmed" mb={6}>Requests per hour, last 24 h (peak {num(peak)})</Text>
@@ -54,8 +145,8 @@ export function UsagePanel({ onError }: { onError: (message: string) => void }) 
       </Stack>
       <Text size="xs" c="dimmed">
         Counts signed-in API calls and live-sync connections, gathered in memory and saved about once a minute, so recent
-        figures are close estimates. Page assets and sign-in calls aren't counted, and Cloudflare's own dashboard is the
-        authority on the bill.
+        figures are close estimates. Cold pages stay readable transparently on demand from R2/WebDAV storage without keeping
+        DO SQLite state warm.
       </Text>
     </Stack>
   );

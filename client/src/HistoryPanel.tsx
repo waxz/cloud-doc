@@ -2,6 +2,7 @@ import { yDocToBlocks } from '@blocknote/core/yjs';
 import { BlockNoteView } from '@blocknote/mantine';
 import { useCreateBlockNote } from '@blocknote/react';
 import { ActionIcon, Badge, Button, Group, Loader, Modal, Progress, Stack, Text, Tooltip, UnstyledButton } from '@mantine/core';
+import { useMediaQuery } from '@mantine/hooks';
 import { IconTrash } from '@tabler/icons-react';
 import { useCallback, useEffect, useState } from 'react';
 import * as Y from 'yjs';
@@ -20,6 +21,7 @@ interface Props {
 const KIND: Record<Version['kind'], string> = { auto: 'Auto', manual: 'Saved', 'before-restore': 'Before restore' };
 
 export function HistoryPanel({ pageId, role, dark, refreshKey, onError }: Props) {
+  const phone = useMediaQuery('(max-width: 48em)');
   const [versions, setVersions] = useState<Version[] | null>(null);
   const [open, setOpen] = useState<Version | null>(null);
   const [saving, setSaving] = useState(false);
@@ -157,7 +159,7 @@ export function HistoryPanel({ pageId, role, dark, refreshKey, onError }: Props)
           )}
         </Group>
       ))}
-      <Modal opened={!!open} onClose={() => setOpen(null)} size="xl" title={open ? `${KIND[open.kind]} version · ${new Date(open.created_at).toLocaleString()}` : ''}>
+      <Modal opened={!!open} onClose={() => setOpen(null)} size="xl" fullScreen={phone} title={open ? `${KIND[open.kind]} version · ${new Date(open.created_at).toLocaleString()}` : ''}>
         {open && (
           <Preview
             pageId={pageId}
@@ -214,12 +216,12 @@ function Preview({
   }, [pageId, version.id, editor, onError]);
 
   return (
-    <Stack>
+    <Stack className="history-preview">
       {title === null ? (
         <Loader size="sm" />
       ) : (
         <>
-          <Text fz={28} fw={700} px={54}>
+          <Text fz={{ base: 24, sm: 28 }} fw={700} px={{ base: 16, sm: 54 }}>
             {title || 'Untitled'}
           </Text>
           <BlockNoteView editor={editor} editable={false} theme={dark ? 'dark' : 'light'} />

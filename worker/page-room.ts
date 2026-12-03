@@ -5,8 +5,10 @@ import { type Role, atLeast } from './access.js';
 import type { Env } from './env.js';
 import { useStorageKey } from './secret.js';
 import { HttpError, json, newId, readJson, str } from './http.js';
-import { WebDav, checkQuota, checkWorkspaceQuota, historyKey, maxPageBytes, resolveStorage, storageById, workspaceOfPage, pastStorageLimit } from './storage.js';
-import { fileIdsIn, syncFileRefs } from './files.js';
+import { storageClient, checkQuota, checkWorkspaceQuota, historyKey, maxPageBytes, pageDocKey, resolveStorage, storageById, workspaceOfPage, workspacePrimaryStorage, pastStorageLimit } from './storage.js';
+import { SYNC_DOC_COOLDOWN_MS, syncPageDocToStorage, syncWorkspaceManifest } from './sync-storage.js';
+import { syncFileRefs } from './files.js';
+import { extractDocumentData } from './graph.js';
 import { deriveId, fileIdsInText, rewriteDocument } from './rewrite.js';
 
 /** BlockNote keeps the document in this XML fragment; the title lives in `meta`. */
@@ -44,9 +46,9 @@ const MAX_STATE_BYTES = 40 * 1024 * 1024;
  */
 const INDEX_TEXT_MAX = 100_000;
 /** The updates since the base copy are merged into it after this many rows or bytes, or on leaving after this many rows. */
-const COMPACT_ROWS = 400;
-const COMPACT_BYTES = 1024 * 1024;
-const COMPACT_ON_LEAVE = 20;
+const COMPACT_ROWS = 120;
+const COMPACT_BYTES = 256 * 1024;
+const COMPACT_ON_LEAVE = 4;
 
 interface ConnState {
   role: Role;
@@ -96,6 +98,10 @@ export class PageRoom extends YServer<Env> {
   private lastLive: boolean | undefined;
   /** Set when the page is deleted, so closing its sockets doesn't save it back into existence. */
   private deleted = false;
+  /** True when loaded from cold object storage with DO `doc_chunks` empty until next edit. */
+  private isCold = false;
+  /** Last `doc_bytes` written to D1 so minor edits skip redundant D1 updates. */
+  private lastReportedBytes = -1;
 
   onConnect(conn: Connection<ConnState>, ctx: ConnectionContext): void | Promise<void> {
     const role = ctx.request.headers.get(ROLE_HEADER) as Role | null;
@@ -248,6 +254,26 @@ export class PageRoom extends YServer<Env> {
       updateBytes += u.data.byteLength;
       Y.applyUpdate(this.document, new Uint8Array(u.data));
     }
+    this.isCold = false;
+    if (base.length === 0 && updates.length === 0) {
+      const cold = await this.env.DB.prepare('SELECT cold_storage_id, cold_key, doc_bytes FROM pages WHERE id = ?')
+        .bind(this.name)
+        .first<{ cold_storage_id: string | null; cold_key: string | null; doc_bytes: number }>();
+      if (cold?.cold_storage_id && cold.cold_key) {
+        useStorageKey(this.env.STORAGE_KEY);
+        const s = await storageById(this.env, cold.cold_storage_id);
+        if (s) {
+          const res = await storageClient(this.env, s).get(cold.cold_key).catch(() => null);
+          if (res?.ok) {
+            Y.applyUpdate(this.document, new Uint8Array(await res.arrayBuffer()));
+            this.isCold = true;
+            this.lastReportedBytes = cold.doc_bytes ?? 0;
+          }
+        }
+      }
+    } else {
+      this.lastReportedBytes = baseBytes + updateBytes;
+    }
     this.persisted = { sv: Y.encodeStateVector(this.document), hash: this.stateVector(), baseBytes, updateBytes, updateRows: updates.length };
   }
 
@@ -271,15 +297,12 @@ export class PageRoom extends YServer<Env> {
     this.ensureTables();
     const saved = (this.persisted ??= { sv: new Uint8Array([0]), hash: '', baseBytes: 0, updateBytes: 0, updateRows: 0 });
     const hash = this.stateVector();
+    let docChanged = false;
     if (saved.hash !== hash) {
-      // Only what changed since the last save is written: one small row, instead of the whole document again (which for a
-      // big page is many rows and megabytes each time). Every so often (and when the last person leaves) the pieces are
-      // merged back into one copy, so that loading a page never has to read a long list.
-      const update = Y.encodeStateAsUpdate(this.document, saved.sv);
-      const approx = saved.baseBytes + saved.updateBytes + update.byteLength; // an upper bound: updates repeat some of what the copy holds
-      if (approx > Math.min(await this.pageLimit(), MAX_STATE_BYTES)) {
-        // Near a limit the estimate isn't good enough (many small updates, or a page that has been cut back): measure the
-        // real document, and write it whole, which also merges the updates.
+      docChanged = true;
+      const wasCold = this.isCold;
+      if (wasCold) {
+        // Hydrate full cold document back into DO SQLite on first edit so incremental deltas remain self-contained.
         const state = Y.encodeStateAsUpdate(this.document);
         await this.checkSize(state.byteLength);
         if (state.byteLength > MAX_STATE_BYTES) {
@@ -287,18 +310,44 @@ export class PageRoom extends YServer<Env> {
           return;
         }
         this.compact(state);
+        this.isCold = false;
       } else {
-        await this.checkSize(approx);
-        this.exec('INSERT INTO doc_updates (data) VALUES (?)', update);
-        saved.updateBytes += update.byteLength;
-        saved.updateRows++;
-        if (saved.updateRows >= COMPACT_ROWS || saved.updateBytes >= COMPACT_BYTES) this.compact();
+        // Only what changed since the last save is written: one small row, instead of the whole document again (which for a
+        // big page is many rows and megabytes each time). Every so often (and when the last person leaves) the pieces are
+        // merged back into one copy, so that loading a page never has to read a long list.
+        const update = Y.encodeStateAsUpdate(this.document, saved.sv);
+        const approx = saved.baseBytes + saved.updateBytes + update.byteLength; // an upper bound: updates repeat some of what the copy holds
+        if (approx > Math.min(await this.pageLimit(), MAX_STATE_BYTES)) {
+          // Near a limit the estimate isn't good enough (many small updates, or a page that has been cut back): measure the
+          // real document, and write it whole, which also merges the updates.
+          const state = Y.encodeStateAsUpdate(this.document);
+          await this.checkSize(state.byteLength);
+          if (state.byteLength > MAX_STATE_BYTES) {
+            console.error('page state is too large to save', this.name, state.byteLength);
+            return;
+          }
+          this.compact(state);
+        } else {
+          await this.checkSize(approx);
+          this.exec('INSERT INTO doc_updates (data) VALUES (?)', update);
+          saved.updateBytes += update.byteLength;
+          saved.updateRows++;
+          if (saved.updateRows >= COMPACT_ROWS || saved.updateBytes >= COMPACT_BYTES) this.compact();
+        }
       }
       saved.sv = Y.encodeStateVector(this.document);
       saved.hash = hash;
+      const currentBytes = saved.baseBytes + saved.updateBytes;
+      if (wasCold || this.lastReportedBytes < 0 || Math.abs(currentBytes - this.lastReportedBytes) >= 4096) {
+        this.lastReportedBytes = currentBytes;
+        await this.env.DB.prepare(
+          'UPDATE pages SET doc_bytes = ?, cold_storage_id = NULL, cold_key = NULL, cold_at = NULL WHERE id = ?'
+        ).bind(currentBytes, this.name).run().catch(() => undefined);
+      }
     }
     // The last person leaving: tidy up a long list of updates now, so the next load reads one copy.
     if (force && saved.updateRows >= COMPACT_ON_LEAVE) this.compact();
+    if (docChanged) this.setKv('sync_dirty', '1');
     await this.reindex(force);
 
     // Automatic history: at most every 10 minutes, and only if something changed.
@@ -321,25 +370,24 @@ export class PageRoom extends YServer<Env> {
   private async reindex(force: boolean): Promise<void> {
     const title = this.title();
     const icon = String(this.document.getMap('meta').get('icon') ?? '').slice(0, 16);
-    const fullText = fragmentText(this.document.getXmlFragment(FRAGMENT));
-    const body = fullText.length > INDEX_TEXT_MAX ? fullText.slice(0, INDEX_TEXT_MAX) : fullText;
+    const { body, fileIds: used, graph } = extractDocumentData(this.document.getXmlFragment(FRAGMENT), INDEX_TEXT_MAX);
+    const graphJson = JSON.stringify(graph);
     const headSig = hashText(`${title}\u0000${icon}`);
+    const graphSig = hashText(graphJson);
     const sig = hashText(`${headSig}\u0000${body}`);
-    const used = fileIdsIn(this.document.getXmlFragment(FRAGMENT).toString());
     const refsSig = used.join(',');
     const indexChanged = this.getKv('indexed_sig') !== sig;
+    const graphChanged = this.getKv('graph_sig') !== graphSig;
     const refsChanged = this.getKv('refs_sig') !== refsSig;
-    if (!indexChanged && !refsChanged) return;
+    const syncDirty = this.getKv('sync_dirty') === '1';
+    if (!indexChanged && !graphChanged && !refsChanged && !syncDirty) return;
 
     const since = Date.now() - Number(this.getKv('indexed_at') ?? 0);
     const renamed = this.getKv('head_sig') !== headSig;
-    if (!force && !renamed && since < INDEX_EVERY) {
-      if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + (INDEX_EVERY - since));
-      return;
-    }
-    if (indexChanged) {
+    const throttleFts = !force && !renamed && since < INDEX_EVERY;
+    if (indexChanged && !throttleFts) {
       await this.env.DB.batch([
-        this.env.DB.prepare('UPDATE pages SET title = ?, icon = ?, updated_at = ? WHERE id = ?').bind(title, icon, Date.now(), this.name),
+        this.env.DB.prepare('UPDATE pages SET title = ?, icon = ?, graph_json = ?, updated_at = ? WHERE id = ?').bind(title, icon, graphJson, Date.now(), this.name),
         this.env.DB.prepare('DELETE FROM pages_fts WHERE page_id = ?').bind(this.name),
         this.env.DB.prepare(
           'INSERT INTO pages_fts (page_id, project_id, title, body) SELECT id, project_id, ?, ? FROM pages WHERE id = ?'
@@ -347,16 +395,66 @@ export class PageRoom extends YServer<Env> {
       ]);
       this.setKv('indexed_sig', sig);
       this.setKv('head_sig', headSig);
+      this.setKv('graph_sig', graphSig);
       this.setKv('indexed_at', String(Date.now()));
+    } else {
+      if (graphChanged) {
+        await this.env.DB.prepare('UPDATE pages SET graph_json = ?, updated_at = ? WHERE id = ?').bind(graphJson, Date.now(), this.name).run();
+        this.setKv('graph_sig', graphSig);
+      }
+      if (indexChanged && throttleFts) {
+        if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + (INDEX_EVERY - since));
+      }
     }
     // Which files the page uses, so a file can be shared by several pages and survive them.
     if (refsChanged) {
       await syncFileRefs(this.env, this.name, used).then(() => this.setKv('refs_sig', refsSig), (err) => console.error('file refs failed', err));
     }
+    // Mirror live Yjs page bytes (and workspace index when renamed) under the auto-sync rate limiter;
+    // if rate-limited, keep `sync_dirty = '1'` and schedule an alarm so trailing edits flush safely.
+    const wantSync = syncDirty || (indexChanged && !throttleFts) || (graphChanged && !throttleFts) || force;
+    if (wantSync) {
+      const synced = await syncPageDocToStorage(this.env, this.name, Y.encodeStateAsUpdate(this.document)).catch(() => false);
+      if (synced) {
+        this.setKv('sync_dirty', '0');
+      } else {
+        this.setKv('sync_dirty', '1');
+        if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + SYNC_DOC_COOLDOWN_MS);
+      }
+      if (renamed || refsChanged) {
+        const wid = await workspaceOfPage(this.env, this.name).catch(() => '');
+        if (wid) await syncWorkspaceManifest(this.env, wid).catch(() => undefined);
+      }
+    }
+  }
+
+  /** Removes layout entries whose blocks no longer exist in the document. */
+  private pruneDeadLayouts(): void {
+    const layouts = this.document.getMap<string>('layouts');
+    const frag = this.document.getXmlFragment(FRAGMENT);
+    if (layouts.size === 0 || frag.length === 0) return;
+    const liveIds = new Set<string>();
+    const walk = (node: Y.XmlFragment | Y.XmlElement) => {
+      if (node instanceof Y.XmlElement) {
+        const id = node.getAttribute('id');
+        if (typeof id === 'string' && id) liveIds.add(id);
+      }
+      for (const child of node.toArray()) {
+        if (child instanceof Y.XmlElement) walk(child);
+      }
+    };
+    walk(frag);
+    const dead = [...layouts.keys()].filter((k) => !liveIds.has(k));
+    if (dead.length) {
+      this.document.transact(() => {
+        for (const k of dead) layouts.delete(k);
+      });
+    }
   }
 
   /** Writes the whole document as the base copy and drops the updates it now contains. Returns the document's size in bytes. */
   private compact(known?: Uint8Array): number {
+    if (!known) this.pruneDeadLayouts();
     const state = known ?? Y.encodeStateAsUpdate(this.document);
     this.ctx.storage.transactionSync(() => {
       this.exec('DELETE FROM doc_chunks');
@@ -420,7 +518,7 @@ export class PageRoom extends YServer<Env> {
     }
     const id = newId();
     const key = historyKey(workspaceId, this.name, id);
-    await new WebDav(storage).put(key, state, 'application/octet-stream', String(state.byteLength));
+    await storageClient(this.env, storage).put(key, state, 'application/octet-stream', String(state.byteLength));
     const version = { id, kind, title: this.title(), created_by_name: by, size: state.byteLength, created_at: Date.now() };
     await this.env.DB.prepare(
       `INSERT INTO page_versions (id, page_id, kind, title, created_by_name, size, storage_key, storage_id, owner_id, created_at)
@@ -431,10 +529,11 @@ export class PageRoom extends YServer<Env> {
     // Concurrent writes can each pass the check and together not: look again, and take this one back if so.
     if (await pastStorageLimit(this.env, workspaceId, 'version', id)) {
       await this.env.DB.prepare('DELETE FROM page_versions WHERE id = ?').bind(id).run();
-      await new WebDav(storage).delete(key).catch(() => undefined);
+      await storageClient(this.env, storage).delete(key).catch(() => undefined);
       if (kind === 'auto') return null;
       throw new HttpError(413, "this workspace's storage limit is reached");
     }
+    await syncWorkspaceManifest(this.env, workspaceId).catch(() => undefined);
     if (kind === 'auto') await this.pruneAuto().catch((err) => console.error('pruning history failed', err));
     this.ensureTables();
     this.setKv('last_snapshot_at', String(version.created_at));
@@ -455,7 +554,7 @@ export class PageRoom extends YServer<Env> {
       .all<{ id: string; storage_key: string; storage_id: string | null }>();
     for (const old of results) {
       const storage = await storageById(this.env, old.storage_id);
-      if (storage) await new WebDav(storage).delete(old.storage_key).catch(() => undefined);
+      if (storage) await storageClient(this.env, storage).delete(old.storage_key).catch(() => undefined);
       await this.env.DB.prepare('DELETE FROM page_versions WHERE id = ?').bind(old.id).run();
     }
   }
@@ -494,11 +593,15 @@ export class PageRoom extends YServer<Env> {
         const old = url.searchParams.get('old');
         if (wid && old) {
           const scratch = new Y.Doc();
-          Y.applyUpdate(scratch, bytes);
-          const map = new Map<string, string>();
-          for (const id of fileIdsInText(scratch.getXmlFragment(FRAGMENT).toString())) map.set(id, await deriveId(wid, id));
-          rewriteDocument(scratch, FRAGMENT, map, old, this.name);
-          Y.applyUpdate(this.document, Y.encodeStateAsUpdate(scratch));
+          try {
+            Y.applyUpdate(scratch, bytes);
+            const map = new Map<string, string>();
+            for (const id of fileIdsInText(scratch.getXmlFragment(FRAGMENT).toString())) map.set(id, await deriveId(wid, id));
+            rewriteDocument(scratch, FRAGMENT, map, old, this.name);
+            Y.applyUpdate(this.document, Y.encodeStateAsUpdate(scratch));
+          } finally {
+            scratch.destroy();
+          }
         } else Y.applyUpdate(this.document, bytes);
         await this.persist(true);
         return new Response(null, { status: 204 });
@@ -538,7 +641,7 @@ export class PageRoom extends YServer<Env> {
         if (!row) throw new HttpError(404, 'no such version');
         const storage = await storageById(this.env, row.storage_id);
         if (!storage) throw new HttpError(410, 'the storage holding this version was removed');
-        const res = await new WebDav(storage).get(row.storage_key);
+        const res = await storageClient(this.env, storage).get(row.storage_key);
         if (!res.ok) throw new HttpError(502, `version not available in storage (${res.status})`);
         const snapshot = new Uint8Array(await res.arrayBuffer());
         // Keep what's being replaced, so a restore can be undone.
@@ -559,6 +662,30 @@ export class PageRoom extends YServer<Env> {
         saved.destroy();
         await this.persist(true);
         return new Response(null, { status: 204 });
+      }
+      if (request.method === 'POST' && path === '/offload') {
+        if ([...this.getConnections()].length > 0) return json({ offloaded: false, reason: 'active_connections' });
+        const wid = await workspaceOfPage(this.env, this.name).catch(() => '');
+        if (!wid) return json({ offloaded: false, reason: 'missing_page' });
+        const storage = await workspacePrimaryStorage(this.env, wid);
+        if (!storage) return json({ offloaded: false, reason: 'no_storage' });
+        this.ensureTables();
+        await this.reindex(true);
+        const state = Y.encodeStateAsUpdate(this.document) as Uint8Array<ArrayBuffer>;
+        const key = pageDocKey(wid, this.name);
+        await storageClient(this.env, storage).put(key, state, 'application/octet-stream', String(state.byteLength));
+        this.ctx.storage.transactionSync(() => {
+          this.exec('DELETE FROM doc_chunks');
+          this.exec('DELETE FROM doc_updates');
+        });
+        this.isCold = true;
+        this.lastReportedBytes = state.byteLength;
+        this.persisted = { sv: Y.encodeStateVector(this.document), hash: this.stateVector(), baseBytes: 0, updateBytes: 0, updateRows: 0 };
+        this.setKv('sync_dirty', '0');
+        await this.env.DB.prepare(
+          'UPDATE pages SET doc_bytes = ?, cold_storage_id = ?, cold_key = ?, cold_at = ? WHERE id = ?'
+        ).bind(state.byteLength, storage.id, key, Date.now(), this.name).run();
+        return json({ offloaded: true, bytes: state.byteLength, key });
       }
       if (request.method === 'POST' && path === '/notify') {
         // `from` is the browser tab that made the change: it already has the result and skips the refresh.

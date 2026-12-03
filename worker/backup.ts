@@ -5,7 +5,8 @@ import { HttpError, json, newId, readJson, str } from './http.js';
 import { exportRoom, loadRoom } from './rooms.js';
 import { deriveId, mapFileUrls } from './rewrite.js';
 import { usableStorage } from './settings.js';
-import { checkPageLimit, checkQuota, checkWorkspaceQuota, defaultLimits, fileKey, historyKey, storageById, WebDav, workspaceLimits, workspaceUsage, type StorageRow } from './storage.js';
+import { checkPageLimit, checkQuota, checkWorkspaceQuota, defaultLimits, fileKey, historyKey, storageById, storageClient, type StorageBackend, workspaceLimits, workspaceUsage, type StorageRow } from './storage.js';
+import { type LiveWorkspaceManifest, syncPageCommentsToStorage, syncPageDocToStorage, syncWorkspaceManifest } from './sync-storage.js';
 
 /**
  * Moving a workspace between storages, and backing it up to one and restoring it from one.
@@ -79,7 +80,7 @@ export async function migrateStep(req: Request, env: Env, u: User | null, wid: s
   const skip = (Array.isArray(b.skip) ? b.skip : []).filter((x): x is string => typeof x === 'string').slice(0, 200);
 
   if (b.start) {
-    const check = await new WebDav(target).check();
+    const check = await storageClient(env, target).check();
     if (!check.ok) throw new HttpError(400, `the target storage can't be used: ${check.message}`);
     await env.DB.batch([
       env.DB.prepare('DELETE FROM workspace_storage_bindings WHERE workspace_id = ?').bind(wid),
@@ -107,7 +108,7 @@ export async function migrateStep(req: Request, env: Env, u: User | null, wid: s
   const failed: { id: string; error: string }[] = [];
   let moved = 0;
   let bytes = 0;
-  const to = new WebDav(target);
+  const to = storageClient(env, target);
   const sources = new Map<string, StorageRow | null>();
   for (const row of results) {
     if (bytes >= BYTE_BUDGET) break;
@@ -116,11 +117,11 @@ export async function migrateStep(req: Request, env: Env, u: User | null, wid: s
       const from = sources.get(row.storage_id);
       if (!from) throw new HttpError(410, 'the storage holding this item was removed');
       await checkQuota(env, target, user.id, wid, row.size);
-      const res = await new WebDav(from).get(row.key);
+      const res = await storageClient(env, from).get(row.key);
       if (!res.ok) throw new HttpError(res.status === 404 ? 404 : 502, `not readable from its storage (${res.status})`);
       await to.put(row.key, res.body, row.mime, String(row.size));
       await env.DB.prepare(`UPDATE ${row.kind === 'file' ? 'files' : 'page_versions'} SET storage_id = ? WHERE id = ?`).bind(target.id, row.id).run();
-      if (b.removeOld && from.id !== target.id) await new WebDav(from).delete(row.key).catch(() => undefined);
+      if (b.removeOld && from.id !== target.id) await storageClient(env, from).delete(row.key).catch(() => undefined);
       moved++;
       bytes += row.size;
     } catch (err) {
@@ -133,7 +134,39 @@ export async function migrateStep(req: Request, env: Env, u: User | null, wid: s
   )
     .bind(wid, target.id, skipJson)
     .first<{ n: number }>();
+  if ((left?.n ?? 0) === 0) await syncWorkspaceManifest(env, wid, { force: true }).catch(() => undefined);
   return json({ moved, failed, remaining: left?.n ?? 0, done: (left?.n ?? 0) === 0 });
+}
+
+/**
+ * Steps through a workspace's pages to sync `workspace.json`, `.ydoc` articles, and `.comments.json`
+ * threads to the workspace's primary storage (`cloud-doc/<wid>/`), staying inside Free-plan limits.
+ */
+export async function syncWorkspaceStep(req: Request, env: Env, u: User | null, wid: string): Promise<Response> {
+  const user = requireUser(u);
+  await requireOwner(env, user, wid);
+  const b = await readJson<{ offset?: number }>(req).catch(() => ({ offset: 0 }));
+  const offset = Math.max(0, Math.floor(Number(b.offset) || 0));
+  if (offset === 0) await syncWorkspaceManifest(env, wid, { force: true });
+  const { results } = await env.DB.prepare(
+    `SELECT p.id FROM pages p JOIN projects pr ON pr.id = p.project_id
+     WHERE pr.workspace_id = ?1 ORDER BY p.created_at LIMIT ${PAGE_STEP} OFFSET ?2`
+  )
+    .bind(wid, offset)
+    .all<{ id: string }>();
+  const totalRow = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM pages p JOIN projects pr ON pr.id = p.project_id WHERE pr.workspace_id = ?1`
+  )
+    .bind(wid)
+    .first<{ n: number }>();
+  const total = totalRow?.n ?? 0;
+  await pool(results, 4, async (p) => {
+    const bytes = await exportRoom(env, p.id);
+    await syncPageDocToStorage(env, p.id, bytes, { force: true });
+    await syncPageCommentsToStorage(env, p.id, { force: true });
+  });
+  const nextOffset = offset + results.length;
+  return json({ synced: results.length, nextOffset, total, done: nextOffset >= total || results.length < PAGE_STEP });
 }
 
 // ---------- backup: write a workspace into a storage ----------
@@ -153,17 +186,19 @@ export async function backupStep(req: Request, env: Env, u: User | null, wid: st
   const user = requireUser(u);
   await requireOwner(env, user, wid);
   const b = await readJson<{ storageId?: string; folder?: string; state?: BackupState }>(req);
-  // Backups are not counted against a storage allocation, so they go to a storage the person owns.
+  // Backups are not counted against a user's shared quota, so back up to one of your own storages.
   const storage = await storageById(env, str(b.storageId, 'storageId', 80));
-  if (!storage || storage.user_id !== user.id || storage.shared) throw new HttpError(400, 'back up to one of your own storages');
-  const dav = new WebDav(storage);
+  if (!storage || storage.user_id !== user.id || (storage.shared && user.role !== 'admin')) {
+    throw new HttpError(400, 'back up to one of your own storages');
+  }
+  const dav = storageClient(env, storage);
   const ws = await env.DB.prepare('SELECT name FROM workspaces WHERE id = ?').bind(wid).first<{ name: string }>();
   if (!ws) throw new HttpError(404, 'no such workspace');
 
   let folder = b.folder;
   if (!folder) {
     const d = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
-    folder = `${slug(ws.name)}-${d}`;
+    folder = `${slug(ws.name)}-${d}-${user.id.slice(0, 8)}`;
     const check = await dav.check();
     if (!check.ok) throw new HttpError(400, `the storage can't be used: ${check.message}`);
     const totals = await env.DB.prepare(
@@ -249,7 +284,7 @@ export async function backupStep(req: Request, env: Env, u: User | null, wid: st
         const from = await storageById(env, row.storage_id);
         if (!from) missing = 'the storage holding it was removed';
         else {
-          const res = await new WebDav(from).get(row.key);
+          const res = await storageClient(env, from).get(row.key);
           if (!res.ok) missing = `not readable from its storage (${res.status})`;
           else await dav.put(blob, res.body, row.mime ?? 'application/octet-stream', String(row.size));
         }
@@ -289,6 +324,8 @@ export async function backupStep(req: Request, env: Env, u: User | null, wid: st
       format: FORMAT,
       version: VERSION,
       exportedAt: Date.now(),
+      ownerId: user.id,
+      ownerEmail: user.email.toLowerCase(),
       workspace: { id: wid, name: ws.name },
       projects: projects.results,
       members: members.results,
@@ -302,27 +339,168 @@ export async function backupStep(req: Request, env: Env, u: User | null, wid: st
   return json({ folder, state: st, done: false });
 }
 
-/** The backups found in one of the user's storages, newest first. */
+/** Verifies a manifest (`workspace.json` or `manifest.json`) belongs to `user` so multi-user storages never leak another user's workspaces. */
+function ownsScannedManifest(
+  user: User,
+  m: { ownerId?: string; ownerEmail?: string; members?: { email?: string; role?: string }[] },
+  existingOwned?: boolean
+): boolean {
+  if (existingOwned === false) return false;
+  const userEmail = user.email.toLowerCase();
+  if (m.ownerId || m.ownerEmail) {
+    return m.ownerId === user.id || (typeof m.ownerEmail === 'string' && m.ownerEmail.toLowerCase() === userEmail);
+  }
+  if (Array.isArray(m.members) && m.members.some((x) => x.role === 'owner' && typeof x.email === 'string' && x.email.toLowerCase() === userEmail)) {
+    return true;
+  }
+  return existingOwned === true;
+}
+
+/** Storage accessible to inspect/restore: own storage, granted shared storage, or an admin's own shared storage. */
+async function scannableStorage(env: Env, user: User, storageId: string): Promise<StorageRow | null> {
+  const usable = await usableStorage(env, user.id, storageId);
+  if (usable) return usable;
+  if (user.role === 'admin') {
+    const s = await storageById(env, storageId);
+    if (s && s.shared && s.user_id === user.id) return s;
+  }
+  return null;
+}
+
+/** The backups belonging to the caller found in one of their accessible storages, newest first. */
 export async function listBackups(env: Env, u: User | null, storageId: string): Promise<Response> {
   const user = requireUser(u);
-  const storage = await usableStorage(env, user.id, storageId);
+  const storage = await scannableStorage(env, user, storageId);
   if (!storage) throw new HttpError(404, 'no such storage');
-  const dav = new WebDav(storage);
-  const folders = (await dav.listFolders(`${BACKUP_ROOT}/`)).filter(folderOk).slice(0, 30);
+  const dav = storageClient(env, storage);
+  const folders = (await dav.listFolders(`${BACKUP_ROOT}/`).catch(() => [])).filter(folderOk).slice(0, 100);
+  const { results: wsRows } = await env.DB.prepare(
+    `SELECT w.id, MAX(CASE WHEN wm.user_id = ?1 AND wm.role = 'owner' THEN 1 ELSE 0 END) AS owned
+     FROM workspaces w LEFT JOIN workspace_members wm ON wm.workspace_id = w.id GROUP BY w.id`
+  ).bind(user.id).all<{ id: string; owned: number }>();
+  const wsOwned = new Map(wsRows.map((w) => [w.id, w.owned === 1]));
+
   const found = await Promise.all(
     folders.map(async (folder) => {
       try {
         const res = await dav.get(`${BACKUP_ROOT}/${folder}/manifest.json`);
-        if (!res.ok) return { folder, complete: false };
+        if (!res.ok) {
+          return !storage.shared || folder.endsWith(`-${user.id.slice(0, 8)}`) ? { folder, complete: false } : null;
+        }
         const m = JSON.parse((await res.text()).slice(0, MAX_META_BYTES)) as Manifest;
         if (m.format !== FORMAT) return null;
+        const ownedInDb = m.workspace?.id && wsOwned.has(m.workspace.id) ? wsOwned.get(m.workspace.id) : undefined;
+        if (!ownsScannedManifest(user, m, ownedInDb)) return null;
         return { folder, complete: !!m.complete, name: String(m.workspace?.name ?? ''), exportedAt: Number(m.exportedAt) || 0, counts: m.counts };
       } catch {
-        return { folder, complete: false };
+        return null;
       }
     })
   );
-  return json(found.filter(Boolean).sort((a, b) => (b!.exportedAt ?? 0) - (a!.exportedAt ?? 0)));
+  return json(found.filter(Boolean).sort((a, b) => (b!.exportedAt ?? 0) - (a!.exportedAt ?? 0)).slice(0, 30));
+}
+
+/**
+ * Checks a storage's connectivity and scans ONLY the caller's own live synced workspaces
+ * (`cloud-doc/<wid>/workspace.json`) and snapshot backups (`cloud-doc-backups/<folder>/manifest.json`)
+ * so multiple users sharing a storage never see or restore each other's workspaces.
+ */
+export async function scanStorage(env: Env, u: User | null, storageId: string): Promise<Response> {
+  const user = requireUser(u);
+  const storage = await scannableStorage(env, user, storageId);
+  if (!storage) throw new HttpError(404, 'no such storage');
+  const client = storageClient(env, storage);
+  const check = await client.check();
+  if (!check.ok) return json({ check, items: [] });
+
+  const [liveDirs, backupDirs] = await Promise.all([
+    client.listFolders('cloud-doc/').catch(() => [] as string[]),
+    client.listFolders(`${BACKUP_ROOT}/`).catch(() => [] as string[]),
+  ]);
+  const { results: existingWs } = await env.DB.prepare(
+    `SELECT w.id, w.name, MAX(CASE WHEN wm.user_id = ?1 AND wm.role = 'owner' THEN 1 ELSE 0 END) AS owned
+     FROM workspaces w LEFT JOIN workspace_members wm ON wm.workspace_id = w.id GROUP BY w.id`
+  ).bind(user.id).all<{ id: string; name: string; owned: number }>();
+  const existingMap = new Map(existingWs.map((w) => [w.id, { name: w.name, owned: w.owned === 1 }]));
+
+  const liveItems = await Promise.all(
+    liveDirs.filter(folderOk).slice(0, 100).map(async (folder) => {
+      const existing = existingMap.get(folder);
+      // Skip folders belonging to another user's workspace in D1 without reading their manifest.
+      if (existing && !existing.owned) return null;
+      const existsHere = !!existing;
+      try {
+        const res = await client.get(`cloud-doc/${folder}/workspace.json`);
+        if (!res.ok) {
+          if (!existing?.owned) return null;
+          return {
+            kind: 'live' as const,
+            id: folder,
+            folder,
+            name: existing.name,
+            timestamp: 0,
+            complete: false,
+            existsHere,
+            counts: null,
+          };
+        }
+        const m = JSON.parse((await res.text()).slice(0, MAX_META_BYTES)) as LiveWorkspaceManifest;
+        if (m.format !== 'cloud-doc-live') return null;
+        if (!ownsScannedManifest(user, m, existing?.owned)) return null;
+        return {
+          kind: 'live' as const,
+          id: folder,
+          folder,
+          name: String(m.workspace?.name ?? folder),
+          timestamp: Number(m.updatedAt) || 0,
+          complete: true,
+          existsHere,
+          counts: {
+            projects: m.projects?.length ?? 0,
+            pages: m.pages?.length ?? 0,
+            comments: 0,
+            files: m.files?.length ?? 0,
+            versions: m.versions?.length ?? 0,
+          },
+        };
+      } catch {
+        return null;
+      }
+    })
+  );
+
+  const backupItems = await Promise.all(
+    backupDirs.filter(folderOk).slice(0, 100).map(async (folder) => {
+      try {
+        const res = await client.get(`${BACKUP_ROOT}/${folder}/manifest.json`);
+        if (!res.ok) {
+          if (storage.shared && !folder.endsWith(`-${user.id.slice(0, 8)}`)) return null;
+          if (!storage.shared && !folder.endsWith(`-${user.id.slice(0, 8)}`)) return null;
+          return { kind: 'backup' as const, id: folder, folder, name: folder, timestamp: 0, complete: false, existsHere: false, counts: null };
+        }
+        const m = JSON.parse((await res.text()).slice(0, MAX_META_BYTES)) as Manifest;
+        if (m.format !== FORMAT) return null;
+        const existing = m.workspace?.id ? existingMap.get(m.workspace.id) : undefined;
+        if (!ownsScannedManifest(user, m, existing?.owned)) return null;
+        return {
+          kind: 'backup' as const,
+          id: m.workspace?.id ?? folder,
+          folder,
+          name: String(m.workspace?.name ?? folder),
+          timestamp: Number(m.exportedAt) || 0,
+          complete: !!m.complete,
+          existsHere: !!existing,
+          counts: { projects: m.projects?.length ?? 0, ...(m.counts ?? { pages: 0, comments: 0, files: 0, versions: 0 }) },
+        };
+      } catch {
+        return null;
+      }
+    })
+  );
+
+  const items = [...liveItems, ...backupItems].filter((x): x is NonNullable<typeof x> => !!x);
+  items.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+  return json({ check, items: items.slice(0, 60) });
 }
 
 // ---------- import: restore a backup as a new workspace ----------
@@ -331,6 +509,8 @@ interface Manifest {
   format: string;
   version: number;
   exportedAt: number;
+  ownerId?: string;
+  ownerEmail?: string;
   workspace: { id: string; name: string };
   projects: { id: string; name: string; default_role: string | null }[];
   members?: { email: string; name: string; role: string }[];
@@ -340,6 +520,7 @@ interface Manifest {
 }
 
 interface ImportState {
+  kind?: 'backup' | 'live';
   workspaceId: string;
   phase: Phase;
   seq: number;
@@ -347,7 +528,7 @@ interface ImportState {
   failed: { kind: string; id: string; error: string }[];
 }
 
-async function readMeta<T>(dav: WebDav, key: string): Promise<T> {
+async function readMeta<T>(dav: StorageBackend, key: string): Promise<T> {
   const res = await dav.get(key);
   if (!res.ok) throw new HttpError(res.status === 404 ? 404 : 502, `${key.split('/').slice(-2).join('/')} is missing from the backup (${res.status})`);
   const text = await res.text();
@@ -362,16 +543,35 @@ async function readMeta<T>(dav: WebDav, key: string): Promise<T> {
 const text = (v: unknown, max: number): string | null => (typeof v === 'string' ? v.slice(0, max) : null);
 const int = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? Math.trunc(v) : null);
 
+function sortPagesTopologically(pages: LiveWorkspaceManifest['pages']): LiveWorkspaceManifest['pages'] {
+  const byId = new Map(pages.map((p) => [p.id, p]));
+  const depthOf = new Map<string, number>();
+  const getDepth = (id: string, seen = new Set<string>()): number => {
+    if (depthOf.has(id)) return depthOf.get(id)!;
+    const p = byId.get(id);
+    if (!p || !p.parent_id || !byId.has(p.parent_id) || seen.has(id)) {
+      depthOf.set(id, 0);
+      return 0;
+    }
+    seen.add(id);
+    const d = getDepth(p.parent_id, seen) + 1;
+    depthOf.set(id, d);
+    return d;
+  };
+  return [...pages].sort((a, b) => getDepth(a.id) - getDepth(b.id) || (a.id < b.id ? -1 : 1));
+}
+
 export async function importStep(req: Request, env: Env, u: User | null): Promise<Response> {
   const user = requireUser(u);
-  const b = await readJson<{ storageId?: string; folder?: string; targetStorageId?: string; name?: string; restoreMembers?: boolean; state?: ImportState }>(req);
-  const source = await usableStorage(env, user.id, str(b.storageId, 'storageId', 80));
+  const b = await readJson<{ kind?: 'backup' | 'live'; storageId?: string; folder?: string; targetStorageId?: string; name?: string; restoreMembers?: boolean; state?: ImportState }>(req);
+  const kind = b.state?.kind ?? b.kind ?? 'backup';
+  const source = await scannableStorage(env, user, str(b.storageId, 'storageId', 80));
   if (!source) throw new HttpError(400, 'that storage is not yours and was not shared with you');
   if (!folderOk(b.folder)) throw new HttpError(400, 'invalid backup folder');
   const target = await usableStorage(env, user.id, str(b.targetStorageId ?? b.storageId, 'targetStorageId', 80));
   if (!target) throw new HttpError(400, 'the storage for the new workspace is not yours and was not shared with you');
-  const from = new WebDav(source);
-  const base = `${BACKUP_ROOT}/${b.folder}`;
+  const from = storageClient(env, source);
+  const base = kind === 'live' ? `cloud-doc/${b.folder}` : `${BACKUP_ROOT}/${b.folder}`;
 
   if (!b.state) {
     // Start: create the workspace and its projects.
@@ -379,12 +579,33 @@ export async function importStep(req: Request, env: Env, u: User | null): Promis
       const row = await env.DB.prepare('SELECT can_create_workspaces FROM users WHERE id = ?').bind(user.id).first<{ can_create_workspaces: number }>();
       if (!row?.can_create_workspaces) throw new HttpError(403, 'your account may not create workspaces');
     }
-    const m = await readMeta<Manifest>(from, `${base}/manifest.json`);
-    if (m.format !== FORMAT || m.version !== VERSION) throw new HttpError(422, 'this folder is not a Cloud Doc backup this version can read');
-    if (!m.complete) throw new HttpError(422, 'this backup was never finished');
-    if (!Array.isArray(m.projects) || m.projects.length > MAX_PROJECTS) throw new HttpError(422, `a backup can hold at most ${MAX_PROJECTS} projects`);
+    const rawManifest = kind === 'live'
+      ? await readMeta<LiveWorkspaceManifest>(from, `${base}/workspace.json`)
+      : await readMeta<Manifest>(from, `${base}/manifest.json`);
+    if (kind === 'live') {
+      const lm = rawManifest as LiveWorkspaceManifest;
+      if (lm.format !== 'cloud-doc-live' || lm.version !== VERSION) throw new HttpError(422, 'this folder does not contain a readable live workspace snapshot');
+    } else {
+      const bm = rawManifest as Manifest;
+      if (bm.format !== FORMAT || bm.version !== VERSION) throw new HttpError(422, 'this folder is not a Cloud Doc backup this version can read');
+      if (!bm.complete) throw new HttpError(422, 'this backup was never finished');
+    }
+    const srcWid = rawManifest.workspace?.id;
+    let existingOwned: boolean | undefined;
+    if (typeof srcWid === 'string' && srcWid) {
+      const row = await env.DB.prepare(
+        `SELECT MAX(CASE WHEN wm.user_id = ?2 AND wm.role = 'owner' THEN 1 ELSE 0 END) AS owned
+         FROM workspaces w LEFT JOIN workspace_members wm ON wm.workspace_id = w.id WHERE w.id = ?1`
+      ).bind(srcWid, user.id).first<{ owned: number | null }>();
+      if (row && row.owned !== null) existingOwned = row.owned === 1;
+    }
+    if (!ownsScannedManifest(user, rawManifest, existingOwned)) {
+      throw new HttpError(403, 'this workspace belongs to another user on this storage');
+    }
+    const projectsList = rawManifest.projects;
+    if (!Array.isArray(projectsList) || projectsList.length > MAX_PROJECTS) throw new HttpError(422, `a workspace restore can hold at most ${MAX_PROJECTS} projects`);
 
-    let name = (typeof b.name === 'string' && b.name.trim() ? b.name : String(m.workspace?.name ?? 'Imported')).trim().slice(0, 80) || 'Imported';
+    let name = (typeof b.name === 'string' && b.name.trim() ? b.name : String(rawManifest.workspace?.name ?? 'Imported')).trim().slice(0, 80) || 'Imported';
     for (let n = 0; ; n++) {
       const candidate = n === 0 ? name : `${name.slice(0, 70)} (${n === 1 ? 'restored' : `restored ${n}`})`;
       const taken = await env.DB.prepare(
@@ -412,7 +633,7 @@ export async function importStep(req: Request, env: Env, u: User | null): Promis
       ),
     ];
     const roles = ['viewer', 'commenter', 'editor', 'admin'];
-    for (const p of m.projects) {
+    for (const p of projectsList) {
       const role = typeof p.default_role === 'string' && roles.includes(p.default_role) ? p.default_role : null;
       stmts.push(
         env.DB.prepare('INSERT INTO projects (id, workspace_id, name, default_role, created_at) VALUES (?, ?, ?, ?, ?)').bind(
@@ -425,9 +646,17 @@ export async function importStep(req: Request, env: Env, u: User | null): Promis
       );
     }
     await env.DB.batch(stmts);
-    if (b.restoreMembers) await restoreMembers(env, wid, user.id, m);
-    const state: ImportState = { workspaceId: wid, phase: 'pages', seq: 0, done: { pages: 0, comments: 0, files: 0, versions: 0 }, failed: [] };
-    return json({ state, totals: m.counts, workspace: { id: wid, name }, done: false });
+    if (b.restoreMembers) await restoreMembers(env, wid, user.id, { members: rawManifest.members } as Manifest);
+    const totals = kind === 'live'
+      ? {
+          pages: (rawManifest as LiveWorkspaceManifest).pages?.length ?? 0,
+          comments: (rawManifest as LiveWorkspaceManifest).pages?.length ?? 0,
+          files: (rawManifest as LiveWorkspaceManifest).files?.length ?? 0,
+          versions: (rawManifest as LiveWorkspaceManifest).versions?.length ?? 0,
+        }
+      : (rawManifest as Manifest).counts;
+    const state: ImportState = { kind, workspaceId: wid, phase: 'pages', seq: 0, done: { pages: 0, comments: 0, files: 0, versions: 0 }, failed: [] };
+    return json({ state, totals, workspace: { id: wid, name }, done: false });
   }
 
   const st = b.state;
@@ -436,8 +665,42 @@ export async function importStep(req: Request, env: Env, u: User | null): Promis
   await requireOwner(env, user, wid);
   st.failed = (st.failed ?? []).slice(0, 200);
   st.done ??= { pages: 0, comments: 0, files: 0, versions: 0 };
-  const meta = await readMeta<{ rows: Record<string, unknown>[]; next: number | null }>(from, `${base}/meta/${st.phase}-${st.seq}.json`);
-  const rows = Array.isArray(meta.rows) ? meta.rows.slice(0, 100) : [];
+  let rows: Record<string, unknown>[] = [];
+  let nextSeq: number | null = null;
+  if (kind === 'live') {
+    const lm = await readMeta<LiveWorkspaceManifest>(from, `${base}/workspace.json`);
+    if (st.phase === 'pages') {
+      const sorted = sortPagesTopologically(lm.pages ?? []);
+      rows = sorted.slice(st.seq * PAGE_STEP, (st.seq + 1) * PAGE_STEP) as unknown as Record<string, unknown>[];
+      nextSeq = (st.seq + 1) * PAGE_STEP < sorted.length ? st.seq + 1 : null;
+    } else if (st.phase === 'comments') {
+      const pageBatch = (lm.pages ?? []).slice(st.seq * PAGE_STEP, (st.seq + 1) * PAGE_STEP);
+      for (const p of pageBatch) {
+        try {
+          const cRes = await from.get(`${base}/pages/${p.id}.comments.json`);
+          if (cRes.ok) {
+            const list = JSON.parse(await cRes.text());
+            if (Array.isArray(list)) rows.push(...(list as Record<string, unknown>[]));
+          }
+        } catch {
+          /* page had no synced comments yet */
+        }
+      }
+      nextSeq = (st.seq + 1) * PAGE_STEP < (lm.pages?.length ?? 0) ? st.seq + 1 : null;
+    } else if (st.phase === 'files') {
+      const all = lm.files ?? [];
+      rows = all.slice(st.seq * FILE_STEP, (st.seq + 1) * FILE_STEP) as unknown as Record<string, unknown>[];
+      nextSeq = (st.seq + 1) * FILE_STEP < all.length ? st.seq + 1 : null;
+    } else {
+      const all = lm.versions ?? [];
+      rows = all.slice(st.seq * VERSION_STEP, (st.seq + 1) * VERSION_STEP) as unknown as Record<string, unknown>[];
+      nextSeq = (st.seq + 1) * VERSION_STEP < all.length ? st.seq + 1 : null;
+    }
+  } else {
+    const meta = await readMeta<{ rows: Record<string, unknown>[]; next: number | null }>(from, `${base}/meta/${st.phase}-${st.seq}.json`);
+    rows = Array.isArray(meta.rows) ? meta.rows.slice(0, 100) : [];
+    nextSeq = meta.next;
+  }
   const fail = (kind: string, id: unknown, err: unknown) => st.failed.push({ kind, id: String(id).slice(0, 80), error: err instanceof Error ? err.message : String(err) });
   const d = (id: unknown) => deriveId(wid, String(id));
 
@@ -463,6 +726,10 @@ export async function importStep(req: Request, env: Env, u: User | null): Promis
     await pool(ready, 4, async (p) => {
       try {
         const res = await from.get(`${base}/pages/${p.oldId}.ydoc`);
+        if (res.status === 404 && kind === 'live') {
+          st.done.pages++;
+          return;
+        }
         if (!res.ok) throw new Error(`document missing from the backup (${res.status})`);
         await loadRoom(env, p.id, new Uint8Array(await res.arrayBuffer()), { workspaceId: wid, oldPageId: p.oldId });
         st.done.pages++;
@@ -530,7 +797,7 @@ export async function importStep(req: Request, env: Env, u: User | null): Promis
     if (stmts.length) await env.DB.batch(stmts);
   } else {
     const isFiles = st.phase === 'files';
-    const to = new WebDav(target);
+    const to = storageClient(env, target);
     let bytes = 0;
     for (const r of rows) {
       if (r.missing) {
@@ -542,8 +809,11 @@ export async function importStep(req: Request, env: Env, u: User | null): Promis
         if (bytes >= BYTE_BUDGET) throw new Error('left for the next step');
         await checkQuota(env, target, user.id, wid, size);
         await checkWorkspaceQuota(env, wid, size);
-        const blob = await from.get(`${base}/${isFiles ? 'files' : 'history'}/${r.id}`);
-        if (!blob.ok) throw new Error(`missing from the backup (${blob.status})`);
+        const blobKey = kind === 'live'
+          ? String(isFiles ? r.key : r.storage_key)
+          : `${base}/${isFiles ? 'files' : 'history'}/${r.id}`;
+        const blob = await from.get(blobKey);
+        if (!blob.ok) throw new Error(`missing from storage (${blob.status})`);
         const id = await d(r.id);
         if (isFiles) {
           const name = (text(r.name, 120) ?? 'file').replace(/[/\\\u0000-\u001f]+/g, '_');
@@ -580,10 +850,13 @@ export async function importStep(req: Request, env: Env, u: User | null): Promis
     }
   }
 
-  if (meta.next != null && Number.isInteger(meta.next)) st.seq = meta.next;
+  if (nextSeq != null && Number.isInteger(nextSeq)) st.seq = nextSeq;
   else {
     const next = PHASES[PHASES.indexOf(st.phase) + 1];
-    if (!next) return json({ state: st, done: true, failed: st.failed });
+    if (!next) {
+      await syncWorkspaceManifest(env, wid, { force: true }).catch(() => undefined);
+      return json({ state: st, done: true, failed: st.failed });
+    }
     st.phase = next;
     st.seq = 0;
   }

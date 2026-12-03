@@ -11,9 +11,11 @@ import { OutlinePanel } from './OutlinePanel';
 import { navigate } from './route';
 import { ShareDialog } from './ShareDialog';
 import { ThreadPopover } from './ThreadPopover';
-import { colorFor, debounced, download, errorText, getFavorites, toggleFavorite } from './util';
+import { colorFor, debounced, download, errorText, getFavorites, readStoredWidth, saveStoredWidth, startWidthDrag, toggleFavorite } from './util';
 
 interface Props {
+  workspaceId?: string;
+  workspaceArticles?: { id: string; title: string; project: string }[];
   pageId: string;
   me: User | null;
   dark: boolean;
@@ -44,8 +46,9 @@ interface QuoteAnchor {
   end?: number;
 }
 
-export function PageView({ pageId, me, dark, leading, trailing, linkFor, onTitle, onIcon, onError, pendingUpload, onPendingTaken, onNeedStorage, initialCommentId }: Props) {
+export function PageView({ workspaceId, workspaceArticles, pageId, me, dark, leading, trailing, linkFor, onTitle, onIcon, onError, pendingUpload, onPendingTaken, onNeedStorage, initialCommentId }: Props) {
   const phone = useMediaQuery('(max-width: 48em)');
+  const [panelWidth, setPanelWidth] = useState(() => readStoredWidth('cloud-doc-side-panel-width', 400, 280, 680));
   const [info, setInfo] = useState<PageInfo | null>(null);
   const [missing, setMissing] = useState(false);
   const [panel, setPanel] = useState<Panel | null>(null);
@@ -243,6 +246,7 @@ export function PageView({ pageId, me, dark, leading, trailing, linkFor, onTitle
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; img-src https: data:; media-src https: data:; font-src https: data:;">
     <title>${pageTitle}</title>
     <style>
       :root { color-scheme: light; font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #242a35; background: #f3f5f8; }
@@ -313,7 +317,7 @@ export function PageView({ pageId, me, dark, leading, trailing, linkFor, onTitle
     panel === 'outline' ? (
       <OutlinePanel editor={editor} />
     ) : panel === 'highlights' || panel === 'discussion' ? (
-      <CommentsPanel key={panel} mode={panel} pageId={pageId} role={info.role} me={me} editor={editor} refreshKey={keys.comments} quoteRequest={quoteRequest} initialCommentId={initialCommentId} onError={onError} />
+      <CommentsPanel key={panel} mode={panel} pageId={pageId} role={info.role} me={me} dark={dark} editor={editor} refreshKey={keys.comments} quoteRequest={quoteRequest} initialCommentId={initialCommentId} onError={onError} />
     ) : panel === 'history' ? (
       <HistoryPanel pageId={pageId} role={info.role} dark={dark} refreshKey={keys.history} onError={onError} />
     ) : panel === 'files' ? (
@@ -344,7 +348,10 @@ export function PageView({ pageId, me, dark, leading, trailing, linkFor, onTitle
   );
 
   return (
-    <div className={`page-layout${wide ? ' is-wide' : ''}${reviewOnly ? ' review-only' : ''}`}>
+    <div
+      className={`page-layout${wide ? ' is-wide' : ''}${reviewOnly ? ' review-only' : ''}`}
+      style={{ '--side-panel-width': `${panelWidth}px` } as React.CSSProperties}
+    >
       <div className="page-main">
         <Group justify="space-between" className="page-header" wrap="nowrap" gap="xs">
           <Group gap={6} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
@@ -435,6 +442,8 @@ export function PageView({ pageId, me, dark, leading, trailing, linkFor, onTitle
         </Group>
         <PageEditor
           key={pageId}
+          workspaceId={workspaceId}
+          workspaceArticles={workspaceArticles}
           pageId={pageId}
           me={person}
           canEdit={atLeast(info.role, 'editor')}
@@ -461,6 +470,24 @@ export function PageView({ pageId, me, dark, leading, trailing, linkFor, onTitle
           <div className={`right-col${sidePanel ? ' has-panel' : ''}${hasMargin ? ' has-margin' : ''}`}>
             {sidePanel && (
               <aside className="side-panel reader-panel">
+                <div
+                  className="side-panel-resizer"
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="Resize side panel"
+                  aria-valuemin={280}
+                  aria-valuemax={680}
+                  aria-valuenow={panelWidth}
+                  tabIndex={0}
+                  onPointerDown={(event) => startWidthDrag(event, panelWidth, 280, 680, -1, 'cloud-doc-side-panel-width', setPanelWidth)}
+                  onKeyDown={(event) => {
+                    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+                    event.preventDefault();
+                    const next = saveStoredWidth('cloud-doc-side-panel-width', panelWidth + (event.key === 'ArrowLeft' ? 16 : -16), 280, 680);
+                    setPanelWidth(next);
+                    window.dispatchEvent(new Event('resize'));
+                  }}
+                />
                 <div className="side-panel-head reader-panel-head">
                   <Group justify="space-between" wrap="nowrap">
                     <Text fw={650} size="md">{PANEL_TITLE[panel!]}</Text>
@@ -483,7 +510,7 @@ export function PageView({ pageId, me, dark, leading, trailing, linkFor, onTitle
           )}
         </>
       )}
-      {canComment && <ThreadPopover pageId={pageId} me={me} role={info.role} onOpenPanel={(id) => window.dispatchEvent(new CustomEvent('cloud-doc-open-comment', { detail: id }))} onError={onError} />}
+      {canComment && <ThreadPopover pageId={pageId} me={me} role={info.role} dark={dark} onOpenPanel={(id) => window.dispatchEvent(new CustomEvent('cloud-doc-open-comment', { detail: id }))} onError={onError} />}
       <ShareDialog pageId={pageId} opened={shareOpen} canShareEdit={atLeast(info.role, 'admin')} onClose={() => setShareOpen(false)} onError={onError} />
     </div>
   );

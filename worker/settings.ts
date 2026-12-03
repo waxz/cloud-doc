@@ -3,7 +3,8 @@ import { getAppSetting, hashPassword, recoveryEnabled, requireAdmin, requireUser
 import { forgetRateLimits } from './ratelimit.js';
 import type { Env } from './env.js';
 import { HttpError, json, newId, noContent, randomToken, readJson, str } from './http.js';
-import { cleanPath, joinUrl, probeStorage, sharedUsage, splitUrl, storageById, usage, WebDav } from './storage.js';
+import { invalidatePlaygroundCache } from './access.js';
+import { cleanPath, forgetStorageDirs, joinUrl, probeStorage, sharedUsageMap, splitUrl, storageById, type StorageKind, usage } from './storage.js';
 
 // ---------- storages ----------
 // A user manages only their own storages. The admin shares storages of their own with chosen users, each
@@ -40,15 +41,21 @@ function cleanUrl(v: unknown): string {
   } catch {
     throw new HttpError(400, 'the WebDAV URL is not valid');
   }
-  if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new HttpError(400, 'the WebDAV URL must start with https://');
+  const isLocal = u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]' || u.hostname === '::1';
+  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && isLocal)) {
+    throw new HttpError(400, 'the WebDAV URL must start with https://');
+  }
   if (u.username || u.password) throw new HttpError(400, 'put the username and password in their own fields, not in the URL');
   return `${u.origin}${u.pathname.replace(/\/+$/, '')}`;
 }
 
-/** What clients see: never the password. */
-const publicStorage = (s: { id: string; name: string; url: string; username: string; password: string; root_path?: string }) => ({
+const VALID_KINDS = new Set<StorageKind>(['webdav', 'r2_s3', 'r2_binding']);
+
+/** What clients see: never the password / S3 secret key. */
+const publicStorage = (s: { id: string; name: string; kind?: string; url: string; username: string; password: string; root_path?: string }) => ({
   id: s.id,
   name: s.name,
+  kind: (VALID_KINDS.has(s.kind as StorageKind) ? s.kind : 'webdav') as StorageKind,
   url: s.url,
   ...splitUrl(s.url, s.root_path ?? ''),
   username: s.username,
@@ -57,13 +64,14 @@ const publicStorage = (s: { id: string; name: string; url: string; username: str
 
 export async function listStorages(env: Env, user: User | null, uid: string): Promise<Response> {
   const owner = ownerOnly(user, uid);
-  const { results } = await env.DB.prepare('SELECT id, name, url, username, password, root_path FROM storages WHERE user_id = ? AND shared = 0 ORDER BY created_at')
+  const { results } = await env.DB.prepare('SELECT id, name, kind, url, username, password, root_path FROM storages WHERE user_id = ? AND shared = 0 ORDER BY created_at')
     .bind(owner)
-    .all<{ id: string; name: string; url: string; username: string; password: string; root_path: string }>();
+    .all<{ id: string; name: string; kind: string; url: string; username: string; password: string; root_path: string }>();
   return json(results.map(publicStorage));
 }
 
 interface StorageInput {
+  kind?: StorageKind;
   name?: string;
   /** The whole address as one piece (older clients); `baseUrl` + `path` is the way to also have the folder created. */
   url?: string;
@@ -87,28 +95,61 @@ function addressOf(b: StorageInput, saved?: { url: string; root_path?: string })
   return { url: cleanUrl(undefined), rootPath: '', split: false };
 }
 
+function resolveKind(b: StorageInput, u: User, saved?: { kind?: StorageKind }): StorageKind {
+  const kind = b.kind ?? saved?.kind ?? 'webdav';
+  if (!VALID_KINDS.has(kind)) throw new HttpError(400, 'invalid storage type');
+  if ((kind === 'r2_s3' || kind === 'r2_binding') && u.role !== 'admin') {
+    throw new HttpError(403, 'R2 storages can only be configured by an admin');
+  }
+  return kind;
+}
+
+function resolveAddressForKind(
+  env: Env,
+  kind: StorageKind,
+  b: StorageInput,
+  saved?: { url: string; root_path?: string }
+): { url: string; rootPath: string; split: boolean } {
+  if (kind === 'r2_binding') {
+    if (!env.R2) throw new HttpError(400, 'R2 Worker binding (R2) is not configured in wrangler.toml');
+    const curPath = saved ? splitUrl(saved.url, saved.root_path ?? '').path : '';
+    const parts = cleanPath(b.path ?? curPath);
+    return { url: joinUrl('r2://binding', parts), rootPath: parts.join('/'), split: false };
+  }
+  return addressOf(b, saved);
+}
+
 /** Before saving an address that has a folder path: the server must answer and the folder is created if missing. */
-async function prepareFolder(a: { url: string; rootPath: string; split: boolean }, username: string, password: string): Promise<void> {
-  if (!a.split || !a.rootPath) return;
-  const r = await probeStorage({ id: 'new', url: a.url, username, password }, a.rootPath, true);
+async function prepareFolder(
+  env: Env,
+  kind: StorageKind,
+  a: { url: string; rootPath: string; split: boolean },
+  username: string,
+  password: string
+): Promise<void> {
+  if (kind !== 'webdav' || !a.split || !a.rootPath) return;
+  const r = await probeStorage(env, { id: 'new', kind, url: a.url, username, password }, a.rootPath, true);
   if (!r.ok) throw new HttpError(400, `can't use this storage: ${r.message}`);
 }
 
 export async function createStorage(req: Request, env: Env, user: User | null, uid: string): Promise<Response> {
   const owner = ownerOnly(user, uid);
+  const u = requireUser(user);
   const b = await readJson<StorageInput>(req);
-  const addr = addressOf(b);
+  const kind = resolveKind(b, u);
+  const addr = resolveAddressForKind(env, kind, b);
   const row = {
     id: newId(),
     name: str(b.name, 'name', 80),
+    kind,
     url: addr.url,
     root_path: addr.rootPath,
-    username: typeof b.username === 'string' ? b.username.trim() : '',
-    password: typeof b.password === 'string' ? b.password : '',
+    username: kind === 'r2_binding' ? '' : typeof b.username === 'string' ? b.username.trim() : '',
+    password: kind === 'r2_binding' ? '' : typeof b.password === 'string' ? b.password : '',
   };
-  await prepareFolder(addr, row.username, row.password);
-  await env.DB.prepare('INSERT INTO storages (id, user_id, name, url, root_path, username, password, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-    .bind(row.id, owner, row.name, row.url, row.root_path, row.username, await sealPassword(row.password), Date.now())
+  await prepareFolder(env, kind, addr, row.username, row.password);
+  await env.DB.prepare('INSERT INTO storages (id, user_id, name, kind, url, root_path, username, password, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(row.id, owner, row.name, row.kind, row.url, row.root_path, row.username, await sealPassword(row.password), Date.now())
     .run();
   // The first storage becomes the default, so uploads work right away.
   await env.DB.prepare('UPDATE users SET default_storage_id = ? WHERE id = ? AND default_storage_id IS NULL').bind(row.id, owner).run();
@@ -117,20 +158,25 @@ export async function createStorage(req: Request, env: Env, user: User | null, u
 
 /** A blank password keeps the stored one. */
 export async function updateStorage(req: Request, env: Env, user: User | null, sid: string): Promise<Response> {
-  const s = await ownedStorage(env, user, sid);
+  const u = requireUser(user);
+  const s = await ownedStorage(env, u, sid);
   const b = await readJson<StorageInput>(req);
-  const addr = addressOf(b, s);
+  const kind = resolveKind(b, u, s);
+  const addr = resolveAddressForKind(env, kind, b, s);
+  const rawPass = kind === 'r2_binding' ? '' : typeof b.password === 'string' && b.password !== '' ? b.password : s.password;
   const next = {
     name: b.name !== undefined ? str(b.name, 'name', 80) : s.name,
+    kind,
     url: addr.url,
     root_path: addr.rootPath,
-    username: typeof b.username === 'string' ? b.username.trim() : s.username,
-    password: typeof b.password === 'string' && b.password !== '' ? await sealPassword(b.password) : s.password,
+    username: kind === 'r2_binding' ? '' : typeof b.username === 'string' ? b.username.trim() : s.username,
+    password: kind === 'r2_binding' ? '' : typeof b.password === 'string' && b.password !== '' ? await sealPassword(b.password) : s.password,
   };
-  await prepareFolder(addr, next.username, typeof b.password === 'string' && b.password !== '' ? b.password : s.password);
-  await env.DB.prepare('UPDATE storages SET name = ?, url = ?, root_path = ?, username = ?, password = ? WHERE id = ?')
-    .bind(next.name, next.url, next.root_path, next.username, next.password, sid)
+  await prepareFolder(env, kind, addr, next.username, rawPass);
+  await env.DB.prepare('UPDATE storages SET name = ?, kind = ?, url = ?, root_path = ?, username = ?, password = ? WHERE id = ?')
+    .bind(next.name, next.kind, next.url, next.root_path, next.username, next.password, sid)
     .run();
+  forgetStorageDirs(sid);
   return json(publicStorage({ id: sid, ...next }));
 }
 
@@ -161,17 +207,19 @@ async function deleteStorageRow(env: Env, sid: string): Promise<Response> {
 
 /** Tests saved settings, or settings typed in the form (blank password = the saved one). */
 export async function testStorage(req: Request, env: Env, user: User | null, sid: string | null): Promise<Response> {
-  requireUser(user);
+  const u = requireUser(user);
   const b = await readJson<StorageInput>(req);
-  const saved = sid ? await ownedStorage(env, user, sid) : null;
-  const addr = addressOf(b, saved ?? undefined);
+  const saved = sid ? await ownedStorage(env, u, sid) : null;
+  const kind = resolveKind(b, u, saved ?? undefined);
+  const addr = resolveAddressForKind(env, kind, b, saved ?? undefined);
   const target = {
     id: saved?.id ?? 'test',
+    kind,
     url: addr.url,
-    username: typeof b.username === 'string' ? b.username.trim() : (saved?.username ?? ''),
-    password: typeof b.password === 'string' && b.password !== '' ? b.password : (saved?.password ?? ''),
+    username: kind === 'r2_binding' ? '' : typeof b.username === 'string' ? b.username.trim() : (saved?.username ?? ''),
+    password: kind === 'r2_binding' ? '' : typeof b.password === 'string' && b.password !== '' ? b.password : (saved?.password ?? ''),
   };
-  return json(await probeStorage(target, addr.rootPath, b.create === true));
+  return json(await probeStorage(env, target, addr.rootPath, b.create === true));
 }
 
 async function requireOwnStorage(env: Env, owner: string, storageId: string): Promise<void> {
@@ -228,35 +276,52 @@ export async function getSettings(env: Env, user: User | null): Promise<Response
   )
     .bind(u.id)
     .all<{ id: string; name: string; owner_name: string | null; storage_id: string | null }>();
+  const wsIds = workspaces.map((w) => w.id);
+  const bindingsByWs = new Map<string, { id: string; name: string }[]>();
+  if (wsIds.length) {
+    const { results: allBound } = await env.DB.prepare(
+      `SELECT b.workspace_id, s.id, s.name FROM workspace_storage_bindings b JOIN storages s ON s.id = b.storage_id
+       WHERE b.workspace_id IN (SELECT value FROM json_each(?)) ORDER BY b.created_at`
+    ).bind(JSON.stringify(wsIds)).all<{ workspace_id: string; id: string; name: string }>();
+    for (const row of allBound) {
+      const list = bindingsByWs.get(row.workspace_id) ?? [];
+      list.push({ id: row.id, name: row.name });
+      bindingsByWs.set(row.workspace_id, list);
+    }
+  }
   for (const workspace of workspaces) {
-    const { results: bound } = await env.DB.prepare(
-      `SELECT s.id, s.name FROM workspace_storage_bindings b JOIN storages s ON s.id = b.storage_id
-       WHERE b.workspace_id = ? ORDER BY b.created_at`
-    ).bind(workspace.id).all<{ id: string; name: string }>();
     Object.assign(workspace, {
       displayName: `${workspace.owner_name ?? 'User'}'s ${workspace.name}`,
-      storage_ids: bound,
+      storage_ids: bindingsByWs.get(workspace.id) ?? [],
     });
   }
-  const { results: storages } = await env.DB.prepare(
-    'SELECT id, name, url, username, password, root_path FROM storages WHERE user_id = ? AND shared = 0 ORDER BY created_at'
-  )
-    .bind(u.id)
-    .all<{ id: string; name: string; url: string; username: string; password: string; root_path: string }>();
-  // Storages the admin allocated to this user: name, limit and use, never the address or credentials.
-  const { results: grants } = await env.DB.prepare(
-    `SELECT s.id, s.name, g.limit_bytes FROM storage_grants g JOIN storages s ON s.id = g.storage_id
-     WHERE g.user_id = ? AND s.shared = 1 ORDER BY s.name`
-  )
-    .bind(u.id)
-    .all<{ id: string; name: string; limit_bytes: number | null }>();
-  const sharedStorages = [];
-  for (const g of grants) sharedStorages.push({ id: g.id, name: g.name, limit_bytes: g.limit_bytes, used: await sharedUsage(env, g.id, u.id) });
+  const [{ results: storages }, { results: grants }, usageByKey, totalUsage] = await Promise.all([
+    env.DB.prepare('SELECT id, name, kind, url, username, password, root_path FROM storages WHERE user_id = ? AND shared = 0 ORDER BY created_at')
+      .bind(u.id)
+      .all<{ id: string; name: string; kind: string; url: string; username: string; password: string; root_path: string }>(),
+    // Storages the admin allocated to this user: name, limit and use, never the address or credentials.
+    env.DB.prepare(
+      `SELECT s.id, s.name, s.kind, g.limit_bytes FROM storage_grants g JOIN storages s ON s.id = g.storage_id
+       WHERE g.user_id = ? AND s.shared = 1 ORDER BY s.name`
+    )
+      .bind(u.id)
+      .all<{ id: string; name: string; kind: string; limit_bytes: number | null }>(),
+    sharedUsageMap(env, u.id),
+    usage(env, u.id),
+  ]);
+  const sharedStorages = grants.map((g) => ({
+    id: g.id,
+    name: g.name,
+    kind: (VALID_KINDS.has(g.kind as StorageKind) ? g.kind : 'webdav') as StorageKind,
+    limit_bytes: g.limit_bytes,
+    used: usageByKey.get(`${g.id}|${u.id}`) ?? 0,
+  }));
   return json({
     user: u,
-    usage: await usage(env, u.id),
+    usage: totalUsage,
     defaultStorageId: row?.default_storage_id ?? null,
     canCreateWorkspaces: u.role === 'admin' || !!row?.can_create_workspaces,
+    r2BindingAvailable: Boolean(env.R2),
     storages: storages.map(publicStorage),
     sharedStorages,
     workspaces,
@@ -452,56 +517,65 @@ function limitBytes(v: unknown): number | null {
 
 export async function adminListSharedStorages(env: Env, user: User | null): Promise<Response> {
   requireAdmin(user);
-  const { results } = await env.DB.prepare('SELECT id, name, url, username, password, root_path FROM storages WHERE shared = 1 ORDER BY created_at')
-    .all<{ id: string; name: string; url: string; username: string; password: string; root_path: string }>();
-  const out = [];
-  for (const s of results) {
-    const { results: grants } = await env.DB.prepare(
-      `SELECT g.user_id, u.name, u.email, g.limit_bytes FROM storage_grants g JOIN users u ON u.id = g.user_id
-       WHERE g.storage_id = ? ORDER BY u.name`
-    ).bind(s.id).all<{ user_id: string; name: string; email: string; limit_bytes: number | null }>();
-    const withUse = [];
-    for (const g of grants) withUse.push({ ...g, used: await sharedUsage(env, s.id, g.user_id) });
-    out.push({ ...publicStorage(s), grants: withUse });
+  const [{ results }, { results: allGrants }, usageByKey] = await Promise.all([
+    env.DB.prepare('SELECT id, name, kind, url, username, password, root_path FROM storages WHERE shared = 1 ORDER BY created_at')
+      .all<{ id: string; name: string; kind: string; url: string; username: string; password: string; root_path: string }>(),
+    env.DB.prepare(
+      `SELECT g.storage_id, g.user_id, u.name, u.email, g.limit_bytes FROM storage_grants g JOIN users u ON u.id = g.user_id
+       ORDER BY u.name`
+    ).all<{ storage_id: string; user_id: string; name: string; email: string; limit_bytes: number | null }>(),
+    sharedUsageMap(env),
+  ]);
+  const grantsByStorage = new Map<string, { user_id: string; name: string; email: string; limit_bytes: number | null; used: number }[]>();
+  for (const g of allGrants) {
+    const list = grantsByStorage.get(g.storage_id) ?? [];
+    list.push({ user_id: g.user_id, name: g.name, email: g.email, limit_bytes: g.limit_bytes, used: usageByKey.get(`${g.storage_id}|${g.user_id}`) ?? 0 });
+    grantsByStorage.set(g.storage_id, list);
   }
-  return json(out);
+  return json(results.map((s) => ({ ...publicStorage(s), grants: grantsByStorage.get(s.id) ?? [] })));
 }
 
 export async function adminCreateSharedStorage(req: Request, env: Env, user: User | null): Promise<Response> {
   const admin = requireAdmin(user);
   const b = await readJson<StorageInput>(req);
-  const addr = addressOf(b);
+  const kind = resolveKind(b, admin);
+  const addr = resolveAddressForKind(env, kind, b);
   const row = {
     id: newId(),
     name: str(b.name, 'name', 80),
+    kind,
     url: addr.url,
     root_path: addr.rootPath,
-    username: typeof b.username === 'string' ? b.username.trim() : '',
-    password: typeof b.password === 'string' ? b.password : '',
+    username: kind === 'r2_binding' ? '' : typeof b.username === 'string' ? b.username.trim() : '',
+    password: kind === 'r2_binding' ? '' : typeof b.password === 'string' ? b.password : '',
   };
-  await prepareFolder(addr, row.username, row.password);
-  await env.DB.prepare('INSERT INTO storages (id, user_id, name, url, root_path, username, password, shared, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)')
-    .bind(row.id, admin.id, row.name, row.url, row.root_path, row.username, await sealPassword(row.password), Date.now())
+  await prepareFolder(env, kind, addr, row.username, row.password);
+  await env.DB.prepare('INSERT INTO storages (id, user_id, name, kind, url, root_path, username, password, shared, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)')
+    .bind(row.id, admin.id, row.name, row.kind, row.url, row.root_path, row.username, await sealPassword(row.password), Date.now())
     .run();
   return json({ ...publicStorage(row), grants: [] }, 201);
 }
 
 export async function adminUpdateSharedStorage(req: Request, env: Env, user: User | null, sid: string): Promise<Response> {
-  requireAdmin(user);
+  const admin = requireAdmin(user);
   const s = await sharedStorageOrThrow(env, sid);
   const b = await readJson<StorageInput>(req);
-  const addr = addressOf(b, s);
+  const kind = resolveKind(b, admin, s);
+  const addr = resolveAddressForKind(env, kind, b, s);
+  const rawPass = kind === 'r2_binding' ? '' : typeof b.password === 'string' && b.password !== '' ? b.password : s.password;
   const next = {
     name: b.name !== undefined ? str(b.name, 'name', 80) : s.name,
+    kind,
     url: addr.url,
     root_path: addr.rootPath,
-    username: typeof b.username === 'string' ? b.username.trim() : s.username,
-    password: typeof b.password === 'string' && b.password !== '' ? await sealPassword(b.password) : s.password,
+    username: kind === 'r2_binding' ? '' : typeof b.username === 'string' ? b.username.trim() : s.username,
+    password: kind === 'r2_binding' ? '' : typeof b.password === 'string' && b.password !== '' ? await sealPassword(b.password) : s.password,
   };
-  await prepareFolder(addr, next.username, typeof b.password === 'string' && b.password !== '' ? b.password : s.password);
-  await env.DB.prepare('UPDATE storages SET name = ?, url = ?, root_path = ?, username = ?, password = ? WHERE id = ?')
-    .bind(next.name, next.url, next.root_path, next.username, next.password, sid)
+  await prepareFolder(env, kind, addr, next.username, rawPass);
+  await env.DB.prepare('UPDATE storages SET name = ?, kind = ?, url = ?, root_path = ?, username = ?, password = ? WHERE id = ?')
+    .bind(next.name, next.kind, next.url, next.root_path, next.username, next.password, sid)
     .run();
+  forgetStorageDirs(sid);
   return json(publicStorage({ id: sid, ...next }));
 }
 
@@ -513,17 +587,20 @@ export async function adminDeleteSharedStorage(env: Env, user: User | null, sid:
 
 /** Tests a shared storage's saved settings, or ones typed in the form. */
 export async function adminTestSharedStorage(req: Request, env: Env, user: User | null, sid: string | null): Promise<Response> {
-  requireAdmin(user);
+  const admin = requireAdmin(user);
   const saved = sid ? await sharedStorageOrThrow(env, sid) : null;
   const b = await readJson<StorageInput>(req);
-  const addr = addressOf(b, saved ?? undefined);
+  const kind = resolveKind(b, admin, saved ?? undefined);
+  const addr = resolveAddressForKind(env, kind, b, saved ?? undefined);
   return json(
     await probeStorage(
+      env,
       {
         id: saved?.id ?? 'test',
+        kind,
         url: addr.url,
-        username: typeof b.username === 'string' ? b.username.trim() : (saved?.username ?? ''),
-        password: typeof b.password === 'string' && b.password !== '' ? b.password : (saved?.password ?? ''),
+        username: kind === 'r2_binding' ? '' : typeof b.username === 'string' ? b.username.trim() : (saved?.username ?? ''),
+        password: kind === 'r2_binding' ? '' : typeof b.password === 'string' && b.password !== '' ? b.password : (saved?.password ?? ''),
       },
       addr.rootPath,
       b.create === true
@@ -651,6 +728,7 @@ export async function adminSetSettings(req: Request, env: Env, user: User | null
     const id = typeof b.playgroundWorkspace === 'string' ? b.playgroundWorkspace : '';
     if (id && !(await env.DB.prepare('SELECT 1 FROM workspaces WHERE id = ?').bind(id).first())) throw new HttpError(404, 'no such workspace');
     await setting(env, 'playground_workspace', id || null);
+    invalidatePlaygroundCache();
     if (!id) await setting(env, 'open_registration', null); // nothing to join: registration closes
   }
   if ('playgroundMaxUsers' in b) await setting(env, 'playground_max_users', limitSetting(b.playgroundMaxUsers, 'the account limit'));

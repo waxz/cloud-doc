@@ -1,4 +1,5 @@
 import { ActionIcon, Anchor, Badge, Button, Group, Loader, Modal, SegmentedControl, Stack, Text, TextInput, Tooltip } from '@mantine/core';
+import { useMediaQuery } from '@mantine/hooks';
 import { IconCopy, IconFile, IconFileTypePdf, IconMovie, IconMusic, IconPhoto, IconRowInsertBottom, IconSearch, IconTrash } from '@tabler/icons-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, type User, type WorkspaceFile } from './api';
@@ -21,6 +22,7 @@ export function WorkspaceFiles({ workspaceId, opened, onClose, me, pageId, canIn
   onOpenPage: (id: string) => void;
   onError: (message: string) => void;
 }) {
+  const phone = useMediaQuery('(max-width: 48em)');
   const [files, setFiles] = useState<WorkspaceFile[] | null>(null);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<'all' | 'unused' | 'mine'>('all');
@@ -38,10 +40,10 @@ export function WorkspaceFiles({ workspaceId, opened, onClose, me, pageId, canIn
   const unused = (files ?? []).filter((f) => f.used_count === 0);
 
   return (
-    <Modal opened={opened} onClose={onClose} title="Files of this workspace" size="xl">
+    <Modal opened={opened} onClose={onClose} title="Files of this workspace" size="xl" fullScreen={phone}>
       <Stack gap="sm">
-        <Group wrap="nowrap" align="flex-end">
-          <TextInput style={{ flex: 1 }} size="xs" placeholder="Search files…" leftSection={<IconSearch size={14} />} value={query} onChange={(e) => setQuery(e.currentTarget.value)} />
+        <Group wrap="wrap" align="flex-end" gap="xs">
+          <TextInput style={{ flex: 1, minWidth: 160 }} size="xs" placeholder="Search files…" leftSection={<IconSearch size={14} />} value={query} onChange={(e) => setQuery(e.currentTarget.value)} />
           <SegmentedControl
             size="xs"
             value={filter}
@@ -60,9 +62,9 @@ export function WorkspaceFiles({ workspaceId, opened, onClose, me, pageId, canIn
           const expanded = openId === f.id;
           return (
             <div key={f.id} className="file-row workspace-file">
-              <Group gap="xs" wrap="nowrap">
+              <Group gap="xs" wrap={phone ? 'wrap' : 'nowrap'}>
                 <Icon size={20} stroke={1.5} />
-                <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ flex: 1, minWidth: 140 }}>
                   <Anchor href={f.url} target="_blank" size="sm" truncate="end" display="block">{f.name}</Anchor>
                   <Text size="xs" c="dimmed">{formatBytes(f.size)} · {f.owner_name ?? 'someone'} · {timeAgo(f.created_at)}{f.storage_name ? ` · ${f.storage_name}` : ''}</Text>
                 </div>

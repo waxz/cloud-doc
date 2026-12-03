@@ -42,6 +42,11 @@ binding = "DB"
 database_name = "cloud-doc"
 migrations_dir = "migrations"
 
+# Optional Cloudflare R2 bucket for admin storage (zero credentials needed once bound):
+[[r2_buckets]]
+binding = "R2"
+bucket_name = "cloud-doc"
+
 [vars]
 # PBKDF2 iterations for new passwords. 50,000 (~5 ms of CPU) fits the Free
 # plan's 10 ms limit; on the paid plan raise it to 100,000 (the Workers maximum).

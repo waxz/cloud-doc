@@ -107,7 +107,7 @@ interface Ctx {
 function math(source: string, display: boolean, key: number) {
   let html = '';
   try {
-    html = katex.renderToString(source, { displayMode: display, throwOnError: false });
+    html = katex.renderToString(source, { displayMode: display, throwOnError: false, maxExpand: 1000, maxSize: 500 });
   } catch {
     return <code key={key}>{source}</code>;
   }

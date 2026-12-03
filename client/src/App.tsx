@@ -13,7 +13,7 @@ export function App() {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
   /** Whether this is a fresh install (no accounts yet), asked when signed out. */
   const [setup, setSetup] = useState<boolean | undefined>(undefined);
-  const [contact, setContact] = useState({ adminEmail: '', recovery: false, openSignup: false });
+  const [contact, setContact] = useState({ adminEmail: '', recovery: false, storageEncryption: false, openSignup: false });
   // Set when the very first requests fail, so the page says so (with a Retry) instead of spinning for ever.
   const [unreachable, setUnreachable] = useState('');
   const [signingIn, setSigningIn] = useState(false);
@@ -29,15 +29,33 @@ export function App() {
       }),
     []
   );
+  const loadAuthStatus = useCallback(
+    () =>
+      api.authStatus().then(
+        (s) => (
+          setUnreachable(''),
+          setSetup(s.setup),
+          setContact({ adminEmail: s.adminEmail, recovery: s.recovery, storageEncryption: s.storageEncryption, openSignup: s.openSignup })
+        ),
+        (e) => setUnreachable(errorText(e))
+      ),
+    []
+  );
   useEffect(() => {
     loadMe();
   }, [loadMe]);
   useEffect(() => {
-    if (me === null) api.authStatus().then((s) => (setUnreachable(''), setSetup(s.setup), setContact({ adminEmail: s.adminEmail, recovery: s.recovery, openSignup: s.openSignup })), (e) => setUnreachable(errorText(e)));
-  }, [me]);
-  // A registration link opened while signed in: nothing to do there.
+    if (me === null) void loadAuthStatus();
+  }, [me, loadAuthStatus]);
+  // Freshly initialized instance: direct visitors to the admin registration landing page.
   useEffect(() => {
-    if (me && route.name === 'register') navigate('/');
+    if (me === null && setup === true && route.name !== 'admin-register' && route.name !== 'share') {
+      navigate(href.adminRegister(), true);
+    }
+  }, [me, setup, route.name]);
+  // Registration pages opened while signed in: nothing to do there.
+  useEffect(() => {
+    if (me && (route.name === 'register' || route.name === 'admin-register')) navigate('/', true);
   }, [me, route.name]);
 
   // Home (or a workspace you're not in): go to your first workspace, if any.
@@ -67,7 +85,7 @@ export function App() {
   const retry = () => {
     setUnreachable('');
     void loadMe();
-    if (me === null) api.authStatus().then((s) => (setSetup(s.setup), setContact({ adminEmail: s.adminEmail, recovery: s.recovery, openSignup: s.openSignup })), (e) => setUnreachable(errorText(e)));
+    if (me === null) void loadAuthStatus();
   };
   if (unreachable && (me === undefined || (me === null && setup === undefined))) {
     return (
@@ -104,7 +122,13 @@ export function App() {
 
   if (!me) {
     if (setup === undefined) return <Loader m="xl" size="sm" />;
-    const mode = setup ? ({ kind: 'setup' } as const) : route.name === 'register' ? ({ kind: 'register', token: route.token } as const) : ({ kind: 'signin' } as const);
+    const mode = setup
+      ? ({ kind: 'setup' } as const)
+      : route.name === 'admin-register'
+        ? ({ kind: 'admin-closed' } as const)
+        : route.name === 'register'
+          ? ({ kind: 'register', token: route.token } as const)
+          : ({ kind: 'signin' } as const);
     return (
       <>
         {banner}
@@ -112,12 +136,18 @@ export function App() {
           mode={mode}
           adminEmail={contact.adminEmail}
           recovery={contact.recovery}
+          storageEncryption={contact.storageEncryption}
           openSignup={contact.openSignup}
           note={signingIn ? 'Sign in to use this link.' : undefined}
+          onGoSignIn={() => {
+            void loadAuthStatus();
+            navigate('/');
+          }}
           onAuthed={(m) => {
+            setSetup(false);
             setMe(m);
             setSigningIn(false);
-            if (route.name === 'register') navigate('/');
+            if (route.name === 'register' || route.name === 'admin-register') navigate('/', true);
           }}
         />
       </>

@@ -11,8 +11,10 @@ import {
   visibleProjects,
 } from './access.js';
 import { requireUser, type User } from './auth.js';
-import { checkCommentLimit, checkPageLimit, deletePageHistory, pastCommentLimit, pastPageLimit, storageById, WebDav, workspaceLimits, workspaceOfPage, workspaceUsage } from './storage.js';
+import { checkCommentLimit, checkPageLimit, deletePageHistory, pastCommentLimit, pastPageLimit, storageById, storageClient, workspaceLimits, workspaceOfPage, workspaceUsage } from './storage.js';
+import { syncPageCommentsToStorage, syncWorkspaceManifest } from './sync-storage.js';
 import { deleteTreeFiles } from './files.js';
+import { extractTags, normalizeCitationTitle, parseStoredGraph } from './graph.js';
 import type { Env } from './env.js';
 import { exportRoom, room, tellRoom } from './rooms.js';
 import { cookie, HttpError, json, newId, noContent, randomToken, readJson, str } from './http.js';
@@ -81,6 +83,7 @@ export async function createPage(req: Request, env: Env, u: User | null, pid: st
     await env.DB.prepare('DELETE FROM pages WHERE id = ?').bind(row.id).run();
     throw new HttpError(403, 'this workspace has reached its page limit');
   }
+  if (workspace) await syncWorkspaceManifest(env, workspace.workspace_id).catch(() => undefined);
   return json(row, 201);
 }
 
@@ -141,7 +144,12 @@ export async function editArticle(
  * Deletes a page and its subpages: rows, search entries, live rooms and history. Files belong to the
  * workspace and stay, unless `files` says to delete the ones no other page uses (and the user may delete).
  */
-export async function deletePageTree(env: Env, id: string, files?: { user: User }): Promise<{ filesDeleted: number; filesKept: number }> {
+export async function deletePageTree(
+  env: Env,
+  id: string,
+  files?: { user: User },
+  skipHistoryCleanup = false
+): Promise<{ filesDeleted: number; filesKept: number }> {
   const { results } = await env.DB.prepare(
     `WITH RECURSIVE sub(id) AS (SELECT ? UNION ALL SELECT p.id FROM pages p JOIN sub ON p.parent_id = sub.id)
      SELECT id FROM sub`
@@ -150,16 +158,22 @@ export async function deletePageTree(env: Env, id: string, files?: { user: User 
     .all<{ id: string }>();
   const ids = results.map((r) => r.id);
   // Files and history first, while their rows still say which storages hold them.
-  const workspaceId = await workspaceOfPage(env, id);
+  const workspaceId = skipHistoryCleanup ? '' : await workspaceOfPage(env, id);
   const outcome = files ? await deleteTreeFiles(env, files.user, ids) : { filesDeleted: 0, filesKept: 0 };
-  for (const pid of ids) await deletePageHistory(env, workspaceId, pid);
+  if (!skipHistoryCleanup) {
+    for (const pid of ids) await deletePageHistory(env, workspaceId, pid);
+  }
   await env.DB.batch([
     ...ids.map((pid) => env.DB.prepare('DELETE FROM pages_fts WHERE page_id = ?').bind(pid)),
     env.DB.prepare('DELETE FROM pages WHERE id = ?').bind(id), // the rest follows via ON DELETE CASCADE
   ]);
-  for (const pid of ids) {
-    const stub = await room(env, pid);
-    await stub.fetch(new Request('http://room/', { method: 'DELETE' }));
+  for (let i = 0; i < ids.length; i += 20) {
+    await Promise.allSettled(
+      ids.slice(i, i + 20).map(async (pid) => {
+        const stub = await room(env, pid);
+        await stub.fetch(new Request('http://room/', { method: 'DELETE' }));
+      })
+    );
   }
   return outcome;
 }
@@ -273,7 +287,7 @@ const GRAPH_THREAD_LIMIT = 300;
 const GRAPH_EDGE_LIMIT = 2000;
 const GRAPH_KEYWORD_LIMIT = 200;
 
-/** A bounded, access-filtered workspace graph for article links, tags, and annotation threads. */
+/** A bounded, access-filtered workspace graph for article links, Obsidian citations, tags, and annotation threads. */
 export async function graph(env: Env, u: User | null, wid: string): Promise<Response> {
   const user = requireUser(u);
   await requireWorkspace(env, user, wid);
@@ -282,11 +296,12 @@ export async function graph(env: Env, u: User | null, wid: string): Promise<Resp
 
   const [pageRows, threadRows] = await Promise.all([
     env.DB.prepare(
-      `SELECT p.id, p.project_id, p.title, COALESCE(f.body, '') AS body
+      `SELECT p.id, p.project_id, p.title, p.graph_json,
+              CASE WHEN p.graph_json = '' THEN COALESCE(f.body, '') ELSE '' END AS body
        FROM pages p LEFT JOIN pages_fts f ON f.page_id = p.id
        WHERE p.project_id IN (SELECT value FROM json_each(?1))
        ORDER BY p.updated_at DESC LIMIT ?2`
-    ).bind(JSON.stringify(projects), GRAPH_PAGE_LIMIT + 1).all<{ id: string; project_id: string; title: string; body: string }>(),
+    ).bind(JSON.stringify(projects), GRAPH_PAGE_LIMIT + 1).all<{ id: string; project_id: string; title: string; graph_json: string; body: string }>(),
     env.DB.prepare(
       `SELECT c.id, c.page_id, c.quote, c.body, c.author_name, p.title AS page_title
        FROM comments c JOIN pages p ON p.id = c.page_id
@@ -302,6 +317,15 @@ export async function graph(env: Env, u: User | null, wid: string): Promise<Resp
   const nodes: GraphNode[] = [];
   const edges: GraphEdge[] = [];
   const pageIds = new Set(pages.map((page) => page.id));
+  const pageByTitle = new Map<string, string>();
+  const pageByProjectTitle = new Map<string, string>();
+  for (const page of pages) {
+    const norm = normalizeCitationTitle(page.title || '');
+    if (!norm) continue;
+    if (!pageByTitle.has(norm)) pageByTitle.set(norm, page.id);
+    const scoped = `${page.project_id}\0${norm}`;
+    if (!pageByProjectTitle.has(scoped)) pageByProjectTitle.set(scoped, page.id);
+  }
   const knownKeywords = new Set<string>();
   const edgeKeys = new Set<string>();
   let truncated = pageRows.results.length > GRAPH_PAGE_LIMIT || threadRows.results.length > GRAPH_THREAD_LIMIT;
@@ -315,9 +339,6 @@ export async function graph(env: Env, u: User | null, wid: string): Promise<Resp
     edgeKeys.add(key);
     edges.push({ source, target, kind });
   };
-  const extractTags = (text: string) =>
-    [...text.matchAll(/#([\p{L}\p{N}_-]{1,48})(?![\p{L}\p{N}_-])/gu)]
-      .map((match) => match[1]!.toLocaleLowerCase());
   const addTags = (source: string, tags: string[]) => {
     for (const label of tags) {
       const id = `keyword:${label}`;
@@ -333,14 +354,18 @@ export async function graph(env: Env, u: User | null, wid: string): Promise<Resp
     }
   };
 
-  const pageLink = new RegExp(`/w/${wid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/p/([\\w-]+)`, 'g');
   for (const page of pages) {
     nodes.push({ id: page.id, kind: 'article', label: page.title || 'Untitled' });
-    for (const match of page.body.matchAll(pageLink)) {
-      const target = match[1]!;
+    const parsed = parseStoredGraph(page.graph_json, page.body);
+    for (const target of parsed.links) {
       if (pageIds.has(target)) addEdge(page.id, target, 'references');
     }
-    addTags(page.id, extractTags(page.body));
+    for (const cite of parsed.cites) {
+      const target = pageByProjectTitle.get(`${page.project_id}\0${cite}`) ?? pageByTitle.get(cite) ?? (pageIds.has(cite) ? cite : undefined);
+      if (target) addEdge(page.id, target, 'references');
+    }
+    const titleTags = extractTags(page.title || '');
+    addTags(page.id, titleTags.length ? [...new Set([...parsed.tags, ...titleTags])] : parsed.tags);
   }
   for (const thread of threads) {
     const id = `thread:${thread.id}`;
@@ -440,7 +465,7 @@ async function dropVersions(env: Env, rows: { id: string; storage_key: string; s
     if (v.storage_id) {
       if (!storages.has(v.storage_id)) storages.set(v.storage_id, await storageById(env, v.storage_id));
       const storage = storages.get(v.storage_id);
-      if (storage) await new WebDav(storage).delete(v.storage_key).catch((err) => console.error('version cleanup failed', err));
+      if (storage) await storageClient(env, storage).delete(v.storage_key).catch((err) => console.error('version cleanup failed', err));
     }
   }
   if (rows.length) await env.DB.batch(rows.map((v) => env.DB.prepare('DELETE FROM page_versions WHERE id = ?').bind(v.id)));
@@ -486,7 +511,8 @@ export async function listVersions(req: Request, env: Env, u: User | null, id: s
 }
 
 export async function saveVersion(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
-  await requirePage(req, env, u, id, 'editor');
+  const access = await requirePage(req, env, u, id, 'editor');
+  if (access.viaShare) throw new HttpError(403, 'history is only available to project members');
   const user = requireUser(u);
   return tellRoom(env, id, '/snapshot', { by: user.name, userId: user.id });
 }
@@ -499,7 +525,7 @@ export async function versionContent(req: Request, env: Env, u: User | null, id:
   if (!row) throw new HttpError(404, 'no such version');
   const storage = await storageById(env, row.storage_id);
   if (!storage) throw new HttpError(410, 'the storage holding this version was removed');
-  const res = await new WebDav(storage).get(row.storage_key);
+  const res = await storageClient(env, storage).get(row.storage_key);
   if (!res.ok) throw new HttpError(502, 'version not available from its storage');
   return new Response(res.body, {
     headers: { 'content-type': 'application/octet-stream', 'cache-control': 'private, max-age=31536000, immutable' },
@@ -507,7 +533,8 @@ export async function versionContent(req: Request, env: Env, u: User | null, id:
 }
 
 export async function restoreVersion(req: Request, env: Env, u: User | null, id: string, vid: string): Promise<Response> {
-  await requirePage(req, env, u, id, 'editor');
+  const access = await requirePage(req, env, u, id, 'editor');
+  if (access.viaShare) throw new HttpError(403, 'history is only available to project members');
   const user = requireUser(u);
   return tellRoom(env, id, '/restore', { versionId: vid, by: user.name, userId: user.id });
 }
@@ -543,6 +570,20 @@ async function pageMembers(env: Env, pageId: string) {
 function mentionedIn(body: string, members: { id: string; name: string }[]) {
   const text = body.toLocaleLowerCase();
   return members.filter((m) => text.includes(`@${m.name.toLocaleLowerCase()}`)).map((m) => m.id);
+}
+
+function canSeeThread(
+  thread: { visibility: string; author_id: string | null; visible_to_json: string },
+  userId: string
+): boolean {
+  if (thread.visibility === 'public') return true;
+  if (thread.author_id === userId) return true;
+  try {
+    const ids = JSON.parse(thread.visible_to_json || '[]');
+    return Array.isArray(ids) && ids.includes(userId);
+  } catch {
+    return false;
+  }
 }
 
 /** A private thread is visible to the people mentioned in it and to everyone who posted in it. */
@@ -587,10 +628,10 @@ export async function addComment(req: Request, env: Env, u: User | null, id: str
   let visibility: 'public' | 'mentioned' = b.visibility === 'mentioned' ? 'mentioned' : 'public';
   let visibleTo: string[] = [];
   if (b.threadId) {
-    const thread = await env.DB.prepare('SELECT id, visibility, visible_to_json FROM comments WHERE id = ? AND page_id = ? AND thread_id = id')
+    const thread = await env.DB.prepare('SELECT id, author_id, visibility, visible_to_json FROM comments WHERE id = ? AND page_id = ? AND thread_id = id')
       .bind(b.threadId, id)
-      .first<{ id: string; visibility: 'public' | 'mentioned'; visible_to_json: string }>();
-    if (!thread) throw new HttpError(404, 'no such thread');
+      .first<{ id: string; author_id: string | null; visibility: 'public' | 'mentioned'; visible_to_json: string }>();
+    if (!thread || !canSeeThread(thread, user.id)) throw new HttpError(404, 'no such thread');
     threadId = b.threadId;
     if (typeof b.parentId === 'string' && b.parentId && b.parentId !== b.threadId) {
       const parent = await env.DB.prepare('SELECT id FROM comments WHERE id = ? AND thread_id = ?').bind(b.parentId, b.threadId).first();
@@ -608,7 +649,7 @@ export async function addComment(req: Request, env: Env, u: User | null, id: str
   const quoteRects = !b.threadId && Array.isArray(b.quoteRects)
     ? JSON.stringify(b.quoteRects
       .filter((r): r is number[] => Array.isArray(r) && r.length === 4 && r.every((n) => typeof n === 'number'))
-      .map((r) => r.map((n) => Math.min(1, Math.max(0, n))))
+      .map((r) => r.map((n) => Math.round(Math.min(1, Math.max(0, n)) * 10000) / 10000))
       .slice(0, 200))
     : null;
   const quotePdfUrl = !b.threadId && typeof b.quotePdfUrl === 'string' ? b.quotePdfUrl.slice(0, 2000) : null;
@@ -637,37 +678,34 @@ export async function addComment(req: Request, env: Env, u: User | null, id: str
   }
   {
     // An @name typed in the text notifies too, even when the client sent no list of ids.
-    const workspace = await env.DB.prepare(
-      `SELECT p.workspace_id FROM pages pg JOIN projects p ON p.id = pg.project_id WHERE pg.id = ?`
-    ).bind(id).first<{ workspace_id: string }>();
-    if (workspace) {
-      const requestedIds = (Array.isArray(b.mentionIds) ? b.mentionIds : []).filter((x): x is string => typeof x === 'string' && x !== user.id);
-      const members = await env.DB.prepare(
-        `SELECT u.id, u.name FROM workspace_members wm JOIN users u ON u.id = wm.user_id
-         WHERE wm.workspace_id = ? AND u.disabled = 0`
-      ).bind(workspace.workspace_id).all<{ id: string; name: string }>();
-      const mentionedFromText = members.results
-        .filter((member) => body.toLocaleLowerCase().includes(`@${member.name.toLocaleLowerCase()}`))
-        .map((member) => member.id);
-      const mentioned = [...new Set([...requestedIds, ...mentionedFromText])];
-      // `members` already lists who is in the workspace, so no per-person lookup is needed.
-      const memberIds = new Set(members.results.map((m) => m.id));
-      const now = Date.now();
-      const inserts = mentioned
-        .filter((mentionedId) => memberIds.has(mentionedId))
-        .map((mentionedId) => env.DB.prepare(
-          'INSERT INTO notifications (id, user_id, comment_id, page_id, read_at, created_at) VALUES (?, ?, ?, ?, NULL, ?)'
-        ).bind(newId(), mentionedId, commentId, id, now));
-      if (inserts.length) await env.DB.batch(inserts);
-    }
+    const requestedIds = (Array.isArray(b.mentionIds) ? b.mentionIds : []).filter((x): x is string => typeof x === 'string' && x !== user.id);
+    const members = await env.DB.prepare(
+      `SELECT u.id, u.name FROM workspace_members wm JOIN users u ON u.id = wm.user_id
+       WHERE wm.workspace_id = ? AND u.disabled = 0`
+    ).bind(commentWorkspace).all<{ id: string; name: string }>();
+    const mentionedFromText = members.results
+      .filter((member) => body.toLocaleLowerCase().includes(`@${member.name.toLocaleLowerCase()}`))
+      .map((member) => member.id);
+    const mentioned = [...new Set([...requestedIds, ...mentionedFromText])];
+    // `members` already lists who is in the workspace, so no per-person lookup is needed.
+    const memberIds = new Set(members.results.map((m) => m.id));
+    const now = Date.now();
+    const inserts = mentioned
+      .filter((mentionedId) => memberIds.has(mentionedId))
+      .map((mentionedId) => env.DB.prepare(
+        'INSERT INTO notifications (id, user_id, comment_id, page_id, read_at, created_at) VALUES (?, ?, ?, ?, NULL, ?)'
+      ).bind(newId(), mentionedId, commentId, id, now));
+    if (inserts.length) await env.DB.batch(inserts);
   }
   await tellRoom(env, id, '/notify', { type: 'comments', from: req.headers.get('x-tab-id') });
+  await syncPageCommentsToStorage(env, id).catch(() => undefined);
   return json(row, 201);
 }
 
 export async function listCommentMembers(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
   const user = requireUser(u);
-  await requirePage(req, env, user, id, 'viewer');
+  const access = await requirePage(req, env, user, id, 'viewer');
+  if (access.viaShare) throw new HttpError(403, 'members are only available to project members');
   const { results } = await env.DB.prepare(
     `SELECT u.id, u.name, u.email
      FROM pages pg JOIN projects p ON p.id = pg.project_id
@@ -787,9 +825,9 @@ export async function updateTodo(req: Request, env: Env, u: User | null, id: str
 }
 
 async function loadComment(env: Env, cid: string) {
-  const c = await env.DB.prepare('SELECT id, page_id, thread_id, author_id FROM comments WHERE id = ?')
+  const c = await env.DB.prepare('SELECT id, page_id, thread_id, author_id, visibility, visible_to_json FROM comments WHERE id = ?')
     .bind(cid)
-    .first<{ id: string; page_id: string; thread_id: string; author_id: string | null }>();
+    .first<{ id: string; page_id: string; thread_id: string; author_id: string | null; visibility: string; visible_to_json: string }>();
   if (!c) throw new HttpError(404, 'no such comment');
   return c;
 }
@@ -799,6 +837,14 @@ export async function updateComment(req: Request, env: Env, u: User | null, cid:
   const user = requireUser(u);
   const c = await loadComment(env, cid);
   const { role } = await requirePage(req, env, user, c.page_id, 'commenter');
+  const threadRoot = c.thread_id === c.id
+    ? c
+    : await env.DB.prepare('SELECT id, page_id, thread_id, author_id, visibility, visible_to_json FROM comments WHERE id = ?')
+        .bind(c.thread_id)
+        .first<{ id: string; page_id: string; thread_id: string; author_id: string | null; visibility: string; visible_to_json: string }>();
+  if (!threadRoot || (!canSeeThread(threadRoot, user.id) && !atLeast(role, 'admin'))) {
+    throw new HttpError(404, 'no such comment');
+  }
   const b = await readJson<{ body?: string; resolved?: boolean; visibility?: unknown; mentionIds?: unknown; quoteColor?: unknown; quoteShape?: unknown; quoteStart?: number; quoteEnd?: number; quote?: string }>(req);
   if (b.body !== undefined) {
     if (c.author_id !== user.id) throw new HttpError(403, 'you can only edit your own comments');
@@ -851,6 +897,7 @@ export async function updateComment(req: Request, env: Env, u: User | null, cid:
   // Moving a highlight with the text changes nothing anyone else needs to reload.
   const anchorOnly = Object.keys(b).every((k) => k === 'quoteStart' || k === 'quoteEnd' || k === 'quote');
   if (!anchorOnly) await tellRoom(env, c.page_id, '/notify', { type: 'comments', from: req.headers.get('x-tab-id') });
+  await syncPageCommentsToStorage(env, c.page_id).catch(() => undefined);
   return noContent();
 }
 
@@ -907,6 +954,7 @@ export async function deleteComment(req: Request, env: Env, u: User | null, cid:
     ).bind(cid).run();
   }
   await tellRoom(env, c.page_id, '/notify', { type: 'comments', from: req.headers.get('x-tab-id') });
+  await syncPageCommentsToStorage(env, c.page_id).catch(() => undefined);
   return noContent();
 }
 

@@ -1,4 +1,4 @@
-import { ActionIcon, Button, Checkbox, Group, Loader, Stack, Text, Tooltip } from '@mantine/core';
+import { ActionIcon, Badge, Button, Checkbox, CloseButton, Group, Loader, Stack, Text, Tooltip } from '@mantine/core';
 import { IconMinus, IconPlus, IconZoomReset } from '@tabler/icons-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, type GraphEdge, type GraphNode, type WorkspaceGraph } from './api';
@@ -34,19 +34,24 @@ function toggleFilter<T extends string>(current: T[], value: T, checked: boolean
 
 function graphPositions(graph: WorkspaceGraph): Map<string, Point> {
   const positions = new Map<string, Point>();
+  const nodeById = new Map(graph.nodes.map((node) => [node.id, node]));
   const articles = graph.nodes.filter((node) => node.kind === 'article');
   const center = { x: 500, y: 360 };
   articles.forEach((node, index) => {
     const angle = -Math.PI / 2 + (Math.PI * 2 * index) / Math.max(articles.length, 1);
-    const radius = articles.length < 2 ? 0 : Math.min(245, 100 + articles.length * 3);
+    const radius = articles.length < 2 ? 0 : Math.min(235, 100 + articles.length * 4);
     positions.set(node.id, { x: center.x + Math.cos(angle) * radius, y: center.y + Math.sin(angle) * radius });
   });
 
   const annotations = new Map<string, GraphNode[]>();
+  const tagOwners = new Map<string, string[]>();
   for (const edge of graph.edges) {
-    if (edge.kind !== 'annotates') continue;
-    const node = graph.nodes.find((candidate) => candidate.id === edge.target);
-    if (node) annotations.set(edge.source, [...(annotations.get(edge.source) ?? []), node]);
+    if (edge.kind === 'annotates') {
+      const node = nodeById.get(edge.target);
+      if (node) annotations.set(edge.source, [...(annotations.get(edge.source) ?? []), node]);
+    } else if (edge.kind === 'tagged') {
+      tagOwners.set(edge.target, [...(tagOwners.get(edge.target) ?? []), edge.source]);
+    }
   }
   for (const [pageId, nodes] of annotations) {
     const parent = positions.get(pageId) ?? center;
@@ -59,8 +64,16 @@ function graphPositions(graph: WorkspaceGraph): Map<string, Point> {
 
   const keywords = graph.nodes.filter((node) => node.kind === 'keyword');
   keywords.forEach((node, index) => {
-    const angle = -Math.PI / 2 + (Math.PI * 2 * index) / Math.max(keywords.length, 1);
-    positions.set(node.id, { x: center.x + Math.cos(angle) * 325, y: center.y + Math.sin(angle) * 285 });
+    const owners = tagOwners.get(node.id) ?? [];
+    const coords = owners.map((id) => positions.get(id)).filter((p): p is Point => !!p);
+    if (coords.length === 1) {
+      const owner = coords[0]!;
+      const angle = Math.atan2(owner.y - center.y, owner.x - center.x) + ((index % 5) - 2) * 0.35;
+      positions.set(node.id, { x: owner.x + Math.cos(angle) * 78, y: owner.y + Math.sin(angle) * 78 });
+    } else {
+      const angle = -Math.PI / 2 + (Math.PI * 2 * index) / Math.max(keywords.length, 1);
+      positions.set(node.id, { x: center.x + Math.cos(angle) * 320, y: center.y + Math.sin(angle) * 280 });
+    }
   });
   return positions;
 }
@@ -77,14 +90,17 @@ export function GraphPanel({ wid, onOpenPage }: Props) {
   const [error, setError] = useState('');
   const [shownNodes, setShownNodes] = useState<GraphNode['kind'][]>(nodeFilters.map((filter) => filter.kind));
   const [shownEdges, setShownEdges] = useState<GraphEdge['kind'][]>(edgeFilters.map((filter) => filter.kind));
+  const [selectedKeyword, setSelectedKeyword] = useState<string | null>(null);
   const [scale, setScale] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const svg = useRef<SVGSVGElement>(null);
   const drag = useRef<{ x: number; y: number; offsetX: number; offsetY: number } | null>(null);
+  const pinch = useRef<{ distance: number; scale: number } | null>(null);
 
   useEffect(() => {
     let active = true;
     setGraph(null);
+    setSelectedKeyword(null);
     setError('');
     api.graph(wid).then(
       (data) => { if (active) setGraph(data); },
@@ -93,12 +109,62 @@ export function GraphPanel({ wid, onOpenPage }: Props) {
     return () => { active = false; };
   }, [wid]);
 
+  useEffect(() => {
+    const el = svg.current;
+    if (!el) return;
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      setScale((value) => Math.min(2.5, Math.max(0.45, value + (event.deltaY < 0 ? 0.08 : -0.08))));
+    };
+    const touchDist = (touches: TouchList) => {
+      if (touches.length < 2) return 0;
+      const dx = touches[0]!.clientX - touches[1]!.clientX;
+      const dy = touches[0]!.clientY - touches[1]!.clientY;
+      return Math.hypot(dx, dy);
+    };
+    const onTouchStart = (event: TouchEvent) => {
+      if (event.touches.length === 2) {
+        drag.current = null;
+        pinch.current = { distance: touchDist(event.touches), scale };
+      }
+    };
+    const onTouchMove = (event: TouchEvent) => {
+      if (event.touches.length === 2 && pinch.current && pinch.current.distance > 0) {
+        event.preventDefault();
+        const ratio = touchDist(event.touches) / pinch.current.distance;
+        setScale(Math.min(2.5, Math.max(0.45, pinch.current.scale * ratio)));
+      }
+    };
+    const onTouchEnd = () => {
+      if (pinch.current) pinch.current = null;
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', onTouchEnd);
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+    };
+  }, [graph, scale]);
+
   const points = useMemo(() => graph ? graphPositions(graph) : new Map<string, Point>(), [graph]);
   if (error) return <Text c="red" role="alert">{error}</Text>;
   if (!graph) return <Group justify="center" p="xl"><Loader size="sm" /><Text size="sm" c="dimmed">Building workspace graph…</Text></Group>;
   if (!graph.nodes.length) return <Text c="dimmed" ta="center" p="xl">Add articles, tags, or discussions to build your workspace graph.</Text>;
 
-  const visibleNodes = graph.nodes.filter((node) => shownNodes.includes(node.kind));
+  const keywordNeighbors = selectedKeyword
+    ? new Set([
+        selectedKeyword,
+        ...graph.edges.filter((e) => e.target === selectedKeyword).map((e) => e.source),
+        ...graph.edges.filter((e) => e.source === selectedKeyword).map((e) => e.target),
+      ])
+    : null;
+  const visibleNodes = graph.nodes.filter(
+    (node) => shownNodes.includes(node.kind) && (!keywordNeighbors || keywordNeighbors.has(node.id))
+  );
   const visibleNodeIds = new Set(visibleNodes.map((node) => node.id));
   const visibleEdges = graph.edges.filter((edge) =>
     shownEdges.includes(edge.kind) && visibleNodeIds.has(edge.source) && visibleNodeIds.has(edge.target)
@@ -171,12 +237,23 @@ export function GraphPanel({ wid, onOpenPage }: Props) {
           size="compact-xs"
           variant="subtle"
           onClick={() => {
+            setSelectedKeyword(null);
             setShownNodes(nodeFilters.map((filter) => filter.kind));
             setShownEdges(edgeFilters.map((filter) => filter.kind));
           }}
         >
           Reset filters
         </Button>
+        {selectedKeyword && (
+          <Badge
+            size="sm"
+            variant="light"
+            color="teal"
+            rightSection={<CloseButton size="xs" aria-label="Clear keyword filter" onClick={() => setSelectedKeyword(null)} />}
+          >
+            {graph.nodes.find((n) => n.id === selectedKeyword)?.label ?? selectedKeyword}
+          </Badge>
+        )}
         <Text size="xs" c="dimmed" aria-live="polite">
           Showing {visibleNodes.length} of {graph.nodes.length} nodes · {visibleEdges.length} of {graph.edges.length} links
         </Text>
@@ -192,10 +269,6 @@ export function GraphPanel({ wid, onOpenPage }: Props) {
           onPointerMove={move}
           onPointerUp={finishMove}
           onPointerCancel={finishMove}
-          onWheel={(event) => {
-            event.preventDefault();
-            setScale((value) => Math.min(2, Math.max(0.5, value + (event.deltaY < 0 ? 0.08 : -0.08))));
-          }}
         >
           <defs>
             <marker id="graph-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
@@ -215,15 +288,21 @@ export function GraphPanel({ wid, onOpenPage }: Props) {
                   y1={from.y}
                   x2={to.x}
                   y2={to.y}
-                  markerEnd="url(#graph-arrow)"
+                  markerEnd={edge.kind === 'tagged' ? undefined : 'url(#graph-arrow)'}
                 />
               );
             })}
             {visibleNodes.map((node) => {
               const point = points.get(node.id);
               if (!point) return null;
-              const actionable = node.kind === 'article' || !!node.pageId;
+              const isKeyword = node.kind === 'keyword';
+              const actionable = node.kind === 'article' || !!node.pageId || isKeyword;
               const label = node.label.length > 24 ? `${node.label.slice(0, 23)}…` : node.label;
+              const activate = () => {
+                if (node.kind === 'article') onOpenPage(node.id);
+                else if (node.pageId) onOpenPage(node.pageId, node.threadId);
+                else if (isKeyword) setSelectedKeyword((cur) => (cur === node.id ? null : node.id));
+              };
               return (
                 <g
                   key={node.id}
@@ -231,16 +310,12 @@ export function GraphPanel({ wid, onOpenPage }: Props) {
                   transform={`translate(${point.x} ${point.y})`}
                   role={actionable ? 'button' : undefined}
                   tabIndex={actionable ? 0 : undefined}
-                  aria-label={actionable ? `${node.kind === 'article' ? 'Open article' : 'Open thread'}: ${node.label}` : undefined}
-                  onClick={() => {
-                    if (node.kind === 'article') onOpenPage(node.id);
-                    else if (node.pageId) onOpenPage(node.pageId, node.threadId);
-                  }}
+                  aria-label={actionable ? `${node.kind === 'article' ? 'Open article' : isKeyword ? 'Filter by keyword' : 'Open thread'}: ${node.label}` : undefined}
+                  onClick={activate}
                   onKeyDown={(event) => {
                     if (actionable && (event.key === 'Enter' || event.key === ' ')) {
                       event.preventDefault();
-                      if (node.kind === 'article') onOpenPage(node.id);
-                      else if (node.pageId) onOpenPage(node.pageId, node.threadId);
+                      activate();
                     }
                   }}
                 >

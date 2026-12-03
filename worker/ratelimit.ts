@@ -44,11 +44,18 @@ export interface RateVerdict {
 
 const OK: RateVerdict = { ok: true, retryAfter: 0, message: '' };
 
+export function clientIp(req: Request): string {
+  const cf = req.headers.get('cf-connecting-ip')?.trim();
+  if (cf) return cf;
+  const xff = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
+  return xff || 'unknown';
+}
+
 export async function checkRate(env: Env, user: User | null, req: Request): Promise<RateVerdict> {
   if (user?.role === 'admin') return OK;
   const l = await limits(env);
   const now = Date.now();
-  const key = user ? `u:${user.id}` : `ip:${req.headers.get('cf-connecting-ip') ?? 'unknown'}`;
+  const key = user ? `u:${user.id}` : `ip:${clientIp(req)}`;
 
   if (l.perMinute > 0) {
     // guests share an address with others, so they get a fraction of a signed-in person's allowance
@@ -86,11 +93,12 @@ const signups = new Map<string, { hour: number; count: number }>();
 const SIGNUPS_PER_HOUR = 5;
 
 export function signupAllowed(req: Request): boolean {
-  const key = req.headers.get('cf-connecting-ip') ?? 'unknown';
+  const key = clientIp(req);
   const hour = Math.floor(Date.now() / 3_600_000);
   const e = signups.get(key);
   const entry = e && e.hour === hour ? e : { hour, count: 0 };
   entry.count++;
   signups.set(key, entry);
+  if (signups.size > 5000) for (const [k, v] of signups) if (v.hour !== hour) signups.delete(k);
   return entry.count <= SIGNUPS_PER_HOUR;
 }

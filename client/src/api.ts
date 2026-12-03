@@ -56,9 +56,12 @@ export interface FileInfo {
   created_at: number;
   url: string;
 }
+export type StorageKind = 'webdav' | 'r2_s3' | 'r2_binding';
+
 export interface Storage {
   id: string;
   name: string;
+  kind?: StorageKind;
   url: string;
   /** The server address and the folder under it (the folder is made if it doesn't exist). */
   baseUrl?: string;
@@ -66,10 +69,27 @@ export interface Storage {
   username: string;
   hasPassword: boolean;
 }
+
+export interface ScannedWorkspace {
+  kind: 'live' | 'backup';
+  id: string;
+  folder: string;
+  name: string;
+  timestamp: number;
+  complete: boolean;
+  existsHere: boolean;
+  counts: { projects?: number; pages?: number; comments?: number; files?: number; versions?: number } | null;
+}
+
+export interface StorageScanResult {
+  check: { ok: boolean; message: string };
+  items: ScannedWorkspace[];
+}
 /** A storage the admin shares: users see its name, their limit and their use, never its address. */
 export interface SharedStorageForMe {
   id: string;
   name: string;
+  kind?: StorageKind;
   limit_bytes: number | null;
   used: number;
 }
@@ -130,6 +150,7 @@ export interface WorkspaceUsage {
   maxFileBytes: number | null;
 }
 export interface StorageInput {
+  kind?: StorageKind;
   name?: string;
   url?: string;
   baseUrl?: string;
@@ -148,6 +169,7 @@ export interface Settings {
   usage: number;
   defaultStorageId: string | null;
   canCreateWorkspaces: boolean;
+  r2BindingAvailable?: boolean;
   storages: Storage[];
   sharedStorages: SharedStorageForMe[];
   workspaces: { id: string; name: string; displayName: string; storage_id: string | null; storage_ids: { id: string; name: string }[] }[];
@@ -195,6 +217,37 @@ export interface AdminStats {
   users: UserUsage[];
   series: { hour: number; requests: number; errors: number }[];
   dailyLimit: number;
+  d1: {
+    bytes: number;
+    estimatedBytes: number;
+    measuredFromPragma: boolean;
+    limitBytes: number;
+    rows: {
+      pages: number;
+      comments: number;
+      files: number;
+      versions: number;
+      ftsBytes: number;
+      ephemeral: number;
+    };
+  };
+  durableObjects: {
+    totalPages: number;
+    warmRooms: number;
+    warmBytes: number;
+    coldRooms: number;
+    coldBytes: number;
+    storageFilesBytes: number;
+    storageVersionsBytes: number;
+    limitBytes: number;
+  };
+}
+export interface ColdOffloadResult {
+  prunedRows: number;
+  offloadedPages: number;
+  skippedActive: number;
+  freedBytes: number;
+  remainingWarm: number;
 }
 export interface UserPatch {
   name?: string;
@@ -419,7 +472,7 @@ const afterWrite = <T>(prefix: string, promise: Promise<T>) =>
 
 export const api = {
   me: () => call<Me>('GET', '/api/me'),
-  authStatus: () => call<{ setup: boolean; adminEmail: string; recovery: boolean; openSignup: boolean }>('GET', '/api/auth/status'),
+  authStatus: () => call<{ setup: boolean; adminEmail: string; recovery: boolean; storageEncryption: boolean; openSignup: boolean }>('GET', '/api/auth/status'),
   recover: (secret: string, email: string, newPassword: string) => afterWrite('', call<Me>('POST', '/api/auth/recover', { secret, email, newPassword })),
   adminSettings: () => call<InstanceSettings>('GET', '/api/admin/settings'),
   setAdminSettings: (
@@ -442,8 +495,8 @@ export const api = {
   setWorkspaceLimits: (wid: string, limits: { storageLimit?: number | null; maxPages?: number | null; maxComments?: number | null }) =>
     call<{ storageLimit: number | null; maxPages: number | null; maxComments: number | null }>('PUT', `/api/workspaces/${wid}/limits`, limits),
   registration: (token: string) => call<{ email: string | null; workspace: string | null; storage: string | null }>('GET', `/api/register/${enc(token)}`),
-  signup: (email: string, name: string, password: string, token?: string) =>
-    afterWrite('', call<Me>('POST', '/api/auth/signup', { email, name, password, token })),
+  signup: (email: string, name: string, password: string, token?: string, secret?: string) =>
+    afterWrite('', call<Me>('POST', '/api/auth/signup', { email, name, password, token, ...(secret ? { secret } : {}) })),
   // Shared reads are per page and kept briefly: never carry them from one account to the next.
   login: (email: string, password: string) => afterWrite('', call<Me>('POST', '/api/auth/login', { email, password })),
   logout: () => afterWrite('', call<void>('POST', '/api/auth/logout')),
@@ -570,11 +623,15 @@ export const api = {
     call<{ moved: number; failed: { id: string; error: string }[]; remaining: number; done: boolean }>('POST', `/api/workspaces/${wid}/migrate`, body),
   backupStep: (wid: string, body: { storageId: string; folder?: string; state?: unknown }) =>
     call<{ folder: string; state: unknown; done: boolean; totals?: Record<string, number>; skipped?: { kind: string; id: string; name: string; reason: string }[] }>('POST', `/api/workspaces/${wid}/backup`, body),
+  syncStorageStep: (wid: string, offset = 0) =>
+    call<{ synced: number; nextOffset: number; total: number; done: boolean }>('POST', `/api/workspaces/${wid}/sync-storage`, { offset }),
   backups: (sid: string) => call<{ folder: string; complete: boolean; name?: string; exportedAt?: number; counts?: Record<string, number> }[]>('GET', `/api/storages/${sid}/backups`),
-  importStep: (body: { storageId: string; folder: string; targetStorageId: string; name?: string; restoreMembers?: boolean; state?: unknown }) =>
+  scanStorage: (sid: string) => call<StorageScanResult>('GET', `/api/storages/${sid}/scan`),
+  importStep: (body: { kind?: 'backup' | 'live'; storageId: string; folder: string; targetStorageId: string; name?: string; restoreMembers?: boolean; state?: unknown }) =>
     call<{ state: { workspaceId: string; failed: { kind: string; id: string; error: string }[] }; done: boolean; totals?: Record<string, number>; workspace?: { id: string; name: string } }>('POST', '/api/import', body),
 
   adminStats: () => call<AdminStats>('GET', '/api/admin/stats'),
+  adminOffloadCold: (minIdleDays = 30) => call<ColdOffloadResult>('POST', '/api/admin/maintenance/offload-cold', { minIdleDays }),
   adminUsers: () => call<AdminUser[]>('GET', '/api/admin/users'),
   adminCreateUser: (u: { email: string; name: string; password: string } & UserPatch) => call<{ id: string }>('POST', '/api/admin/users', u),
   adminUpdateUser: (uid: string, patch: UserPatch) => call<void>('PATCH', `/api/admin/users/${uid}`, patch),

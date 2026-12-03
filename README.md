@@ -202,7 +202,7 @@ The full tour is in **[docs/FEATURES.md](docs/FEATURES.md)**.
 ## Get started
 
 1. **Deploy**: click the button at the top, or run `npm run deploy` from a clone ([deploy guide](docs/DEPLOY.md)).
-2. **Create the first account**: it becomes the admin.
+2. **Create the first account**: open `/admin-register` (opening `/` goes there automatically after initialization). It becomes the admin and permanently closes `/admin-register`.
 3. **Add a WebDAV storage** and create a workspace on it, then invite people.
 
 ```bash
@@ -211,7 +211,7 @@ npm install
 npm run deploy
 ```
 
-Optional, but worth doing once: set a `RECOVERY_SECRET` (16+ characters) in the Cloudflare dashboard so a forgotten admin password can be recovered from the sign-in page ([how](docs/DEPLOY.md#recovery-mode-a-forgotten-admin-password)).
+Optional, but worth doing once: set a `RECOVERY_SECRET` (16+ characters) in the Cloudflare dashboard so initial admin registration checks it and a forgotten admin password can be recovered from the sign-in page ([how](docs/DEPLOY.md#recovery-mode-a-forgotten-admin-password)).
 
 Run it locally with `npm run dev` ([developer guide](docs/DEVELOPMENT.md)).
 

@@ -20,6 +20,10 @@ import workspaceLimits from '../migrations/0019_workspace_limits.sql';
 import projectReadOnly from '../migrations/0020_project_read_only.sql';
 import workspaceCommentLimit from '../migrations/0021_workspace_comment_limit.sql';
 import mcpTokens from '../migrations/0022_mcp_tokens.sql';
+import storageFootprint from '../migrations/0023_storage_footprint.sql';
+import graphIndex from '../migrations/0024_graph_index.sql';
+import r2Storage from '../migrations/0025_r2_storage.sql';
+import doD1Efficiency from '../migrations/0026_do_d1_efficiency.sql';
 
 /**
  * Migrations bundled into the Worker, applied on first use so a plain
@@ -50,6 +54,10 @@ const MIGRATIONS: [name: string, sql: string][] = [
   ['0020_project_read_only.sql', projectReadOnly],
   ['0021_workspace_comment_limit.sql', workspaceCommentLimit],
   ['0022_mcp_tokens.sql', mcpTokens],
+  ['0023_storage_footprint.sql', storageFootprint],
+  ['0024_graph_index.sql', graphIndex],
+  ['0025_r2_storage.sql', r2Storage],
+  ['0026_do_d1_efficiency.sql', doD1Efficiency],
 ];
 
 /** Splits a migration into statements (no semicolons inside strings in these files). */

@@ -4,7 +4,8 @@ export type Route =
   | { name: 'home' }
   | { name: 'workspace'; wid: string; pageId?: string; commentId?: string }
   | { name: 'share'; token: string; pageId?: string }
-  | { name: 'register'; token: string };
+  | { name: 'register'; token: string }
+  | { name: 'admin-register' };
 
 export function parse(path: string): Route {
   let m = /^\/w\/([\w-]+)(?:\/p\/([\w-]+))?\/?$/.exec(path);
@@ -13,6 +14,7 @@ export function parse(path: string): Route {
   if (m) return { name: 'share', token: m[1]!, pageId: m[2] };
   m = /^\/register\/([\w-]+)\/?$/.exec(path);
   if (m) return { name: 'register', token: m[1]! };
+  if (/^\/admin-register\/?$/.test(path)) return { name: 'admin-register' };
   return { name: 'home' };
 }
 
@@ -21,11 +23,12 @@ export const href = {
     pageId ? `/w/${wid}/p/${pageId}${commentId ? `?comment=${encodeURIComponent(commentId)}` : ''}` : `/w/${wid}`,
   share: (token: string, pageId?: string) => (pageId ? `/s/${token}/${pageId}` : `/s/${token}`),
   register: (token: string) => `/register/${token}`,
+  adminRegister: () => '/admin-register',
 };
 
-export function navigate(to: string): void {
+export function navigate(to: string, replace = false): void {
   if (to === window.location.pathname + window.location.search) return;
-  window.history.pushState(null, '', to);
+  window.history[replace ? 'replaceState' : 'pushState'](null, '', to);
   window.dispatchEvent(new PopStateEvent('popstate'));
 }
 

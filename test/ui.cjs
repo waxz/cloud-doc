@@ -92,7 +92,9 @@ const opened = []; // pages, for a screenshot of each when something fails
   const appResponse = await alice.goto(B);
   assert.match(appResponse.headers()['content-security-policy'] ?? '', /connect-src[^;]*https:/, 'remote PDFs can be fetched under the app CSP');
   await alice.getByRole('heading', { name: 'Set up Cloud Doc' }).waitFor();
+  await alice.waitForURL((u) => u.pathname === '/admin-register');
   await shot(alice, 'ui-setup');
+  if (process.env.RECOVERY_SECRET) await alice.getByLabel('Recovery secret').fill(process.env.RECOVERY_SECRET);
   await alice.getByLabel('Email').fill(aliceEmail);
   await alice.getByLabel(/^Name/).fill('Alice');
   await alice.getByRole('textbox', { name: 'Password' }).fill('correct horse battery');
@@ -211,9 +213,13 @@ const opened = []; // pages, for a screenshot of each when something fails
   await alice.keyboard.press('Escape');
   console.log('✓ admin: registration link, users list, contact email');
 
-  // --- the sign-in page: the admin's email for forgotten passwords, and recovery mode when it is switched on ---
+  // --- admin setup landing page closes permanently after admin signup ---
   const stranger = await ctx('stranger');
-  await stranger.goto(B);
+  await stranger.goto(`${B}/admin-register`);
+  await stranger.getByRole('heading', { name: 'Admin setup is closed' }).waitFor();
+  await btn(stranger, 'Go to Sign in').click();
+  await stranger.waitForURL((u) => u.pathname === '/');
+  // --- the sign-in page: the admin's email for forgotten passwords, and recovery mode when it is switched on ---
   const mail = stranger.getByRole('link', { name: 'help@example.org' });
   await mail.waitFor();
   assert.match(await mail.getAttribute('href'), /^mailto:help@example\.org\?subject=/);
@@ -695,6 +701,26 @@ const opened = []; // pages, for a screenshot of each when something fails
   await alice.keyboard.press('Escape');
   await alice.getByRole('heading', { name: 'Workspace knowledge graph' }).waitFor({ state: 'hidden' });
   console.log('✓ search finds passage notes; graph connects articles, notes, discussions and #tags');
+
+  // --- Obsidian-style [./note.md] citation & resizable side panel persisted in browser cache ---
+  await newPage(alice, 'General');
+  await alice.locator('.bn-editor').waitFor();
+  await alice.fill('.title', 'Cited Companion');
+  await alice.locator('.bn-editor').click();
+  await alice.keyboard.type('Reference [./Roadmap');
+  await alice.getByText('[./Roadmap.md]').first().click();
+  await alice.locator('.bn-editor a[href*="/p/"]', { hasText: '[./Roadmap.md]' }).waitFor();
+  await btn(alice, 'Highlights').click();
+  await alice.locator('.side-panel-resizer').waitFor();
+  const resizerBox = await alice.locator('.side-panel-resizer').boundingBox();
+  await alice.mouse.move(resizerBox.x + resizerBox.width / 2, resizerBox.y + 80);
+  await alice.mouse.down();
+  await alice.mouse.move(resizerBox.x - 80, resizerBox.y + 80);
+  await alice.mouse.up();
+  const cachedWidth = await alice.evaluate(() => Number(localStorage.getItem('cloud-doc-side-panel-width')));
+  assert.ok(cachedWidth > 400, `side panel width is cached after dragging (${cachedWidth})`);
+  await btn(alice, 'Highlights').click();
+  console.log('✓ [./note.md] citations work in editor and resizable side panel width persists');
 
   // a second workspace, made from the workspace menu: lands in it, with no error about it not existing
   await alice.locator('.ws-switch').click();

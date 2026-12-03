@@ -1,10 +1,10 @@
-import { Alert, Button, Divider, Group, Loader, Modal, PasswordInput, Progress, Select, Stack, Tabs, Text, TextInput, Title } from '@mantine/core';
+import { Alert, Button, Divider, Group, Loader, Modal, PasswordInput, Stack, Tabs, Text, TextInput } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { IconDatabase, IconKey, IconUser } from '@tabler/icons-react';
 import { useCallback, useEffect, useState } from 'react';
 import { api, type Settings } from './api';
-import { StorageManager } from './StorageManager';
-import { errorText, formatBytes } from './util';
+import { StoragePanel } from './StoragePanel';
+import { errorText } from './util';
 
 interface Props {
   opened: boolean;
@@ -50,7 +50,7 @@ export function UserSettings({ opened, tab = 'profile', onClose, onChanged, onEr
             <McpAccess onError={onError} />
           </Tabs.Panel>
           <Tabs.Panel value="storage">
-            <StorageTab settings={settings} onChanged={load} onError={onError} />
+            <StoragePanel settings={settings} onChanged={() => (load(), onChanged())} onError={onError} />
           </Tabs.Panel>
         </Tabs>
       )}
@@ -185,8 +185,8 @@ function McpAccess({ onError }: { onError: (message: string) => void }) {
         <Text size="sm" c="dimmed">No MCP tokens yet.</Text>
       ) : tokens.map((token) => (
         <Group key={token.id} justify="space-between" wrap="nowrap">
-          <div>
-            <Text size="sm" fw={500}>{token.name}</Text>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <Text size="sm" fw={500} truncate="end">{token.name}</Text>
             <Text size="xs" c="dimmed">
               Created {new Date(token.created_at).toLocaleString()}
               {token.last_used_at ? ` · Last used ${new Date(token.last_used_at).toLocaleString()}` : ' · Not used yet'}
@@ -195,37 +195,6 @@ function McpAccess({ onError }: { onError: (message: string) => void }) {
           <Button size="xs" color="red" variant="subtle" disabled={busy} onClick={() => void revoke(token.id)}>Revoke</Button>
         </Group>
       ))}
-    </Stack>
-  );
-}
-
-function StorageTab({ settings, onChanged, onError }: { settings: Settings; onChanged: () => void; onError: (m: string) => void }) {
-  return (
-    <Stack>
-      <Group justify="space-between">
-        <Text size="sm" fw={500}>Stored by you</Text>
-        <Text size="sm" c="dimmed">{formatBytes(settings.usage)} in total</Text>
-      </Group>
-      <Text size="sm" c="dimmed">
-        A workspace keeps its files and page history in a WebDAV storage, such as a cloud-drive drive or Nextcloud. You pick one when you create a
-        workspace; people you add to it use that storage without needing their own.
-      </Text>
-      {settings.sharedStorages.length > 0 && (
-        <>
-          <Title order={6}>Shared with you by the admin</Title>
-          {settings.sharedStorages.map((s) => (
-            <div key={s.id}>
-              <Group justify="space-between" mb={4}>
-                <Text size="sm" fw={500}>{s.name}</Text>
-                <Text size="sm" c="dimmed">{formatBytes(s.used)} {s.limit_bytes != null ? `of ${formatBytes(s.limit_bytes)}` : '· no limit'}</Text>
-              </Group>
-              {s.limit_bytes != null && <Progress value={s.limit_bytes ? Math.min(100, (s.used / s.limit_bytes) * 100) : 100} color={s.used >= s.limit_bytes ? 'red' : 'blue'} />}
-            </div>
-          ))}
-        </>
-      )}
-      <Title order={6}>Your storages</Title>
-      <StorageManager uid="me" storages={settings.storages} defaultId={settings.defaultStorageId} onChanged={onChanged} onError={onError} />
     </Stack>
   );
 }

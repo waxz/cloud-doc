@@ -1,5 +1,6 @@
 import { getServerByName } from 'partyserver';
 import type { Env } from './env.js';
+import { storageById, storageClient } from './storage.js';
 
 /** The live-editing room (Durable Object) of a page. */
 export const room = (env: Env, pageId: string) => getServerByName(env.PageRoom, pageId);
@@ -16,8 +17,18 @@ export async function tellRoom(env: Env, pageId: string, path: string, body: unk
   );
 }
 
-/** The page's document as Yjs bytes (for workspace backups). */
+/** The page's document as Yjs bytes (for workspace backups and guest reads). Skips waking cold DOs when offloaded to storage. */
 export async function exportRoom(env: Env, pageId: string): Promise<Uint8Array<ArrayBuffer>> {
+  const cold = await env.DB.prepare('SELECT cold_storage_id, cold_key FROM pages WHERE id = ? AND cold_at IS NOT NULL')
+    .bind(pageId)
+    .first<{ cold_storage_id: string | null; cold_key: string | null }>();
+  if (cold?.cold_storage_id && cold.cold_key) {
+    const s = await storageById(env, cold.cold_storage_id);
+    if (s) {
+      const r = await storageClient(env, s).get(cold.cold_key).catch(() => null);
+      if (r?.ok) return new Uint8Array(await r.arrayBuffer());
+    }
+  }
   const res = await (await room(env, pageId)).fetch(new Request('http://room/export'));
   if (!res.ok) throw new Error(`room export failed (${res.status})`);
   return new Uint8Array(await res.arrayBuffer());

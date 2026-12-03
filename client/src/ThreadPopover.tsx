@@ -15,10 +15,11 @@ const WIDTH = 360;
  * comment or its bubble. It is the same card as in the panel (reply, resolve, edit, delete), and a button opens
  * the whole panel.
  */
-export function ThreadPopover({ pageId, me, role, onOpenPanel, onError }: {
+export function ThreadPopover({ pageId, me, role, dark = false, onOpenPanel, onError }: {
   pageId: string;
   me: User | null;
   role: Role;
+  dark?: boolean;
   onOpenPanel: (commentId: string) => void;
   onError: (message: string) => void;
 }) {
@@ -68,9 +69,10 @@ export function ThreadPopover({ pageId, me, role, onOpenPanel, onError }: {
   // Beside the marker (to its left, over the page), kept inside the window.
   useLayoutEffect(() => {
     if (!anchor || !box.current) return setPlace(null);
+    const width = Math.min(WIDTH, window.innerWidth - 16);
     const height = box.current.offsetHeight;
-    const wantLeft = anchor.below ? anchor.left - WIDTH / 2 : anchor.left - WIDTH - 10;
-    const left = Math.max(8, Math.min(wantLeft, window.innerWidth - WIDTH - 8));
+    const wantLeft = anchor.below ? anchor.left - width / 2 : anchor.left - width - 10;
+    const left = Math.max(8, Math.min(wantLeft, window.innerWidth - width - 8));
     const wantTop = anchor.below ? anchor.bottom + 8 : anchor.top - 8;
     const top = Math.max(60, Math.min(wantTop, window.innerHeight - height - 12));
     setPlace({ left, top });
@@ -96,7 +98,7 @@ export function ThreadPopover({ pageId, me, role, onOpenPanel, onError }: {
   };
 
   return (
-    <div ref={box} className="thread-popover" style={{ left: place?.left ?? -9999, top: place?.top ?? 0, width: WIDTH, visibility: place ? 'visible' : 'hidden' }} role="dialog" aria-label="Comment thread">
+    <div ref={box} className="thread-popover" style={{ left: place?.left ?? -9999, top: place?.top ?? 0, width: WIDTH, maxWidth: 'calc(100vw - 16px)', visibility: place ? 'visible' : 'hidden' }} role="dialog" aria-label="Comment thread">
       <Group justify="space-between" mb={6} wrap="nowrap">
         <Button size="compact-xs" variant="light" leftSection={<IconLayoutSidebarRight size={14} />} onClick={() => { onOpenPanel(anchor.id); setAnchor(null); }}>
           Open all comments
@@ -110,6 +112,7 @@ export function ThreadPopover({ pageId, me, role, onOpenPanel, onError }: {
           focused={false}
           me={me}
           role={role}
+          dark={dark}
           run={run}
           pageId={pageId}
           members={members}

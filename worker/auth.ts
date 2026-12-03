@@ -1,6 +1,6 @@
 import type { Env } from './env.js';
 import { cookie, getCookie, HttpError, json, newId, randomToken, readJson, sha256Hex, str } from './http.js';
-import { signupAllowed } from './ratelimit.js';
+import { clientIp, signupAllowed } from './ratelimit.js';
 
 export interface User {
   id: string;
@@ -102,8 +102,9 @@ async function me(env: Env, user: User): Promise<Response> {
   return json({ user, canCreateWorkspaces: !!flags?.can_create_workspaces, workspaces });
 }
 
-/** Whether the instance still needs its first (admin) account. */
+/** Whether the instance still needs its first (admin) account; closes permanently once an admin registers. */
 async function needsSetup(env: Env): Promise<boolean> {
+  if ((await getAppSetting(env, 'admin_registered')) === '1') return false;
   return !(await env.DB.prepare('SELECT 1 FROM users LIMIT 1').first());
 }
 
@@ -127,12 +128,13 @@ async function openSignupWorkspace(env: Env): Promise<string | null> {
   return wid;
 }
 
-/** What the sign-in page needs before anyone is signed in: the admin's contact email, recovery mode, and open registration. */
+/** What the sign-in and setup pages need before anyone is signed in. */
 export async function authStatus(env: Env): Promise<Response> {
   return json({
     setup: await needsSetup(env),
     adminEmail: await getAppSetting(env, 'admin_email'),
     recovery: recoveryEnabled(env),
+    storageEncryption: Boolean(env.STORAGE_KEY),
     openSignup: !!(await openSignupWorkspace(env)),
   });
 }
@@ -146,33 +148,49 @@ async function sameSecret(a: string, b: string): Promise<boolean> {
 }
 
 const RECOVERY_KEY = '__recovery__';
+const failureKey = (scope: string, req: Request) => `${scope}:${clientIp(req)}`;
+
+async function checkFailureLimit(env: Env, key: string, max: number, message: string): Promise<void> {
+  const now = Date.now();
+  const fails = await env.DB.prepare('SELECT count, window_start FROM login_failures WHERE email = ?')
+    .bind(key)
+    .first<{ count: number; window_start: number }>();
+  if (fails && now - fails.window_start < FAILURE_WINDOW && fails.count >= max) {
+    throw new HttpError(429, message);
+  }
+}
+
+async function recordFailure(env: Env, key: string): Promise<void> {
+  const now = Date.now();
+  await env.DB.prepare(
+    `INSERT INTO login_failures (email, count, window_start) VALUES (?, 1, ?)
+     ON CONFLICT (email) DO UPDATE SET
+       count = CASE WHEN ? - window_start < ? THEN count + 1 ELSE 1 END,
+       window_start = CASE WHEN ? - window_start < ? THEN window_start ELSE excluded.window_start END`
+  )
+    .bind(key, now, now, FAILURE_WINDOW, now, FAILURE_WINDOW)
+    .run();
+}
+
+/** Checks `RECOVERY_SECRET` with constant-time compare and per-IP 5-try / 15-min throttling. */
+async function verifyRecoverySecret(req: Request, env: Env, candidate: unknown): Promise<void> {
+  const key = failureKey(RECOVERY_KEY, req);
+  await checkFailureLimit(env, key, 5, 'too many wrong recovery secrets; try again in 15 minutes');
+  if (!(await sameSecret(typeof candidate === 'string' ? candidate : '', env.RECOVERY_SECRET!))) {
+    await recordFailure(env, key);
+    throw new HttpError(401, 'wrong recovery secret');
+  }
+}
 
 /**
  * Recovery mode: with the RECOVERY_SECRET of the Worker, set a new password for an admin account and sign in as it.
- * For when the admin has forgotten their password and nobody else can reset it. Tries are limited (5 wrong secrets, then
- * 15 minutes' wait), all sessions of the account are ended, and the use is written to the log.
+ * For when the admin has forgotten their password and nobody else can reset it. Tries are limited per client IP
+ * (5 wrong secrets, then 15 minutes' wait), all sessions of the account are ended, and the use is written to the log.
  */
 export async function recover(req: Request, env: Env): Promise<Response> {
   if (!recoveryEnabled(env)) throw new HttpError(404, 'recovery mode is not enabled: set a RECOVERY_SECRET of at least 16 characters in the Cloudflare dashboard');
   const body = await readJson<{ secret?: string; email?: string; newPassword?: string }>(req);
-  const now = Date.now();
-  const fails = await env.DB.prepare('SELECT count, window_start FROM login_failures WHERE email = ?')
-    .bind(RECOVERY_KEY)
-    .first<{ count: number; window_start: number }>();
-  if (fails && now - fails.window_start < FAILURE_WINDOW && fails.count >= 5) {
-    throw new HttpError(429, 'too many wrong recovery secrets; try again in 15 minutes');
-  }
-  if (!(await sameSecret(typeof body.secret === 'string' ? body.secret : '', env.RECOVERY_SECRET!))) {
-    await env.DB.prepare(
-      `INSERT INTO login_failures (email, count, window_start) VALUES (?, 1, ?)
-       ON CONFLICT (email) DO UPDATE SET
-         count = CASE WHEN ? - window_start < ? THEN count + 1 ELSE 1 END,
-         window_start = CASE WHEN ? - window_start < ? THEN window_start ELSE excluded.window_start END`
-    )
-      .bind(RECOVERY_KEY, now, now, FAILURE_WINDOW, now, FAILURE_WINDOW)
-      .run();
-    throw new HttpError(401, 'wrong recovery secret');
-  }
+  await verifyRecoverySecret(req, env, body.secret);
   const password = typeof body.newPassword === 'string' ? body.newPassword : '';
   if (password.length < 8) throw new HttpError(400, 'the new password must be at least 8 characters');
   const wanted = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
@@ -184,7 +202,7 @@ export async function recover(req: Request, env: Env): Promise<Response> {
   await env.DB.batch([
     env.DB.prepare('UPDATE users SET password_hash = ?, disabled = 0 WHERE id = ?').bind(await hashPassword(env, password), target.id),
     env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(target.id),
-    env.DB.prepare('DELETE FROM login_failures WHERE email IN (?, ?)').bind(RECOVERY_KEY, target.email.toLowerCase()),
+    env.DB.prepare('DELETE FROM login_failures WHERE email = ? OR email LIKE ?').bind(failureKey(RECOVERY_KEY, req), `${target.email.toLowerCase()}:%`),
   ]);
   console.warn(`recovery mode used: password reset for admin ${target.id}`);
   const res = await me(env, target);
@@ -229,7 +247,7 @@ export async function registrationInfo(env: Env, token: string): Promise<Respons
  * admin). After that it needs a registration link from an admin.
  */
 export async function signup(req: Request, env: Env): Promise<Response> {
-  const body = await readJson<{ email?: string; name?: string; password?: string; token?: string }>(req);
+  const body = await readJson<{ email?: string; name?: string; password?: string; token?: string; secret?: string }>(req);
   const first = await needsSetup(env);
   const link = first ? null : body.token ? await validLink(env, body.token) : null;
   // No link: open registration, if the admin switched it on for a playground.
@@ -244,6 +262,7 @@ export async function signup(req: Request, env: Env): Promise<Response> {
   const name = str(body.name, 'name', 80);
   const password = typeof body.password === 'string' ? body.password : '';
   if (password.length < 8) throw new HttpError(400, 'password must be at least 8 characters');
+  if (first && recoveryEnabled(env)) await verifyRecoverySecret(req, env, body.secret);
   if (await env.DB.prepare('SELECT 1 FROM users WHERE email = ?').bind(email).first()) {
     throw new HttpError(409, 'an account with this email already exists');
   }
@@ -302,6 +321,17 @@ export async function signup(req: Request, env: Env): Promise<Response> {
     if (link) await env.DB.prepare('UPDATE registration_links SET used_at = NULL WHERE token = ?').bind(link.token).run();
     throw err;
   }
+  if (first) {
+    const winner = await env.DB.prepare('SELECT id FROM users ORDER BY created_at, id LIMIT 1').first<{ id: string }>();
+    if (winner && winner.id !== user.id) {
+      await env.DB.prepare('DELETE FROM users WHERE id = ?').bind(user.id).run();
+      throw new HttpError(409, 'setup already completed; sign-up needs a registration link from an admin');
+    }
+    await env.DB.batch([
+      env.DB.prepare("INSERT OR REPLACE INTO app_settings (key, value) VALUES ('admin_registered', '1')"),
+      env.DB.prepare('DELETE FROM login_failures WHERE email = ?').bind(failureKey(RECOVERY_KEY, req)),
+    ]);
+  }
   const res = await me(env, user);
   res.headers.append('set-cookie', await startSession(env, user.id));
   return new Response(res.body, { status: 201, headers: res.headers });
@@ -311,29 +341,17 @@ export async function login(req: Request, env: Env): Promise<Response> {
   const body = await readJson<{ email?: string; password?: string }>(req);
   const email = str(body.email, 'email').toLowerCase();
   const password = typeof body.password === 'string' ? body.password : '';
-  const now = Date.now();
-  const fails = await env.DB.prepare('SELECT count, window_start FROM login_failures WHERE email = ?')
-    .bind(email)
-    .first<{ count: number; window_start: number }>();
-  if (fails && now - fails.window_start < FAILURE_WINDOW && fails.count >= MAX_FAILURES) {
-    throw new HttpError(429, 'too many failed sign-ins; try again in 15 minutes');
-  }
+  const key = failureKey(email, req);
+  await checkFailureLimit(env, key, MAX_FAILURES, 'too many failed sign-ins; try again in 15 minutes');
   const row = await env.DB.prepare('SELECT id, email, name, role, password_hash, disabled FROM users WHERE email = ?')
     .bind(email)
     .first<User & { password_hash: string; disabled: number }>();
   const ok = await verifyPassword(row?.password_hash ?? DUMMY_HASH, password);
   if (!row || !ok) {
-    await env.DB.prepare(
-      `INSERT INTO login_failures (email, count, window_start) VALUES (?, 1, ?)
-       ON CONFLICT (email) DO UPDATE SET
-         count = CASE WHEN ? - window_start < ? THEN count + 1 ELSE 1 END,
-         window_start = CASE WHEN ? - window_start < ? THEN window_start ELSE excluded.window_start END`
-    )
-      .bind(email, now, now, FAILURE_WINDOW, now, FAILURE_WINDOW)
-      .run();
+    await recordFailure(env, key);
     throw new HttpError(401, 'wrong email or password');
   }
-  await env.DB.prepare('DELETE FROM login_failures WHERE email = ?').bind(email).run();
+  await env.DB.prepare('DELETE FROM login_failures WHERE email = ?').bind(key).run();
   if (row.disabled) throw new HttpError(403, 'this account is disabled');
   const user: User = { id: row.id, email: row.email, name: row.name, role: row.role };
   const res = await me(env, user);

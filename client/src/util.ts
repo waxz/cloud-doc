@@ -1,4 +1,4 @@
-import { ApiError, api } from './api';
+import { ApiError, api, type ScannedWorkspace } from './api';
 const COLORS = ['#e8590c', '#2f9e44', '#1971c2', '#9c36b5', '#c2255c', '#0c8599', '#f08c00', '#5f3dc4'];
 
 /** A stable cursor/avatar color per person. */
@@ -129,6 +129,98 @@ export function setHighlightOrder(order: HighlightOrder): void {
   } catch {
     /* the choice just won't be remembered */
   }
+}
+
+const clampWidth = (value: number, min: number, max: number) => Math.min(max, Math.max(min, Math.round(value)));
+
+/** Reads a clamped pixel width remembered in `localStorage`. */
+export function readStoredWidth(key: string, fallback: number, min: number, max: number): number {
+  try {
+    const raw = Number(localStorage.getItem(key));
+    return Number.isFinite(raw) && raw > 0 ? clampWidth(raw, min, max) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/** Saves a clamped pixel width in `localStorage`. */
+export function saveStoredWidth(key: string, value: number, min: number, max: number): number {
+  const next = clampWidth(value, min, max);
+  try {
+    localStorage.setItem(key, String(next));
+  } catch {
+    /* storage unavailable */
+  }
+  return next;
+}
+
+/** Starts a horizontal drag-to-resize gesture and persists the final width on release. */
+export function startWidthDrag(
+  event: React.PointerEvent<HTMLElement>,
+  startWidth: number,
+  min: number,
+  max: number,
+  direction: 1 | -1,
+  storageKey: string,
+  setWidth: (next: number) => void
+): void {
+  event.preventDefault();
+  const originX = event.clientX;
+  let latest = startWidth;
+  document.body.style.userSelect = 'none';
+  document.body.style.cursor = 'col-resize';
+  const onMove = (moveEvent: PointerEvent) => {
+    latest = clampWidth(startWidth + (moveEvent.clientX - originX) * direction, min, max);
+    setWidth(latest);
+    window.dispatchEvent(new Event('resize'));
+  };
+  const onEnd = () => {
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onEnd);
+    window.removeEventListener('pointercancel', onEnd);
+    document.body.style.userSelect = '';
+    document.body.style.cursor = '';
+    saveStoredWidth(storageKey, latest, min, max);
+    window.dispatchEvent(new Event('resize'));
+  };
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onEnd);
+  window.addEventListener('pointercancel', onEnd);
+}
+
+/** Restores a discovered workspace (live storage mirror or snapshot backup) step-by-step. */
+export async function runWorkspaceImport(
+  storageId: string,
+  targetStorageId: string,
+  item: Pick<ScannedWorkspace, 'kind' | 'folder' | 'name'>,
+  restoreMembers: boolean,
+  onProgress?: (pct: number) => void,
+  opts?: { name?: string }
+): Promise<{ name: string; failed: number }> {
+  let r = await api.importStep({
+    kind: item.kind,
+    storageId,
+    folder: item.folder,
+    targetStorageId,
+    restoreMembers,
+    ...(opts?.name ? { name: opts.name } : {}),
+  });
+  const sum = Object.values(r.totals ?? {}).reduce((a, b) => a + b, 0) || 1;
+  const name = r.workspace?.name ?? item.name;
+  let step = 0;
+  onProgress?.(5);
+  while (!r.done) {
+    r = await api.importStep({
+      kind: item.kind,
+      storageId,
+      folder: item.folder,
+      targetStorageId,
+      state: r.state,
+    });
+    onProgress?.(Math.min(99, Math.round(((++step * 8) / sum) * 100)));
+  }
+  onProgress?.(100);
+  return { name, failed: r.state.failed.length };
 }
 
 /** The block type for an uploaded file. */

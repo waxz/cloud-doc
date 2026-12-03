@@ -1,4 +1,5 @@
-import { Alert, Button, Loader, Text } from '@mantine/core';
+import { Alert, Burger, Button, Drawer, Loader, Text } from '@mantine/core';
+import { useDisclosure, useMediaQuery } from '@mantine/hooks';
 import { IconFileText } from '@tabler/icons-react';
 import { useCallback, useEffect, useState } from 'react';
 import { api, atLeast, type Me, type OpenedShare, ROLE_LABEL } from './api';
@@ -17,6 +18,8 @@ interface Props {
 
 /** A page (and maybe its subpages) opened through a share link. */
 export function SharedView({ token, pageId, me, dark, onSignIn, onError }: Props) {
+  const phone = useMediaQuery('(max-width: 48em)');
+  const [treeOpen, nav] = useDisclosure(false);
   const [share, setShare] = useState<OpenedShare | null>(null);
   const [failed, setFailed] = useState('');
 
@@ -44,7 +47,7 @@ export function SharedView({ token, pageId, me, dark, onSignIn, onError }: Props
       .filter((p) => (parentId === null ? p.id === share.rootPageId : p.parent_id === parentId))
       .map((p) => (
         <div key={p.id}>
-          <div className={p.id === current ? 'tree-row active' : 'tree-row'} style={{ paddingLeft: 8 + depth * 16 }} onClick={() => navigate(href.share(token, p.id))}>
+          <div className={p.id === current ? 'tree-row active' : 'tree-row'} style={{ paddingLeft: 8 + depth * 16 }} onClick={() => { navigate(href.share(token, p.id)); nav.close(); }}>
             <span className="tree-icon">{p.icon || <IconFileText size={16} stroke={1.6} />}</span>
             <span className="tree-title">{p.title || 'Untitled'}</span>
           </div>
@@ -52,9 +55,15 @@ export function SharedView({ token, pageId, me, dark, onSignIn, onError }: Props
         </div>
       ));
 
+  const hasTree = share.pages.length > 1;
   return (
     <div className="shared">
-      {share.pages.length > 1 && <aside className="shared-tree">{tree(null, 0)}</aside>}
+      {hasTree && !phone && <aside className="shared-tree">{tree(null, 0)}</aside>}
+      {hasTree && phone && (
+        <Drawer opened={treeOpen} onClose={nav.close} size={280} title="Pages" padding="sm">
+          {tree(null, 0)}
+        </Drawer>
+      )}
       <main className="shared-main">
         {!me && atLeast(share.linkRole, 'commenter') && (
           <Alert variant="light" m="sm" title={`This link lets you ${ROLE_LABEL[share.linkRole].toLowerCase().replace('can ', '')}`}>
@@ -63,7 +72,18 @@ export function SharedView({ token, pageId, me, dark, onSignIn, onError }: Props
             </Button>
           </Alert>
         )}
-        <Loading><PageView key={current} pageId={current} me={me?.user ?? null} dark={dark} linkFor={(id) => href.share(token, id)} onTitle={onTitle} onError={onError} /></Loading>
+        <Loading>
+          <PageView
+            key={current}
+            pageId={current}
+            me={me?.user ?? null}
+            dark={dark}
+            leading={hasTree && phone ? <Burger opened={treeOpen} onClick={nav.toggle} size="sm" aria-label="Pages" /> : undefined}
+            linkFor={(id) => href.share(token, id)}
+            onTitle={onTitle}
+            onError={onError}
+          />
+        </Loading>
       </main>
     </div>
   );

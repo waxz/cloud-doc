@@ -1,4 +1,5 @@
 import { ActionIcon, Badge, Button, Divider, Group, Modal, MultiSelect, Select, Stack, Switch, Table, Text, TextInput } from '@mantine/core';
+import { useMediaQuery } from '@mantine/hooks';
 import { useCallback, useEffect, useState } from 'react';
 import {
   api,
@@ -27,6 +28,7 @@ interface WorkspaceProps {
 }
 
 export function WorkspaceSettings({ workspace, me, opened, onClose, onChanged, onError }: WorkspaceProps) {
+  const phone = useMediaQuery('(max-width: 48em)');
   const [name, setName] = useState(workspace.name);
   const [members, setMembers] = useState<Member[]>([]);
   const [invites, setInvites] = useState<Invite[]>([]);
@@ -92,7 +94,7 @@ export function WorkspaceSettings({ workspace, me, opened, onClose, onChanged, o
   };
 
   return (
-    <Modal opened={opened} onClose={onClose} title="Workspace settings" size="lg">
+    <Modal opened={opened} onClose={onClose} title="Workspace settings" size="lg" fullScreen={phone}>
       <Stack>
         <Group align="end">
           <TextInput label="Name" value={name} onChange={(e) => setName(e.currentTarget.value)} disabled={!isAdmin} style={{ flex: 1 }} />
@@ -105,7 +107,7 @@ export function WorkspaceSettings({ workspace, me, opened, onClose, onChanged, o
         {isAdmin && <WorkspaceUsage workspaceId={workspace.id} me={me} onError={onError} />}
         {isAdmin && workspaceStorages && (
           <>
-            <Divider label="WebDAV storages" labelPosition="left" />
+            <Divider label="Workspace storages (WebDAV / R2)" labelPosition="left" />
             <MultiSelect
               label="Where this workspace keeps its files and history"
               description="Everyone in the workspace uses these, without needing a storage of their own. Add your own storage or one the admin shared with you; the workspace always keeps at least one."
@@ -152,6 +154,7 @@ export function WorkspaceSettings({ workspace, me, opened, onClose, onChanged, o
             {note}
           </Text>
         )}
+        <Table.ScrollContainer minWidth={380}>
         <Table>
           <Table.Tbody>
             {members.map((m) => (
@@ -200,6 +203,7 @@ export function WorkspaceSettings({ workspace, me, opened, onClose, onChanged, o
             ))}
           </Table.Tbody>
         </Table>
+        </Table.ScrollContainer>
         {isOwner && <WorkspaceBackup workspace={workspace} onChanged={() => { void load(); onChanged(); }} onError={onError} />}
         {isOwner && (
           <>
@@ -230,6 +234,7 @@ interface ProjectProps {
 }
 
 export function ProjectSettings({ project, workspaceId, opened, onClose, onChanged, onError }: ProjectProps) {
+  const phone = useMediaQuery('(max-width: 48em)');
   const [name, setName] = useState('');
   const [defaultRole, setDefaultRole] = useState('editor');
   const [readOnly, setReadOnly] = useState(false);
@@ -261,7 +266,7 @@ export function ProjectSettings({ project, workspaceId, opened, onClose, onChang
   };
 
   return (
-    <Modal opened={opened} onClose={onClose} title={project ? 'Project settings' : 'New project'} size="lg">
+    <Modal opened={opened} onClose={onClose} title={project ? 'Project settings' : 'New project'} size="lg" fullScreen={phone}>
       <Stack>
         <TextInput label="Name" value={name} onChange={(e) => setName(e.currentTarget.value)} data-autofocus />
         <Select label="Who has access" value={defaultRole} onChange={(v) => v && setDefaultRole(v)} data={DEFAULT_ROLE_OPTIONS} allowDeselect={false} />
@@ -303,6 +308,7 @@ export function ProjectSettings({ project, workspaceId, opened, onClose, onChang
               Workspace owners and admins can always administer every project. Someone's role here is the higher of the default above and
               what you pick for them.
             </Text>
+            <Table.ScrollContainer minWidth={380}>
             <Table>
               <Table.Tbody>
                 {members.map((m) => (
@@ -337,6 +343,7 @@ export function ProjectSettings({ project, workspaceId, opened, onClose, onChang
                 ))}
               </Table.Tbody>
             </Table>
+            </Table.ScrollContainer>
           </>
         )}
       </Stack>

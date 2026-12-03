@@ -1,9 +1,10 @@
-import { pageAccess, requirePage, requireWorkspace, visibleProjects, workspaceRole } from './access.js';
+import { pageAccess, requirePage, requireWorkspace, SHARE_COOKIE, visibleProjects, workspaceRole } from './access.js';
 import { requireUser, type User } from './auth.js';
 import type { Env } from './env.js';
-import { HttpError, json, newId, noContent } from './http.js';
+import { getCookie, HttpError, json, newId, noContent } from './http.js';
 import { tellRoom } from './rooms.js';
-import { checkQuota, checkWorkspaceQuota, fileKey, maxFileBytes, requireStorage, storageById, WebDav, workspaceOfPage, pastStorageLimit } from './storage.js';
+import { checkQuota, checkWorkspaceQuota, fileKey, maxFileBytes, requireStorage, storageById, storageClient, workspaceOfPage, pastStorageLimit } from './storage.js';
+import { syncWorkspaceManifest } from './sync-storage.js';
 
 /**
  * Files belong to a workspace. `page_id` is only where one was uploaded from; which pages use a file is
@@ -47,11 +48,39 @@ async function loadFile(env: Env, fid: string): Promise<FileRow> {
 async function canRead(req: Request, env: Env, u: User | null, f: FileRow): Promise<boolean> {
   if (u && f.owner_id === u.id) return true;
   if (f.page_id && (await pageAccess(req, env, u, f.page_id))) return true;
-  const { results } = await env.DB.prepare('SELECT page_id FROM file_refs WHERE file_id = ? LIMIT 25').bind(f.id).all<{ page_id: string }>();
-  for (const ref of results) if (await pageAccess(req, env, u, ref.page_id)) return true;
   if (u) {
     const role = await workspaceRole(env, u, f.workspace_id);
     if (role === 'owner' || role === 'admin') return true;
+    const ref = await env.DB.prepare(
+      `SELECT 1 FROM file_refs fr
+       JOIN pages p ON p.id = fr.page_id
+       JOIN projects pr ON pr.id = p.project_id
+       JOIN workspace_members wm ON wm.workspace_id = pr.workspace_id AND wm.user_id = ?2
+       LEFT JOIN project_members pm ON pm.project_id = pr.id AND pm.user_id = ?2
+       WHERE fr.file_id = ?1 AND (wm.role IN ('owner', 'admin') OR pr.default_role IS NOT NULL OR pm.role IS NOT NULL)
+       LIMIT 1`
+    )
+      .bind(f.id, u.id)
+      .first();
+    if (ref) return true;
+  }
+  const shareToken = getCookie(req, SHARE_COOKIE);
+  if (shareToken) {
+    const shared = await env.DB.prepare(
+      `WITH RECURSIVE shared_pages(id) AS (
+         SELECT ps.page_id FROM page_shares ps
+         WHERE ps.token = ?1 AND (ps.expires_at IS NULL OR ps.expires_at > ?2)
+         UNION ALL
+         SELECT p.id FROM pages p JOIN shared_pages sp ON p.parent_id = sp.id
+         WHERE EXISTS (SELECT 1 FROM page_shares ps WHERE ps.token = ?1 AND ps.include_subpages = 1)
+       )
+       SELECT 1 FROM shared_pages sp
+       WHERE sp.id = ?3 OR EXISTS (SELECT 1 FROM file_refs fr WHERE fr.file_id = ?4 AND fr.page_id = sp.id)
+       LIMIT 1`
+    )
+      .bind(shareToken, Date.now(), f.page_id ?? '', f.id)
+      .first();
+    if (shared) return true;
   }
   return false;
 }
@@ -67,7 +96,8 @@ async function canManage(env: Env, u: User, f: FileRow): Promise<boolean> {
 
 export async function uploadFile(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
   const user = requireUser(u);
-  await requirePage(req, env, user, id, 'editor');
+  const access = await requirePage(req, env, user, id, 'editor');
+  if (access.viaShare) throw new HttpError(403, 'uploads are only available to project members');
   // The size is needed up front to check the storage limit.
   const size = Number(req.headers.get('content-length'));
   if (!Number.isFinite(size) || size <= 0) throw new HttpError(411, 'uploads need a Content-Length');
@@ -82,7 +112,7 @@ export async function uploadFile(req: Request, env: Env, u: User | null, id: str
   const mime = (req.headers.get('content-type') ?? 'application/octet-stream').split(';')[0]!.trim() || 'application/octet-stream';
   const fileId = newId();
   const key = fileKey(workspaceId, fileId, name.replace(/[^\w.\- ]+/g, '_'));
-  await new WebDav(storage).put(key, req.body, mime, String(size));
+  await storageClient(env, storage).put(key, req.body, mime, String(size));
   const row = { id: fileId, owner_id: user.id, name, mime, size, created_at: Date.now() };
   await env.DB.batch([
     env.DB.prepare(
@@ -95,10 +125,11 @@ export async function uploadFile(req: Request, env: Env, u: User | null, id: str
   // Look again now that this one is counted; if the workspace is over its limit, take this one back out.
   if (await pastStorageLimit(env, workspaceId, 'file', fileId)) {
     await env.DB.prepare('DELETE FROM files WHERE id = ?').bind(fileId).run();
-    await new WebDav(storage).delete(key).catch(() => undefined);
+    await storageClient(env, storage).delete(key).catch(() => undefined);
     throw new HttpError(413, "this workspace's storage limit is reached");
   }
   await tellRoom(env, id, '/notify', { type: 'files' });
+  await syncWorkspaceManifest(env, workspaceId).catch(() => undefined);
   return json(publicFile(row), 201);
 }
 
@@ -122,12 +153,12 @@ export async function downloadFile(req: Request, env: Env, u: User | null, fid: 
   const storage = await storageById(env, f.storage_id);
   if (!storage) throw new HttpError(410, 'the storage holding this file was removed');
   const range = req.headers.get('range');
-  let res = await new WebDav(storage).get(f.key, range);
+  let res = await storageClient(env, storage).get(f.key, range);
   // A storage backend may advertise Range support but fail an individual range.
   // PDF.js is used for document reading, so retry the whole object instead of
   // turning a recoverable range failure into a 502.
   if (range && (!res.ok || (res.status !== 206 && res.status !== 200))) {
-    res = await new WebDav(storage).get(f.key);
+    res = await storageClient(env, storage).get(f.key);
   }
   if (!res.ok) throw new HttpError(res.status === 404 ? 404 : 502, 'file not available from its storage');
   const headers = new Headers();
@@ -199,14 +230,17 @@ export async function listWorkspaceFiles(env: Env, u: User | null, wid: string):
 
 async function removeFiles(env: Env, files: FileRow[]): Promise<void> {
   const touched = new Set<string>();
+  const workspaces = new Set<string>();
   for (const f of files) {
     const storage = await storageById(env, f.storage_id);
-    if (storage) await new WebDav(storage).delete(f.key).catch((err) => console.error('file delete failed', err));
+    if (storage) await storageClient(env, storage).delete(f.key).catch((err) => console.error('file delete failed', err));
     const { results } = await env.DB.prepare('SELECT page_id FROM file_refs WHERE file_id = ?').bind(f.id).all<{ page_id: string }>();
     for (const r of results) touched.add(r.page_id);
+    workspaces.add(f.workspace_id);
     await env.DB.prepare('DELETE FROM files WHERE id = ?').bind(f.id).run();
   }
   for (const pid of touched) await tellRoom(env, pid, '/notify', { type: 'files' }).catch(() => undefined);
+  for (const wid of workspaces) await syncWorkspaceManifest(env, wid).catch(() => undefined);
 }
 
 /** Deletes a file. One that pages still use needs `?force=1`, and the answer lists them so the caller can warn. */
@@ -234,22 +268,35 @@ export async function deletePreview(req: Request, env: Env, u: User | null, id: 
   const user = requireUser(u);
   await requirePage(req, env, user, id, 'editor');
   const ids = await subtreeIds(env, id);
+  const idsJson = JSON.stringify(ids);
   const { results } = await env.DB.prepare(
     `SELECT ${FILE_COLS},
             (SELECT COUNT(*) FROM file_refs r WHERE r.file_id = f.id AND r.page_id NOT IN (SELECT value FROM json_each(?1))) AS outside
      FROM files f WHERE f.id IN (SELECT file_id FROM file_refs WHERE page_id IN (SELECT value FROM json_each(?1)))`
   )
-    .bind(JSON.stringify(ids))
+    .bind(idsJson)
     .all<FileRow & { outside: number }>();
+  const sharedIds = results.filter((f) => f.outside > 0).map((f) => f.id);
+  const elsewhereByFile = new Map<string, { id: string; title: string }[]>();
+  if (sharedIds.length) {
+    const { results: elsewhere } = await env.DB.prepare(
+      `SELECT r.file_id, p.id, p.title FROM file_refs r JOIN pages p ON p.id = r.page_id
+       WHERE r.file_id IN (SELECT value FROM json_each(?1))
+         AND r.page_id NOT IN (SELECT value FROM json_each(?2))`
+    )
+      .bind(JSON.stringify(sharedIds), idsJson)
+      .all<{ file_id: string; id: string; title: string }>();
+    for (const row of elsewhere) {
+      const list = elsewhereByFile.get(row.file_id) ?? [];
+      if (list.length < 3) {
+        list.push({ id: row.id, title: row.title });
+        elsewhereByFile.set(row.file_id, list);
+      }
+    }
+  }
   const files = [];
   for (const f of results) {
-    const { results: elsewhere } = f.outside
-      ? await env.DB.prepare(
-          `SELECT p.id, p.title FROM file_refs r JOIN pages p ON p.id = r.page_id
-           WHERE r.file_id = ?1 AND r.page_id NOT IN (SELECT value FROM json_each(?2)) LIMIT 3`
-        ).bind(f.id, JSON.stringify(ids)).all<{ id: string; title: string }>()
-      : { results: [] };
-    files.push({ ...publicFile(f), shared: f.outside > 0, used_elsewhere: elsewhere, can_delete: await canManage(env, user, f) });
+    files.push({ ...publicFile(f), shared: f.outside > 0, used_elsewhere: elsewhereByFile.get(f.id) ?? [], can_delete: await canManage(env, user, f) });
   }
   return json({ pages: ids.length, files });
 }

@@ -31,20 +31,30 @@ In the Cloudflare dashboard, create a Worker from this repository and set the **
 
 ## First steps after deploying
 
-1. Open the Worker's URL and **create the first account**: it becomes the instance admin. After that, sign-up is closed.
+1. Open the Worker's URL: after initialization, `/` automatically opens `/admin-register` with the initialization checklist (`STORAGE_KEY`, `RECOVERY_SECRET`) and **create the first account** form. Once registered, that account becomes the instance admin and `/admin-register` closes permanently.
 2. **Add a WebDAV storage** (your name → *Storage*), then **create a workspace** on it. A workspace needs a storage to keep its files and history.
 3. **Invite people**: your name → *Admin* → *Registration links* (a link can add the person to a workspace and share a storage with them), or create accounts directly under *Users*.
 4. Optional: under *Admin → Storage*, **share a storage** of yours with people and give each a limit, so they can create workspaces without a drive of their own.
 
 ## Storage
 
-Any WebDAV server works: a [cloud-drive](https://github.com/waxz/cloud-drive) drive (`https://<host>/dav/<drive>`), Nextcloud (`https://<host>/remote.php/dav/files/<user>`), and others. Use an app password where the server offers one. Everything goes under a `cloud-doc/` folder in it:
+WebDAV drives and **Cloudflare R2** (for admins) are supported:
+
+- **WebDAV**: any WebDAV server works ([cloud-drive](https://github.com/waxz/cloud-drive), Nextcloud, etc.). Use an app password where the server offers one.
+- **Cloudflare R2 (S3 API)**: admins can enter an R2 bucket endpoint (`https://<account-id>.r2.cloudflarestorage.com/<bucket>`), optional prefix/folder, Access Key ID, and Secret Access Key directly in *Settings → Storage* or *Admin → Storage*.
+- **Cloudflare R2 (Worker Binding)**: optionally uncomment `[[r2_buckets]]` in [`wrangler.toml`](../wrangler.toml) with `binding = "R2"` to store files, history, and synced snapshots natively via the Worker binding with zero credentials or outbound subrequests.
+
+Everything goes under `cloud-doc/` (and snapshots under `cloud-doc-backups/`) in the storage:
 
 ```
+cloud-doc/<workspace>/workspace.json
+cloud-doc/<workspace>/pages/<page id>.ydoc
+cloud-doc/<workspace>/pages/<page id>.comments.json
 cloud-doc/<workspace>/files/<file id>-<name>
 cloud-doc/<workspace>/<page>/history/<version>.ydoc
 ```
 
+- Workspace metadata, article `.ydoc` state, and comments/discussions mirror continuously to `cloud-doc/<workspace>/`, so clicking **Check** on a storage in Settings, Admin, or Workspace Settings scans both live workspace mirrors and `cloud-doc-backups/` snapshots for one-click or **Restore all** recovery.
 - A page's history is removed when the page is deleted. Files stay until they are deleted, or the workspace is.
 - A storage can't be removed while a workspace is bound to it or files or versions still use it.
 - Files uploaded before workspace files existed stay where they are, under their page's folder.
@@ -62,7 +72,7 @@ cloud-doc/<workspace>/<page>/history/<version>.ydoc
 
 The app sends no email, so a forgotten password is normally reset by an admin in the admin panel. If the **admin** is the one who forgot, set a secret named `RECOVERY_SECRET`:
 
-1. In the Cloudflare dashboard open **Workers & Pages → your Worker → Settings → Variables and Secrets**, add a **secret** named `RECOVERY_SECRET` with a long random value (16 characters or more; shorter counts as not set), and deploy. Or from a terminal: `npx wrangler secret put RECOVERY_SECRET`.
+1. In the Cloudflare dashboard open **Workers & Pages → your Worker → Settings → Variables and Secrets**, add a **secret** named `RECOVERY_SECRET` with a long random value (16 characters or more; shorter counts as not set), and deploy. Or from a terminal: `npx wrangler secret put RECOVERY_SECRET`. When set before initial setup, `/admin-register` also requires `RECOVERY_SECRET` to register the first admin account.
 2. The sign-in page now shows *I am the admin: use recovery mode*. Enter the secret, the admin's email (only needed when there is more than one admin) and a new password. That sets the password, ends every session of that account and signs in.
 3. Change or remove the secret in the dashboard whenever you like; with no secret (or a short one) recovery mode is off and the link doesn't appear.
 

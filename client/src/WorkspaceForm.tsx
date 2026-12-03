@@ -65,7 +65,7 @@ export function WorkspaceForm({ onCreated, onError, children }: { onCreated: (w:
         </Group>
       </Stack>
       <Modal opened={adding} onClose={() => { setAdding(false); void load(); }} title="Your storages" size="lg">
-        <StorageManager uid="me" storages={settings.storages} defaultId={settings.defaultStorageId} onChanged={load} onError={onError} />
+        <StorageManager uid="me" storages={settings.storages} defaultId={settings.defaultStorageId} allowR2={settings.user.role === 'admin'} r2BindingAvailable={settings.r2BindingAvailable} onChanged={load} onError={onError} />
       </Modal>
     </form>
   );

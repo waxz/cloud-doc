@@ -5,7 +5,7 @@ import { getDefaultReactSlashMenuItems, SuggestionMenuController, useCreateBlock
 import { BlockNoteView } from '@blocknote/mantine';
 import { IconCheck, IconChevronDown, IconChevronRight, IconLink, IconMessageCircle, IconRotate, IconPalette, IconSearch, IconTrash, IconX } from '@tabler/icons-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, atLeast, type Comment, type RegisteredMember, type Role, type User } from './api';
+import { api, ApiError, atLeast, type Comment, type RegisteredMember, type Role, type User } from './api';
 import { COMMENT_COLORS, HIGHLIGHT_SHAPES, schema } from './blocks';
 import { blocksToMarkdown, matchesToken, RichText, type TokenFilter } from './richText';
 import { colorFor, errorText, highlightPositions, timeAgo } from './util';
@@ -85,6 +85,7 @@ interface Props {
   pageId: string;
   role: Role;
   me: User | null;
+  dark?: boolean;
   editor: BlockNoteEditor<any, any, any> | null;
   refreshKey: number;
   quoteRequest?: {
@@ -101,7 +102,7 @@ interface Props {
 /** Comment links already acted on (kept across the panel being switched or reopened). */
 const handledLinks = new Set<string>();
 
-export function CommentsPanel({ mode, pageId, role, me, editor, refreshKey, quoteRequest, initialCommentId, onError }: Props) {
+export function CommentsPanel({ mode, pageId, role, me, dark = false, editor, refreshKey, quoteRequest, initialCommentId, onError }: Props) {
   const [comments, setComments] = useState<Comment[]>([]);
   const [members, setMembers] = useState<RegisteredMember[]>([]);
   const [search, setSearch] = useState('');
@@ -147,7 +148,9 @@ export function CommentsPanel({ mode, pageId, role, me, editor, refreshKey, quot
     return () => window.removeEventListener('cloud-doc-comments-changed', load);
   }, [load]);
   useEffect(() => {
-    api.commentMembers(pageId).then(setMembers, (e) => onError(errorText(e)));
+    api.commentMembers(pageId).then(setMembers, (e) => {
+      if (!(e instanceof ApiError && e.status === 403)) onError(errorText(e));
+    });
   }, [pageId, onError]);
   useEffect(() => {
     if (!quoteRequest) return;
@@ -281,7 +284,7 @@ export function CommentsPanel({ mode, pageId, role, me, editor, refreshKey, quot
   };
 
   const card = ({ root, replies }: { root: Comment; replies: Comment[] }) => (
-    <Thread key={root.id} root={root} replies={replies} focused={focusedId === root.id} me={me} role={role} run={run} pageId={pageId} members={members} token={token} onToken={toggleToken} />
+    <Thread key={root.id} root={root} replies={replies} focused={focusedId === root.id} me={me} role={role} dark={dark} run={run} pageId={pageId} members={members} token={token} onToken={toggleToken} />
   );
   // Highlights are grouped by where they are: a heading each time the place changes (a PDF page, or the text).
   const placeOf = (root: Comment) => (root.quote_page ? `PDF · page ${root.quote_page}` : 'In the text');
@@ -304,7 +307,7 @@ export function CommentsPanel({ mode, pageId, role, me, editor, refreshKey, quot
             <Text size="xs" c="dimmed" className="composer-note-label">Shared note · anchored to this passage</Text>
           )}
           <div className="comment-editor" onKeyDown={submitOnShortcut(post, !!draft.trim() && !posting)}>
-            <BlockNoteView editor={commentEditor} theme="light" formattingToolbar slashMenu={false} onChange={() => setDraft(editorText(commentEditor))}>
+            <BlockNoteView editor={commentEditor} theme={dark ? 'dark' : 'light'} formattingToolbar slashMenu={false} onChange={() => setDraft(editorText(commentEditor))}>
               <CommentSlashMenu editor={commentEditor} />
               <MentionMenu editor={commentEditor} members={members} meId={me?.id} />
             </BlockNoteView>
@@ -368,6 +371,7 @@ interface NodeCtx {
   threadId: string;
   me: User | null;
   role: Role;
+  dark?: boolean;
   run: (action: () => Promise<unknown>) => Promise<boolean>;
   members: RegisteredMember[];
   token: TokenFilter | null;
@@ -399,7 +403,7 @@ function Replies({ children, onCollapse }: { children: React.ReactNode; onCollap
   );
 }
 
-function ReplyComposer({ pageId, threadId, parentId, me, run, members, onDone }: NodeCtx & { parentId?: string; onDone: () => void }) {
+function ReplyComposer({ pageId, threadId, parentId, me, dark = false, run, members, onDone }: NodeCtx & { parentId?: string; onDone: () => void }) {
   const editor = useCreateBlockNote({ schema }, []);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
@@ -424,7 +428,7 @@ function ReplyComposer({ pageId, threadId, parentId, me, run, members, onDone }:
   return (
     <div className="thread-composer" onClick={(e) => e.stopPropagation()}>
       <div className="comment-reply-editor" onKeyDown={submitOnShortcut(send, !!text.trim() && !sending)}>
-        <BlockNoteView editor={editor} theme="light" formattingToolbar slashMenu={false} onChange={() => setText(editorText(editor))}>
+        <BlockNoteView editor={editor} theme={dark ? 'dark' : 'light'} formattingToolbar slashMenu={false} onChange={() => setText(editorText(editor))}>
           <CommentSlashMenu editor={editor} />
           <MentionMenu editor={editor} members={members} meId={me?.id} />
         </BlockNoteView>
@@ -455,7 +459,7 @@ function DNode({ c, kids, depth, locked, ...ctx }: NodeCtx & { c: Comment; kids:
   );
 }
 
-export function Thread({ root, replies, focused, me, role, run, pageId, members, token, onToken }: {
+export function Thread({ root, replies, focused, me, role, dark = false, run, pageId, members, token, onToken }: {
   token: TokenFilter | null;
   onToken: (token: TokenFilter) => void;
   root: Comment;
@@ -463,14 +467,12 @@ export function Thread({ root, replies, focused, me, role, run, pageId, members,
   focused: boolean;
   me: User | null;
   role: Role;
+  dark?: boolean;
   run: (action: () => Promise<unknown>) => Promise<boolean>;
   pageId: string;
   members: RegisteredMember[];
 }) {
-  const replyEditor = useCreateBlockNote({ schema }, []);
-  const [reply, setReply] = useState('');
   const [open, setOpen] = useState(true);
-  const [mentionIds, setMentionIds] = useState<string[]>([]);
   const [composing, setComposing] = useState(false);
   const canComment = !!me && atLeast(role, 'commenter');
   const accent = QUOTE_COLORS[root.quote_color ?? ''] ?? 'var(--line)';
@@ -479,13 +481,6 @@ export function Thread({ root, replies, focused, me, role, run, pageId, members,
     navigator.clipboard?.writeText(url).then(() => undefined, () => undefined);
   };
   const canDeleteThread = !!me && (root.author_id === me.id || atLeast(role, 'admin'));
-  const sendReply = () => run(async () => {
-    await api.addComment(pageId, blocksToMarkdown(replyEditor.document as any) || reply.trim(), { threadId: root.id, mentionIds: liveMentions(reply, mentionIds, members) });
-    replyEditor.replaceBlocks(replyEditor.document, [{ type: 'paragraph', content: '' }]);
-    setReply('');
-    setMentionIds([]);
-    setComposing(false);
-  });
   // Who answers whom: a reply points at the comment it answers; one whose parent is unknown hangs from the first comment.
     const byId = new Set([root.id, ...replies.map((r) => r.id)]);
     const kids = new Map<string, Comment[]>();
@@ -493,7 +488,7 @@ export function Thread({ root, replies, focused, me, role, run, pageId, members,
       const parent = r.parent_id && byId.has(r.parent_id) ? r.parent_id : root.id;
       kids.set(parent, [...(kids.get(parent) ?? []), r]);
     }
-    const ctx = { pageId, threadId: root.id, me, role, run, members, token, onToken };
+    const ctx = { pageId, threadId: root.id, me, role, dark, run, members, token, onToken };
     return (
       <article
         className={`dthread${root.quote ? ' thread thread-hl' : ''}${focused ? ' is-active' : ''}${root.resolved_at ? ' is-resolved' : ''}`}

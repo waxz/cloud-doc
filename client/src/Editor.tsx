@@ -14,7 +14,7 @@ import {
   useCreateBlockNote,
 } from '@blocknote/react';
 import { ActionIcon, Alert, Avatar, Button, Checkbox, Group, Loader, Popover, SegmentedControl, SimpleGrid, Slider, Stack, Text, Tooltip, UnstyledButton } from '@mantine/core';
-import { IconArrowBackUp, IconArrowForwardUp, IconFileTypePdf, IconMessagePlus, IconMoodSmile } from '@tabler/icons-react';
+import { IconArrowBackUp, IconArrowForwardUp, IconFileText, IconFileTypePdf, IconMessagePlus, IconMoodSmile } from '@tabler/icons-react';
 import { useMediaQuery } from '@mantine/hooks';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import YProvider from 'y-partyserver/provider';
@@ -22,6 +22,7 @@ import { Awareness } from 'y-protocols/awareness';
 import * as Y from 'yjs';
 import { api, TAB_ID, type Comment } from './api';
 import { attachLiveMode } from './liveMode';
+import { href, navigate } from './route';
 import { IconArticle, IconLayoutColumns, IconTextSize } from '@tabler/icons-react';
 import { COMMENT_COLORS, HIGHLIGHT_SHAPES, PageContext, type HighlightShape, schema, type Schema } from './blocks';
 import { errorText, formatBytes, highlightPositions, pollWhenVisible, takeFind } from './util';
@@ -63,7 +64,37 @@ function loadReadingSettings(): ReadingSettings {
   return defaults;
 }
 
+function citationKey(raw: string): string {
+  let clean = raw.trim().split('#')[0]!.split('?')[0]!.trim();
+  try {
+    clean = decodeURIComponent(clean);
+  } catch {
+    /* keep raw string */
+  }
+  const slash = Math.max(clean.lastIndexOf('/'), clean.lastIndexOf('\\'));
+  if (slash >= 0) clean = clean.slice(slash + 1);
+  return clean.replace(/^\.{1,2}/, '').replace(/\.md$/i, '').trim().toLocaleLowerCase();
+}
+
+function citedTargetFromText(text: string, offset: number): string | null {
+  for (const m of text.matchAll(/\[((?:\.\.?\/)[^\]\n]+?)\]|\[\[([^\]|\n#]+?)(?:#[^\]|\n]*)?(?:\|[^\]|\n]*)?\]\]/g)) {
+    const start = m.index ?? -1;
+    if (start < 0) continue;
+    const end = start + m[0].length;
+    if (offset >= start && offset <= end) return citationKey(m[1] ?? m[2] ?? '');
+  }
+  return null;
+}
+
+interface WorkspaceArticle {
+  id: string;
+  title: string;
+  project: string;
+}
+
 interface Props {
+  workspaceId?: string;
+  workspaceArticles?: WorkspaceArticle[];
   pageId: string;
   me: Person;
   canEdit: boolean;
@@ -324,7 +355,7 @@ function snapshotProvider(doc: Y.Doc, pageId: string): YProvider {
  * title and emoji are fields in the same document, so they sync like the
  * body. Mount with `key={pageId}` so each page gets a fresh connection.
  */
-export function PageEditor({ pageId, me, canEdit, canAdmin, canComment, dark, onTitle, onIcon, onMessage, onEditor, onComment, onError }: Props) {
+export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit, canAdmin, canComment, dark, onTitle, onIcon, onMessage, onEditor, onComment, onError }: Props) {
   // A guest (not signed in) reads a snapshot fetched over HTTP and opens no live connection, so they send
   // nothing to the room and never show up in anyone's list of who is on the page.
   const guest = !me.accountId;
@@ -1100,10 +1131,99 @@ export function PageEditor({ pageId, me, canEdit, canAdmin, canComment, dark, on
     };
   }, [highlightComments]);
 
+  const getCitationItems = useCallback(
+    async (rawQuery: string) => {
+      if (!workspaceId) return [];
+      const needle = rawQuery.replace(/^\[+/, '').replace(/^\.{1,2}\//, '').replace(/^\//, '').replace(/\.md$/i, '').replace(/\]+$/, '').trim().toLocaleLowerCase();
+      const map = new Map<string, WorkspaceArticle>();
+      for (const a of workspaceArticles ?? []) map.set(a.id, a);
+      if (needle && map.size < 20) {
+        try {
+          const hits = await api.search(workspaceId, needle, 'titles');
+          for (const h of hits) {
+            if (h.kind === 'page' && !map.has(h.id)) map.set(h.id, { id: h.id, title: h.title || 'Untitled', project: '' });
+          }
+        } catch {
+          /* fall back to cached workspace pages */
+        }
+      }
+      const candidates = [...map.values()].filter((a) => a.id !== pageId && (!needle || a.title.toLocaleLowerCase().includes(needle) || a.project.toLocaleLowerCase().includes(needle)));
+      return candidates.slice(0, 15).map((item) => ({
+        title: `[./${item.title || 'Untitled'}.md]`,
+        subtext: item.project ? `Cite article in ${item.project}` : 'Cite article',
+        group: 'Article citations',
+        icon: <IconFileText size={16} />,
+        onItemClick: () => {
+          editor.insertInlineContent([
+            { type: 'link', href: href.workspace(workspaceId, item.id), content: `[./${item.title || 'Untitled'}.md]` },
+            ' ',
+          ]);
+        },
+      }));
+    },
+    [workspaceId, workspaceArticles, pageId, editor]
+  );
+
+  const handleCitationClick = useCallback(
+    (event: React.MouseEvent<HTMLDivElement>) => {
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      const follow = !editable || event.metaKey || event.ctrlKey;
+      const anchor = target.closest('a');
+      if (anchor) {
+        const rawHref = anchor.getAttribute('href') ?? '';
+        try {
+          const url = new URL(rawHref, window.location.origin);
+          if (url.origin === window.location.origin && /^\/w\/[\w-]+\/p\/[\w-]+/.test(url.pathname)) {
+            if (!follow && !/^\[(?:\.\.?\/)?[^\]]+\.md\]$/i.test((anchor.textContent ?? '').trim())) return;
+            if (!follow) return;
+            event.preventDefault();
+            navigate(url.pathname + url.search);
+            return;
+          }
+        } catch {
+          /* check relative .md href below */
+        }
+        if (follow && rawHref && !/^(?:https?|mailto):/i.test(rawHref) && rawHref.toLowerCase().includes('.md')) {
+          const key = citationKey(rawHref);
+          const match = workspaceArticles?.find((a) => citationKey(a.title) === key);
+          if (match && workspaceId) {
+            event.preventDefault();
+            navigate(href.workspace(workspaceId, match.id));
+            return;
+          }
+        }
+      }
+      if (!follow || !workspaceId || !workspaceArticles?.length) return;
+      const inline = target.closest('.bn-inline-content');
+      if (!inline) return;
+      const sel = window.getSelection();
+      const text = inline.textContent ?? '';
+      let matchedKey: string | null = null;
+      if (sel && sel.rangeCount > 0 && inline.contains(sel.anchorNode)) {
+        const range = sel.getRangeAt(0);
+        const pre = document.createRange();
+        pre.selectNodeContents(inline);
+        pre.setEnd(range.startContainer, range.startOffset);
+        matchedKey = citedTargetFromText(text, pre.toString().length);
+      } else {
+        matchedKey = citedTargetFromText(text, 0);
+      }
+      if (!matchedKey) return;
+      const article = workspaceArticles.find((a) => citationKey(a.title) === matchedKey);
+      if (article) {
+        event.preventDefault();
+        navigate(href.workspace(workspaceId, article.id));
+      }
+    },
+    [editable, workspaceId, workspaceArticles]
+  );
+
   return (
     <div
       className={`${synced ? 'page' : 'page is-loading'}${layout === 'article' ? ' is-article' : ''}`}
       aria-busy={!synced}
+      onClick={handleCitationClick}
       onFocusCapture={(event) => {
         const target = event.target;
         if (target instanceof HTMLElement && target.classList.contains('title')) setHistoryScope('meta');
@@ -1365,11 +1485,29 @@ export function PageEditor({ pageId, me, canEdit, canAdmin, canComment, dark, on
                   group: 'Media',
                   onItemClick: () => editor.insertInlineContent([{ type: 'latex-inline', props: { source: '' } }]),
                 },
+                ...(workspaceId
+                  ? [
+                      {
+                        title: 'Cite article',
+                        subtext: 'Insert an Obsidian-style [./note.md] link (or type [)',
+                        aliases: ['cite', 'citation', 'obsidian', 'note', 'reference'],
+                        group: 'Basic blocks',
+                        icon: <IconFileText size={18} />,
+                        onItemClick: () => editor.insertInlineContent(['[']),
+                      },
+                    ]
+                  : []),
               ],
               query
             )
           }
         />
+        {editable && workspaceId && (
+          <SuggestionMenuController
+            triggerCharacter="["
+            getItems={getCitationItems}
+          />
+        )}
       </BlockNoteView>
       </PageContext.Provider>
       {synced && <ColumnsLayer editor={editor} doc={doc} canEdit={editable} />}
@@ -1566,7 +1704,7 @@ function ColumnsLayer({ editor, doc, canEdit }: { editor: BlockNoteEditor<any, a
         out.push({ row, index: i, x: (a.right + b.left) / 2, top: Math.min(a.top, b.top), height: Math.max(a.bottom, b.bottom) - Math.min(a.top, b.top) });
       }
     }
-    setHandles(out);
+    setHandles((current) => (current.length === 0 && out.length === 0 ? current : out));
   }, [doc]);
   useEffect(() => {
     const layouts = doc.getMap<string>('layouts');

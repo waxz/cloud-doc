@@ -12,7 +12,9 @@ Scope: the Worker, the page room (Durable Object), D1 usage and the browser's re
 | 4 | Remote comment notices refreshed the side panel but not the page's own highlights. | **Fixed.** A notice reloads highlights, panels and open threads from one shared request; the tab that made the change skips it (`x-tab-id`). |
 | 5 | The sidebar polled the page tree every 90 s per visible tab, even in a workspace of one person. | **Fixed.** 2 min with other members, 15 min alone (still refreshes when you return to the tab). |
 | 6 | Usage counters are per isolate and flushed about once a minute. | Kept: already economical; figures are estimates. |
-| 7 | Document state is rewritten whole (delete + insert chunks) on each change. | Open, low: about 3–4 rows per save; incremental update logs would cut it for very large pages. |
+| 7 | Document state was rewritten whole (delete + insert chunks) on each change. | **Fixed.** Changes append small `doc_updates` rows and compact into `doc_chunks` after 120 rows, 256 KB, or 4 rows on leave, pruning orphaned `layouts` keys. |
+| 8 | D1 `pages_fts` stored full token offset lists (`detail=full`), `sessions`/`login_failures`/old read `notifications`/expired `registration_links` were never pruned, `quote_rects` stored unrounded floats, and `Thread` allocated an unused BlockNote editor per thread. | **Fixed.** Rebuilt `pages_fts` with `detail='column'`, added periodic D1 pruning in `flushUsage`, quantized `quote_rects` to 4 decimals, batched DO cleanup on tree delete, and removed the unused `Thread` editor. |
+| 9 | `graph()` scanned up to 200 × 100 KB `pages_fts.body` rows in Worker memory and missed Yjs inline links; admin/settings/files endpoints run N+1 D1 queries; `PdfReader` renders all pages up front; `Editor.tsx` walks DOM text twice per keystroke. | **Partially fixed.** `PageRoom.reindex()` now pre-extracts `graph_json` (Yjs inline links, Obsidian `[./note.md]` / `[[note]]` citations, and clean `#keywords`) in one fragment walk with no full XML serialization; N+1 queries, lazy PDF rendering, and `Editor.tsx` DOM text caching remain open (P1). |
 
 ## Safety
 
@@ -23,9 +25,13 @@ Scope: the Worker, the page room (Durable Object), D1 usage and the browser's re
 | 3 | `btoa(String.fromCharCode(...stateVector))` in the room overflows the call stack for a large state vector. | **Fixed.** Chunked and hashed. |
 | 4 | A page's room had no cap on saved state. | **Fixed.** Saves above 40 MB are refused and logged (import too). |
 | 5 | Awareness (name, colour) is accepted from any connection, so a client can show a made-up identity next to its cursor. | Open, low: cosmetic; real identity is the server-set role and name on the connection. |
-| 6 | There is still no general API rate limit (only failed sign-ins). | Open: use Cloudflare rate-limiting rules (see [Security](SECURITY.md)). |
-| 7 | Storage URLs are user supplied and fetched by the Worker. | Accepted: `global_fetch_strictly_public` stops it reaching private addresses; only http(s) is allowed and credentials are not echoed back. |
+| 6 | General API rate limiting was missing (only failed sign-ins). | **Fixed.** Per-minute/per-hour limits run on `/api/*`, `/parties/*`, and `/mcp` (`ratelimit.ts`), `signups` prunes expired hour entries, and `clientIp` reads `cf-connecting-ip` with `x-forwarded-for` fallback. For public sites, add Cloudflare WAF rules in front. |
+| 7 | Storage URLs are user supplied and fetched by the Worker. | **Hardened.** `global_fetch_strictly_public` blocks private addresses, credentials are never echoed back, and remote storage URLs now require `https://` (`http://` allowed only for loopback/local dev). |
 | 8 | Backup/import read untrusted JSON from a storage. | **Handled.** Size caps, field validation, enums re-checked by the database, every inserted row must belong to the new workspace, and backups go only to storages the owner owns (so they cannot bypass a shared allocation). |
+| 9 | Unmentioned commenters could reply to or mutate private (`mentioned`) threads and inject themselves into `visible_to_json`. | **Fixed.** `addComment` and `updateComment` verify `canSeeThread` on the thread root. |
+| 10 | Share-link holders could list workspace members' names/emails (`comment-members`) and editor share links could trigger snapshots, restores, and file uploads. | **Fixed.** `access.viaShare` is blocked on `listCommentMembers`, `saveVersion`, `restoreVersion`, and `uploadFile`. |
+| 11 | Concurrent `/api/auth/signup` requests on an empty database could race initial admin setup. | **Fixed.** Post-insert first-user verification rolls back losing concurrent setup requests (`409`). |
+| 12 | Mutating `/api/*` endpoints (notably non-JSON `uploadFile`) lacked an `Origin` check; `login_failures` allowed account/recovery lockout DoS by email; `madeDirs` cache wasn't invalidated on storage URL update; exported HTML lacked a no-script CSP & KaTeX lacked bounds; `canRead` capped `file_refs` check at `LIMIT 25`. | **Fixed.** Enforced same-site `Origin`/`Sec-Fetch-Site` on mutating `/api/*` calls, keyed `login`/`recover` failures by IP + target, added `forgetStorageDirs`, added a no-script CSP to exported HTML and `maxExpand`/`maxSize` to KaTeX, and checked all `file_refs` in `canRead`. |
 
 ## Workspace migration and backup
 

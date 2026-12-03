@@ -16,6 +16,23 @@ export const isRole = (v: unknown): v is Role => typeof v === 'string' && (ROLES
 /** Cookie holding the share link token a visitor opened (set by GET /api/share/:token). */
 export const SHARE_COOKIE = 'wiki_share';
 
+let playgroundCache: { id: string | null; at: number } | undefined;
+const PLAYGROUND_TTL = 15_000;
+
+/** Cached lookup for `playground_workspace` to avoid a subquery on every permission check. */
+export async function playgroundWorkspaceId(env: Env): Promise<string | null> {
+  if (playgroundCache && Date.now() - playgroundCache.at < PLAYGROUND_TTL) return playgroundCache.id;
+  const row = await env.DB.prepare("SELECT value FROM app_settings WHERE key = 'playground_workspace'").first<{ value: string }>();
+  const id = row?.value || null;
+  playgroundCache = { id, at: Date.now() };
+  return id;
+}
+
+/** Clears cached `playground_workspace` immediately when admin settings update it. */
+export function invalidatePlaygroundCache(): void {
+  playgroundCache = undefined;
+}
+
 export async function workspaceRole(env: Env, user: User, workspaceId: string): Promise<WorkspaceRole | null> {
   const row = await env.DB.prepare('SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?')
     .bind(workspaceId, user.id)
@@ -42,20 +59,22 @@ export async function requireWorkspace(
  */
 export async function projectRole(env: Env, user: User | null, projectId: string): Promise<Role | null> {
   if (!user) return null;
-  const row = await env.DB.prepare(
-    `SELECT p.default_role, p.read_only, wm.role AS ws_role, pm.role AS project_role,
-            p.workspace_id = (SELECT value FROM app_settings WHERE key = 'playground_workspace') AS is_playground
-     FROM projects p
-     JOIN workspace_members wm ON wm.workspace_id = p.workspace_id AND wm.user_id = ?
-     LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?
-     WHERE p.id = ?`
-  )
-    .bind(user.id, user.id, projectId)
-    .first<{ default_role: Role | null; read_only: number; ws_role: WorkspaceRole; project_role: Role | null; is_playground: number }>();
+  const [pgId, row] = await Promise.all([
+    playgroundWorkspaceId(env),
+    env.DB.prepare(
+      `SELECT p.workspace_id, p.default_role, p.read_only, wm.role AS ws_role, pm.role AS project_role
+       FROM projects p
+       JOIN workspace_members wm ON wm.workspace_id = p.workspace_id AND wm.user_id = ?
+       LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?
+       WHERE p.id = ?`
+    )
+      .bind(user.id, user.id, projectId)
+      .first<{ workspace_id: string; default_role: Role | null; read_only: number; ws_role: WorkspaceRole; project_role: Role | null }>(),
+  ]);
   if (!row) return null;
   if (row.ws_role === 'owner' || row.ws_role === 'admin') return 'admin';
   const role = higher(row.project_role, row.default_role);
-  if (row.is_playground && role !== null) return 'viewer';
+  if (pgId && row.workspace_id === pgId && role !== null) return 'viewer';
   // A read-only project (a demo, say): everyone but its administrators reads it.
   return row.read_only && role !== null && role !== 'admin' ? 'viewer' : role;
 }
@@ -105,20 +124,22 @@ export async function pageAccess(
   user: User | null,
   pageId: string
 ): Promise<PageAccess | null> {
-  const row = await env.DB.prepare(
-    `SELECT p.id, p.project_id, p.parent_id, p.title, pr.read_only,
-            pr.workspace_id = (SELECT value FROM app_settings WHERE key = 'playground_workspace') AS is_playground
-     FROM pages p JOIN projects pr ON pr.id = p.project_id WHERE p.id = ?`
-  )
-    .bind(pageId)
-    .first<PageAccess['page'] & { read_only: number; is_playground: number }>();
+  const [pgId, row] = await Promise.all([
+    playgroundWorkspaceId(env),
+    env.DB.prepare(
+      `SELECT p.id, p.project_id, p.parent_id, p.title, pr.read_only, pr.workspace_id
+       FROM pages p JOIN projects pr ON pr.id = p.project_id WHERE p.id = ?`
+    )
+      .bind(pageId)
+      .first<PageAccess['page'] & { read_only: number; workspace_id: string }>(),
+  ]);
   if (!row) return null;
   const [fromProject, fromShare] = await Promise.all([
     projectRole(env, user, row.project_id),
     shareRole(env, getCookie(req, SHARE_COOKIE), pageId, user),
   ]);
   const inheritedRole = higher(fromProject, fromShare);
-  const locked = !!row.is_playground || (!!row.read_only && fromProject !== 'admin');
+  const locked = (!!pgId && row.workspace_id === pgId) || (!!row.read_only && fromProject !== 'admin');
   const role = locked && inheritedRole !== null && fromProject !== 'admin' ? 'viewer' : inheritedRole;
   if (!role) return null;
   const page = { id: row.id, project_id: row.project_id, parent_id: row.parent_id, title: row.title };
@@ -140,21 +161,21 @@ export async function requirePage(
 
 /** The projects of a workspace the user can see, with their role in each (one query). */
 export async function visibleProjects(env: Env, user: User, wid: string) {
-  const wsRole = await requireWorkspace(env, user, wid);
+  const [wsRole, pgId] = await Promise.all([requireWorkspace(env, user, wid), playgroundWorkspaceId(env)]);
   const { results } = await env.DB.prepare(
-    `SELECT p.id, p.name, p.default_role, p.read_only, pm.role AS member_role,
-            p.workspace_id = (SELECT value FROM app_settings WHERE key = 'playground_workspace') AS is_playground
+    `SELECT p.id, p.name, p.default_role, p.read_only, pm.role AS member_role
      FROM projects p LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?
      WHERE p.workspace_id = ? ORDER BY p.created_at`
   )
     .bind(user.id, wid)
-    .all<{ id: string; name: string; default_role: Role | null; read_only: number; member_role: Role | null; is_playground: number }>();
+    .all<{ id: string; name: string; default_role: Role | null; read_only: number; member_role: Role | null }>();
   const rank = (r: Role | null) => (r ? ['viewer', 'commenter', 'editor', 'admin'].indexOf(r) : -1);
+  const isPlayground = !!pgId && pgId === wid;
   return results
     .map((p) => {
       let role: Role | null =
         wsRole === 'member' ? (rank(p.member_role) >= rank(p.default_role) ? p.member_role : p.default_role) : 'admin';
-      if (p.is_playground && wsRole === 'member' && role !== null) role = 'viewer';
+      if (isPlayground && wsRole === 'member' && role !== null) role = 'viewer';
       else if (p.read_only && role !== null && role !== 'admin') role = 'viewer';
       return { id: p.id, name: p.name, defaultRole: p.default_role, readOnly: !!p.read_only, role };
     })

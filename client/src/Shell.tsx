@@ -44,7 +44,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, atLeast, type DeletePreview, type Me, type Page, type Project, type SearchHit, type SearchResult, type Workspace } from './api';
 import { PageTree } from './PageTree';
 import { href, navigate } from './route';
-import { colorFor, errorText, pollWhenVisible } from './util';
+import { colorFor, errorText, pollWhenVisible, readStoredWidth, saveStoredWidth, startWidthDrag } from './util';
 import { GraphPanel } from './GraphPanel';
 
 interface Props {
@@ -86,6 +86,7 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
     return () => window.removeEventListener('keydown', onKey);
   }, [navHidden, hideNav]);
   const phone = useMediaQuery('(max-width: 48em)');
+  const [navWidth, setNavWidth] = useState(() => readStoredWidth('cloud-doc-nav-width', 288, 220, 480));
   const { toggleColorScheme } = useMantineColorScheme();
   const [projects, setProjects] = useState<Project[]>([]);
   const [pages, setPages] = useState<Record<string, Page[]>>({});
@@ -318,6 +319,13 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
     return all.filter((p) => (p.title || 'Untitled').toLocaleLowerCase().includes(q)).slice(0, 50).map((p) => ({ page: p, trail: trail(p) }));
   }, [query, searchMode, pages, projectName, partial, serverTitleHits]);
   const linkFor = useCallback((id: string) => href.workspace(wid, id), [wid]);
+  const workspaceArticles = useMemo(
+    () =>
+      Object.entries(pages).flatMap(([pid, list]) =>
+        list.map((p) => ({ id: p.id, title: p.title || 'Untitled', project: projectName[pid] ?? '' }))
+      ),
+    [pages, projectName]
+  );
   const openGraphTarget = (id: string, threadId?: string) => {
     navigate(href.workspace(wid, id, threadId));
     setGraphOpen(false);
@@ -338,8 +346,27 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
   const burger = phone ? <Burger opened={navOpen} onClick={nav.toggle} size="sm" aria-label="Pages" /> : navHidden ? showSidebar : null;
 
   return (
-    <AppShell navbar={{ width: 288, breakpoint: 'sm', collapsed: { mobile: !navOpen, desktop: navHidden } }} padding={0}>
+    <AppShell navbar={{ width: navWidth, breakpoint: 'sm', collapsed: { mobile: !navOpen, desktop: navHidden } }} padding={0}>
       <AppShell.Navbar className="navbar">
+        {!phone && !navHidden && (
+          <div
+            className="nav-resizer"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize explorer sidebar"
+            aria-valuemin={220}
+            aria-valuemax={480}
+            aria-valuenow={navWidth}
+            tabIndex={0}
+            onPointerDown={(event) => startWidthDrag(event, navWidth, 220, 480, 1, 'cloud-doc-nav-width', setNavWidth)}
+            onKeyDown={(event) => {
+              if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+              event.preventDefault();
+              const next = saveStoredWidth('cloud-doc-nav-width', navWidth + (event.key === 'ArrowRight' ? 16 : -16), 220, 480);
+              setNavWidth(next);
+            }}
+          />
+        )}
         <AppShell.Section p="xs" pb={4}>
           <Group gap={4} wrap="nowrap">
             <Menu position="bottom-start" width={260} withinPortal>
@@ -587,6 +614,8 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
           <Loading>
           <PageView
             key={pageId}
+            workspaceId={wid}
+            workspaceArticles={workspaceArticles}
             pageId={pageId}
             initialCommentId={commentId}
             me={me.user}
@@ -662,7 +691,7 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
         onError={onError}
       />
       <OnceOpened open={!!userSettings}><UserSettings opened={!!userSettings} tab={userSettings ?? 'profile'} onClose={() => setUserSettings(null)} onChanged={onMeChanged} onError={onError} /></OnceOpened>
-      {me.user.role === 'admin' && <OnceOpened open={admin}><AdminPanel me={me.user} opened={admin} onClose={() => setAdmin(false)} onError={onError} /></OnceOpened>}
+      {me.user.role === 'admin' && <OnceOpened open={admin}><AdminPanel me={me.user} opened={admin} onClose={() => setAdmin(false)} onChanged={onMeChanged} onError={onError} /></OnceOpened>}
       <OnceOpened open={filesOpen}><WorkspaceFiles workspaceId={wid} opened={filesOpen} onClose={() => setFilesOpen(false)} me={me.user} pageId={pageId ?? null} canInsert={!!pageId} onOpenPage={(id) => open(id)} onError={onError} /></OnceOpened>
       <Modal opened={graphOpen} onClose={() => setGraphOpen(false)} title="Workspace knowledge graph" size="min(1100px, 94vw)" centered>
         <GraphPanel wid={wid} onOpenPage={openGraphTarget} />

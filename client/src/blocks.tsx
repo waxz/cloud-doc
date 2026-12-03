@@ -3,7 +3,7 @@ import { createReactBlockSpec, createReactInlineContentSpec, ResizableFileBlockW
 import { IconArrowAutofitHeight, IconArrowAutofitWidth, IconChevronDown, IconChevronUp, IconFileTypePdf, IconZoomIn, IconZoomOut } from '@tabler/icons-react';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
-import { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, type Comment } from './api';
 import { loadPdfjs, type PDFDocumentLoadingTask, type PDFDocumentProxy } from './pdf';
 
@@ -53,6 +53,7 @@ interface PdfSelection {
   rects: number[][];
   x: number;
   y: number;
+  bottom?: number;
   color: string;
   shape: string;
 }
@@ -110,9 +111,10 @@ function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentab
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [comments, setComments] = useState<Comment[]>([]);
+  const selectionToolbar = useRef<HTMLDivElement>(null);
   const [selection, setSelection] = useState<PdfSelection | null>(null);
   const [scale, setScale] = useState(1);
-  const latest = useRef<Omit<PdfSelection, 'color' | 'shape'> | null>(null);
+  const latest = useRef<(Omit<PdfSelection, 'color' | 'shape'> & { bottom?: number }) | null>(null);
   // How big the pages are drawn: to the viewer's width, to the window's height, or a chosen scale (1 = 100%).
   const [zoom, setZoom] = useState<{ mode: 'width' | 'page' | 'custom'; scale: number }>({ mode: 'width', scale: 1 });
   const [shownScale, setShownScale] = useState(1); // the scale the first page ended up drawn at
@@ -491,7 +493,14 @@ function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentab
       const lines = cleanRects(rects);
       if (!lines.length) return null;
       const first = range.getBoundingClientRect();
-      return { text: text.slice(0, 500), page: Number(pageEl.dataset.page), rects: lines, x: first.left + first.width / 2, y: first.top };
+      return {
+        text: text.slice(0, 500),
+        page: Number(pageEl.dataset.page),
+        rects: lines.map((r) => r.map((n) => Math.round(n * 10000) / 10000)),
+        x: first.left + first.width / 2,
+        y: first.top,
+        bottom: first.bottom,
+      };
     };
     // The selection as it was while the mouse dragged: what the editor does to the browser's selection afterwards
     // (it resets it, as it can't edit in this block) must not lose it.
@@ -546,6 +555,18 @@ function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentab
     };
   }, [selection]);
 
+  useLayoutEffect(() => {
+    const el = selectionToolbar.current;
+    if (!el || !selection) return;
+    const w = el.offsetWidth;
+    const h = el.offsetHeight;
+    const margin = 8;
+    const left = Math.min(Math.max(selection.x, w / 2 + margin), window.innerWidth - w / 2 - margin);
+    el.style.left = `${left}px`;
+    const above = selection.y - h - margin >= margin;
+    el.style.top = `${above ? selection.y : (selection.bottom ?? selection.y) + h + 2 * margin}px`;
+  }, [selection]);
+
   return (
     <div className="pdf-reader">
       <div className="pdf-reader-bar">
@@ -580,7 +601,7 @@ function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentab
       {error && <div className="pdf-reader-state pdf-reader-error">{error}</div>}
       <div ref={root} className="pdf-pages" />
       {selection && (
-        <div className="pdf-comment-button" style={{ left: selection.x, top: selection.y }}>
+        <div ref={selectionToolbar} className="pdf-comment-button" style={{ left: selection.x, top: selection.y }}>
           <div className="selection-shape-buttons" role="toolbar" aria-label="Highlight shape">
             {HIGHLIGHT_SHAPES.map((s) => (
               <button
@@ -667,7 +688,7 @@ export const latexBlock = createReactBlockSpec(
       const source = props.block.props.source;
       let html = '';
       try {
-        html = katex.renderToString(source || '\\text{Enter LaTeX}', { displayMode: true, throwOnError: false });
+        html = katex.renderToString(source || '\\text{Enter LaTeX}', { displayMode: true, throwOnError: false, maxExpand: 1000, maxSize: 500 });
       } catch {
         html = `<code>${source.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char] ?? char))}</code>`;
       }
@@ -699,7 +720,7 @@ export const latexInline = createReactInlineContentSpec(
       const source = inlineContent.props.source;
       let html = '';
       try {
-        html = katex.renderToString(source || '\\text{LaTeX}', { displayMode: false, throwOnError: false });
+        html = katex.renderToString(source || '\\text{LaTeX}', { displayMode: false, throwOnError: false, maxExpand: 1000, maxSize: 500 });
       } catch {
         html = `<code>${source.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char] ?? char))}</code>`;
       }

@@ -25,7 +25,7 @@ import { IconChartBar, IconDatabase, IconCheck, IconCopy, IconLink, IconPlus, Ic
 import { useCallback, useEffect, useState } from 'react';
 import { type AdminUser, api, type InstanceSettings, type RegistrationLink, type Storage, type User } from './api';
 import { href } from './route';
-import { SharedStorages } from './SharedStorages';
+import { StoragePanel } from './StoragePanel';
 import { UsagePanel } from './UsagePanel';
 import { errorText, formatBytes, timeAgo } from './util';
 
@@ -33,13 +33,14 @@ interface Props {
   me: User;
   opened: boolean;
   onClose: () => void;
+  onChanged?: () => void;
   onError: (message: string) => void;
 }
 
 const MB = 1048576;
 
 /** Instance admin: accounts, roles, limits, storages and registration links. */
-export function AdminPanel({ me, opened, onClose, onError }: Props) {
+export function AdminPanel({ me, opened, onClose, onChanged, onError }: Props) {
   const phone = useMediaQuery('(max-width: 48em)');
   const [users, setUsers] = useState<AdminUser[] | null>(null);
   const [links, setLinks] = useState<RegistrationLink[] | null>(null);
@@ -56,7 +57,7 @@ export function AdminPanel({ me, opened, onClose, onError }: Props) {
   return (
     <Modal opened={opened} onClose={onClose} title="Admin" size="xl" fullScreen={phone}>
       <Tabs defaultValue="users" keepMounted={false}>
-        <Tabs.List mb="md">
+        <Tabs.List mb="md" className="admin-tabs-list">
           <Tabs.Tab value="users" leftSection={<IconUsers size={16} />}>
             Users
           </Tabs.Tab>
@@ -123,7 +124,7 @@ export function AdminPanel({ me, opened, onClose, onError }: Props) {
           )}
         </Tabs.Panel>
         <Tabs.Panel value="storage">
-          <SharedStorages onError={onError} />
+          <StoragePanel onChanged={() => { load(); onChanged?.(); }} onError={onError} />
         </Tabs.Panel>
         <Tabs.Panel value="usage">
           <UsagePanel onError={onError} />

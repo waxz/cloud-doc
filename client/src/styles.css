@@ -22,7 +22,17 @@ body { overflow-x: clip; }
 body { background: var(--mantine-color-body); -webkit-tap-highlight-color: transparent; }
 
 /* ---- navigation ---- */
-.navbar { background: var(--side); }
+.navbar { background: var(--side); position: relative; }
+.nav-resizer, .side-panel-resizer {
+  position: absolute; top: 0; bottom: 0; width: 8px; cursor: col-resize; z-index: 35; touch-action: none;
+}
+.nav-resizer { right: 0; }
+.side-panel-resizer { left: 0; }
+.nav-resizer::after, .side-panel-resizer::after {
+  content: ''; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; background: transparent; transition: background .12s;
+}
+.nav-resizer:hover::after, .nav-resizer:focus-visible::after,
+.side-panel-resizer:hover::after, .side-panel-resizer:focus-visible::after { background: var(--accent); }
 .ws-switch, .me-button {
   display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; width: 100%;
 }
@@ -86,7 +96,7 @@ body { background: var(--mantine-color-body); -webkit-tap-highlight-color: trans
 .is-wide .page { max-width: none; }
 /* The reading column is the same width in every mode (editing, reading, shared, panel open or not, explorer shown or
    hidden); "Full width" is the one setting that changes it. */
-.page-bar { height: 32px; padding: 0 54px; }
+.page-bar { min-height: 32px; padding: 0 54px; }
 .title-row { padding: 20px 54px 4px; }
 .page-icon { display: inline-block; font-size: 44px; line-height: 1.1; margin-bottom: 4px; border-radius: 8px; padding: 2px; }
 button.page-icon:hover { background: var(--hover); }
@@ -196,7 +206,7 @@ button.page-icon:hover { background: var(--hover); }
 .editor-comment-highlight-overlay.shape-box { background: rgb(250 204 21 / 8%) !important; border: 2px solid var(--highlight-color, #facc15); }
 
 .side-panel {
-  width: 400px; flex: none; border-left: 1px solid var(--line); padding: 12px; background: var(--mantine-color-body);
+  width: min(var(--side-panel-width, 400px), calc(100vw - 24px)); flex: none; border-left: 1px solid var(--line); padding: 12px; background: var(--mantine-color-body);
   position: sticky; top: 0; align-self: flex-start; height: 100dvh; overflow-y: auto;
 }
 .reader-panel-head { padding-bottom: 8px; }
@@ -248,7 +258,9 @@ button.page-icon:hover { background: var(--hover); }
 
 .empty { position: relative; display: grid; place-items: center; height: 100%; padding: 16px; }
 .empty-burger { position: absolute; top: 10px; left: 12px; }
-.auth { display: grid; place-items: center; min-height: 100%; padding: 16px; background: var(--side); }
+.auth { display: grid; place-items: center; min-height: 100%; padding: 16px; background: var(--side); overflow-y: auto; }
+.auth-setup-grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 28px; align-items: start; }
+@media (max-width: 48em) { .auth-setup-grid { grid-template-columns: 1fr; gap: 20px; } }
 .error { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 1000; width: max-content; max-width: calc(100vw - 32px); }
 
 /* ---- shared pages ---- */
@@ -256,18 +268,34 @@ button.page-icon:hover { background: var(--hover); }
 .shared-tree { width: 260px; flex: none; padding: 10px 8px; background: var(--side); border-right: 1px solid var(--line); overflow-y: auto; }
 .shared-main { flex: 1; min-width: 0; overflow-y: auto; }
 
+/* ---- tablets and narrow laptops ---- */
+@media (min-width: 48.01em) and (max-width: 68.74em) {
+  .page-bar { padding: 0 32px; }
+  .title-row { padding: 16px 32px 4px; }
+  .page .bn-editor { padding-inline: 32px; }
+}
+
 /* ---- phones ---- */
 @media (max-width: 48em) {
   .page-header { padding: 0 8px; }
-  .page-bar { padding: 0 16px; }
+  .page-bar { padding: 4px 16px; row-gap: 4px; }
   .title-row { padding: 12px 16px 4px; }
   .page-icon { font-size: 36px; }
-  .page .bn-editor { padding-inline: 16px; }
+  .page .bn-editor, .history-preview .bn-editor { padding-inline: 16px; }
   .pdf-frame { height: 70vh; }
   .pdf-reader-state { height: 120px; }
+  .pdf-page { scroll-margin-top: 136px; }
   .shared { flex-direction: column; }
   .shared-tree { width: auto; max-height: 35%; border-right: 0; border-bottom: 1px solid var(--line); }
 }
+
+@media (max-width: 30em) {
+  .selection-highlight-toolbar, .pdf-comment-button { max-width: calc(100vw - 16px); flex-wrap: wrap; row-gap: 6px; }
+}
+
+.admin-tabs-list { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+.admin-tabs-list::-webkit-scrollbar { display: none; }
+.admin-tabs-list > * { flex: none; }
 
 /* Notion-style comment cards: accent bar in the highlight's colour, quote on top, actions on hover. */
 .thread { border-left: 4px solid var(--thread-accent, var(--line)); cursor: pointer; transition: box-shadow .15s, outline-color .15s; }
@@ -309,7 +337,7 @@ button.page-icon:hover { background: var(--hover); }
     padding: 0 !important; margin: 0 !important; width: auto !important;
   }
   .page { padding: 0; }
-  .title-row, .bn-container { padding-left: 0 !important; padding-right: 0 !important; }
+  .title-row, .bn-container, .page .bn-editor { padding-left: 0 !important; padding-right: 0 !important; }
 }
 
 .hit-title { cursor: pointer; font-weight: 600; }
@@ -334,7 +362,7 @@ button.page-icon:hover { background: var(--hover); }
 .crumbs a, .crumbs span { transition: color .1s; }
 .title { letter-spacing: -0.01em; }
 .side-panel { box-shadow: -1px 0 0 var(--line), -8px 0 24px rgb(0 0 0 / 3%); }
-@media (max-width: 62em) { .comment-bubble { display: none; } }
+@media (max-width: 48em) { .comment-bubble { display: none; } }
 
 /* Compact comment composer: the panel is narrow, so type and spacing are small. */
 .composer .comment-editor, .comment-reply-editor { font-size: 13px; }
@@ -387,8 +415,8 @@ button.page-icon:hover { background: var(--hover); }
    for the margin comments, which an opened panel takes over. Below 1100px there is no column: the panel floats. */
 .right-col { flex: none; width: 0; position: relative; }
 @media (min-width: 1100px) {
-  .right-col { width: 400px; } /* always reserved, so opening or closing the panel never moves the page */
-  .right-col .side-panel { position: sticky !important; top: 0; right: auto; width: 400px; height: 100dvh !important; z-index: 8; box-shadow: none; }
+  .right-col { width: var(--side-panel-width, 400px); } /* always reserved, so opening or closing the panel never moves the page */
+  .right-col .side-panel { position: sticky !important; top: 0; right: auto; width: var(--side-panel-width, 400px); height: 100dvh !important; z-index: 8; box-shadow: none; }
 }
 
 /* The editor takes the page's background in both themes (BlockNote's dark editor colour differed from it). */
@@ -523,6 +551,11 @@ button.page-icon:hover { background: var(--hover); }
   .comment-editor .bn-inline-content, .comment-reply-editor .bn-inline-content,
   .comment-editor [data-content-type="heading"] .bn-inline-content, .comment-reply-editor [data-content-type="heading"] .bn-inline-content,
   .comment-editor .bn-editor [data-is-empty-and-focused]::before, .comment-reply-editor .bn-editor [data-is-empty-and-focused]::before,
+  .page .bn-block-content[data-content-type="heading"][data-level="4"],
+  .page .bn-block-content[data-content-type="heading"][data-level="5"],
+  .page .bn-block-content[data-content-type="heading"][data-level="6"],
+  .page .bn-block-content[data-content-type="codeBlock"],
+  .latex-block textarea, .latex-inline input,
   .pdf-page-input { font-size: 16px !important; }
   .pdf-page-input { width: 44px; height: 30px; }
 }
@@ -545,23 +578,73 @@ button.page-icon:hover { background: var(--hover); }
 .page.is-article .title { font-family: Georgia, 'Times New Roman', 'Noto Serif', serif; font-weight: 700; }
 .page.is-article .bn-block-content { font-size: var(--article-font-size, 19px); line-height: var(--article-line-height, 1.8); }
 .page.is-article .bn-block-content[data-content-type="paragraph"] { margin-block: .65em; }
-.page.is-article .bn-block-content[data-content-type="heading"] { margin-top: 1.4em; line-height: 1.3; }
+.page.is-article .bn-block-content[data-content-type="heading"] { margin-top: 0.55em; padding-top: 2px; line-height: 1.25; }
+.page.is-article .bn-block-content[data-content-type="heading"][data-level="1"] { margin-top: 0.65em; }
+.page.is-article .bn-block-content[data-content-type="heading"][data-level="2"] { margin-top: 0.5em; }
 .page.is-article .bn-block-outer { margin-bottom: 4px; }
 .page.is-article .bn-inline-content a { color: #0b5cab; text-decoration: underline; text-underline-offset: 3px; }
+.page .bn-inline-content a[href^="/w/"] {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  padding: 1px 5px;
+  border-radius: 5px;
+  text-decoration: none;
+  font-weight: 500;
+}
+.page .bn-inline-content a[href^="/w/"]:hover {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  text-decoration: underline;
+}
 [data-mantine-color-scheme='dark'] .page.is-article .bn-inline-content a { color: #74b0ff; }
 .page.is-article .bn-file-caption { font-size: 14px; }
+.page .bn-block-content[data-content-type="heading"] {
+  padding-top: 6px;
+  padding-bottom: 2px;
+}
 .page .bn-block-content[data-content-type="heading"][data-level="1"] {
-  @apply text-lg !important;
-  line-height: 1.3 !important;
+  font-size: 1.125rem !important;
+  line-height: 1.18 !important;
+  padding-top: 8px;
+}
+.page .bn-block-content[data-content-type="heading"][data-level="2"] {
+  font-size: 1.0625rem !important;
+  line-height: 1.22 !important;
+  padding-top: 6px;
+}
+.page .bn-block-content[data-content-type="heading"][data-level="3"] {
+  font-size: 1rem !important;
+  line-height: 1.28 !important;
 }
 @screen sm {
   .page .bn-block-content[data-content-type="heading"][data-level="1"] {
-    @apply text-2xl !important;
+    font-size: 1.5rem !important;
+    line-height: 1.18 !important;
+    padding-top: 10px;
+  }
+  .page .bn-block-content[data-content-type="heading"][data-level="2"] {
+    font-size: 1.25rem !important;
+    line-height: 1.22 !important;
+    padding-top: 8px;
+  }
+  .page .bn-block-content[data-content-type="heading"][data-level="3"] {
+    font-size: 1.125rem !important;
+    line-height: 1.28 !important;
   }
 }
 @screen lg {
   .page .bn-block-content[data-content-type="heading"][data-level="1"] {
-    @apply text-3xl !important;
+    font-size: 1.875rem !important;
+    line-height: 1.18 !important;
+    padding-top: 12px;
+  }
+  .page .bn-block-content[data-content-type="heading"][data-level="2"] {
+    font-size: 1.5rem !important;
+    line-height: 1.22 !important;
+    padding-top: 8px;
+  }
+  .page .bn-block-content[data-content-type="heading"][data-level="3"] {
+    font-size: 1.25rem !important;
+    line-height: 1.28 !important;
   }
 }
 @media (max-width: 48em) { .page.is-article .bn-block-content { font-size: var(--article-font-size, 17px); line-height: var(--article-line-height, 1.7); } }
