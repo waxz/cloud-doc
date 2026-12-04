@@ -1,5 +1,6 @@
 import {
   ActionIcon,
+  Avatar,
   Badge,
   Button,
   Card,
@@ -27,7 +28,7 @@ import { type AdminUser, api, type InstanceSettings, type RegistrationLink, type
 import { href } from './route';
 import { StoragePanel } from './StoragePanel';
 import { UsagePanel } from './UsagePanel';
-import { errorText, formatBytes, timeAgo } from './util';
+import { colorFor, errorText, formatBytes, timeAgo } from './util';
 
 interface Props {
   me: User;
@@ -93,24 +94,29 @@ export function AdminPanel({ me, opened, onClose, onChanged, onError }: Props) {
               {users.map((u) => (
                 <Card key={u.id} withBorder padding="sm" radius="md" className="user-card" onClick={() => setEditing(u)}>
                   <Group justify="space-between" wrap="nowrap">
-                    <div style={{ minWidth: 0 }}>
-                      <Group gap={6}>
-                        <Text fw={500}>{u.name}</Text>
-                        {u.role === 'admin' && (
-                          <Badge size="xs" variant="light">
-                            Admin
-                          </Badge>
-                        )}
-                        {!!u.disabled && (
-                          <Badge size="xs" color="red" variant="light">
-                            Disabled
-                          </Badge>
-                        )}
-                      </Group>
-                      <Text size="xs" c="dimmed" truncate="end">
-                        {u.email}
-                      </Text>
-                    </div>
+                    <Group gap="sm" wrap="nowrap" style={{ minWidth: 0 }}>
+                      <Avatar src={u.avatar || null} size={32} radius="xl" color={colorFor(u.id)} variant="filled">
+                        {u.name.slice(0, 1).toUpperCase()}
+                      </Avatar>
+                      <div style={{ minWidth: 0 }}>
+                        <Group gap={6}>
+                          <Text fw={500}>{u.name}</Text>
+                          {u.role === 'admin' && (
+                            <Badge size="xs" variant="light">
+                              Admin
+                            </Badge>
+                          )}
+                          {!!u.disabled && (
+                            <Badge size="xs" color="red" variant="light">
+                              Disabled
+                            </Badge>
+                          )}
+                        </Group>
+                        <Text size="xs" c="dimmed" truncate="end">
+                          {u.email}
+                        </Text>
+                      </div>
+                    </Group>
                     <div style={{ textAlign: 'right', flex: 'none' }}>
                       <Text size="xs">{formatBytes(u.usage)}</Text>
                       <Text size="xs" c={u.own_storages + u.shared_storages ? 'dimmed' : 'orange'}>

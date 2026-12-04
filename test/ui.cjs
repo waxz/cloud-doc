@@ -114,8 +114,13 @@ const opened = []; // pages, for a screenshot of each when something fails
   await dlg.getByText('Default', { exact: true }).waitFor();
   await shot(alice, 'ui-storage');
   await alice.keyboard.press('Escape');
+  await dlg.waitFor({ state: 'hidden' });
+  await alice.locator('.workspace-hub').waitFor({ state: 'detached' }); // still on FirstWorkspace
+  await shot(alice, 'ui-first-workspace');
   await btn(alice, 'Create').click();
   await nav(alice).getByText('General', { exact: true }).waitFor();
+  await alice.locator('.workspace-hub').waitFor();
+  await shot(alice, 'ui-workspace-landing');
   console.log('✓ first account set up as admin; storage added and tested; workspace created on it');
 
   // --- a page with an emoji, text and uploads from the tree ---
@@ -237,6 +242,7 @@ const opened = []; // pages, for a screenshot of each when something fails
   // --- the sign-in page: the admin's email for forgotten passwords, and recovery mode when it is switched on ---
   const mail = stranger.getByRole('link', { name: 'help@example.org' });
   await mail.waitFor();
+  await shot(stranger, 'ui-signin');
   assert.match(await mail.getAttribute('href'), /^mailto:help@example\.org\?subject=/);
   if (!process.env.RECOVERY_SECRET) {
     assert.equal(await stranger.getByRole('button', { name: /use recovery mode/ }).count(), 0, 'no recovery link without a secret');
@@ -356,7 +362,23 @@ const opened = []; // pages, for a screenshot of each when something fails
   await alice.reload();
   await treeRow(alice, 'Launch notes').waitFor();
   assert.equal(await alice.locator('[role=treeitem]:has(> .tree-row:has-text("Roadmap")) [role=group]').getByText('Launch notes').count(), 1, 'move saved');
-  console.log('✓ tree: drag and drop moves a page under another, kept after reload');
+  // quick menu on an inactive page stays anchored when the mouse leaves its row to move into the menu
+  await treeRow(alice, 'Roadmap').hover();
+  const actionsBtn = alice.getByRole('button', { name: 'Actions for Roadmap' });
+  const actionsBox = await actionsBtn.boundingBox();
+  await actionsBtn.click();
+  const copyItem = alice.getByRole('menuitem', { name: 'Copy link' });
+  await copyItem.waitFor();
+  const menuBox = await copyItem.boundingBox();
+  assert.ok(menuBox.y >= actionsBox.y && menuBox.x >= actionsBox.x - 190, 'quick menu opens anchored under the target button');
+  await alice.mouse.move(menuBox.x + menuBox.width / 2, menuBox.y + menuBox.height / 2);
+  await alice.waitForTimeout(100);
+  assert.equal(await copyItem.isVisible(), true, 'moving mouse off the row into the quick menu keeps it open');
+  const stayedBox = await copyItem.boundingBox();
+  assert.ok(Math.abs(stayedBox.x - menuBox.x) <= 2 && Math.abs(stayedBox.y - menuBox.y) <= 2, 'quick menu does not jump when mouse leaves the row');
+  await alice.mouse.click(stayedBox.x + stayedBox.width / 2, stayedBox.y + stayedBox.height / 2);
+  assert.equal(await alice.locator('.title').inputValue(), 'Launch notes', 'using quick menu on another page keeps the active page open');
+  console.log('✓ tree: drag and drop moves a page under another, kept after reload; quick menu on inactive row works');
 
   // --- private project hidden from Bob, shared by link ---
   await btn(alice, 'New project').click();
@@ -777,7 +799,7 @@ const opened = []; // pages, for a screenshot of each when something fails
   await newcomer.locator('.ws-switch').click();
   assert.equal(await newcomer.getByRole('menuitem', { name: 'New workspace' }).count(), 0, 'a playground account cannot make workspaces');
   await newcomer.keyboard.press('Escape');
-  await newcomer.getByText('General', { exact: true }).waitFor();
+  await nav(newcomer).getByText('General', { exact: true }).waitFor();
   assert.equal(await newcomer.getByRole('button', { name: 'New project' }).count(), 0, 'a playground account cannot create projects');
   await userMenu(alice, 'Admin');
   await alice.getByRole('tab', { name: 'Settings' }).click();
@@ -818,6 +840,59 @@ const opened = []; // pages, for a screenshot of each when something fails
     await stranger.locator('.ws-switch').waitFor();
     console.log('✓ sign-in page: recovery mode resets the admin password and signs in');
   }
+
+  // --- custom user avatar in profile settings and sidebar ---
+  await userMenu(alice, 'Settings and storage');
+  const avatarChooser = alice.waitForEvent('filechooser');
+  await btn(alice, 'Upload photo').click();
+  await (await avatarChooser).setFiles(`${SHOTS}/diagram.png`);
+  await alice.getByText('Avatar updated').waitFor();
+  await alice.waitForFunction(() => !!document.querySelector('.me-button img[src*="/api/users/"]'));
+  await btn(alice, 'Remove').click();
+  await alice.getByText('Avatar removed').waitFor();
+  await alice.waitForFunction(() => !document.querySelector('.me-button img'));
+  await alice.keyboard.press('Escape');
+  console.log('✓ custom user avatar uploads, renders in sidebar, and removes cleanly');
+
+  // --- quick menu Copy to… and Move to… across workspaces (including attached images/files) ---
+  await alice.locator('.ws-switch').click();
+  await alice.getByRole('menuitem').first().click();
+  await nav(alice).getByText('Roadmap').waitFor();
+  await newPage(alice, 'General');
+  await alice.locator('.bn-editor').waitFor();
+  await alice.fill('.title', 'Transfer Note');
+  await alice.waitForTimeout(700);
+  await treeRow(alice, 'Transfer Note').hover();
+  await alice.getByRole('button', { name: 'Actions for Transfer Note' }).click();
+  const imgChooser = alice.waitForEvent('filechooser');
+  await alice.getByRole('menuitem', { name: 'Upload file…' }).click();
+  await (await imgChooser).setFiles(`${SHOTS}/diagram.png`);
+  await alice.waitForFunction(() => [...document.querySelectorAll('.bn-editor img')].some((i) => i.complete && i.naturalWidth > 0), null, { timeout: 15000 });
+  const srcImgSrc = await alice.locator('.bn-editor img').first().getAttribute('src');
+  await treeRow(alice, 'Transfer Note').hover();
+  await alice.getByRole('button', { name: 'Actions for Transfer Note' }).click();
+  await alice.getByRole('menuitem', { name: 'Copy to…' }).click();
+  const copyDlg = alice.getByRole('dialog');
+  await copyDlg.getByLabel('Workspace').click();
+  await alice.getByRole('option', { name: /Second space/ }).click();
+  await copyDlg.getByRole('button', { name: 'Copy', exact: true }).click();
+  await alice.locator('.ws-switch').getByText(/Second space/).waitFor({ timeout: 10000 });
+  await nav(alice).getByText('Transfer Note').waitFor();
+  await alice.waitForFunction(() => [...document.querySelectorAll('.bn-editor img')].some((i) => i.complete && i.naturalWidth > 0), null, { timeout: 15000 });
+  const copiedImgSrc = await alice.locator('.bn-editor img').first().getAttribute('src');
+  assert.notEqual(copiedImgSrc, srcImgSrc, 'cross-workspace copy rewrites embedded image URL to cloned file');
+  await treeRow(alice, 'Transfer Note').hover();
+  await alice.getByRole('button', { name: 'Actions for Transfer Note' }).click();
+  await alice.getByRole('menuitem', { name: 'Move to…' }).click();
+  const moveDlg = alice.getByRole('dialog');
+  await moveDlg.getByLabel('Workspace').click();
+  await alice.getByRole('option', { name: /Acme/ }).click();
+  await moveDlg.getByRole('button', { name: 'Move', exact: true }).click();
+  await alice.locator('.ws-switch').getByText(/Acme/).waitFor({ timeout: 10000 });
+  await nav(alice).getByText('Transfer Note').first().waitFor();
+  assert.equal(await nav(alice).getByText('Transfer Note').count(), 2, 'moved copy joins original article in target workspace');
+  await alice.waitForFunction(() => [...document.querySelectorAll('.bn-editor img')].some((i) => i.complete && i.naturalWidth > 0), null, { timeout: 15000 });
+  console.log('✓ quick menu copies and moves articles and attached images across workspaces');
 
   console.log('errors:', errors);
   assert.equal(errors.length, 0);

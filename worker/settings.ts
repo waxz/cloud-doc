@@ -1,5 +1,5 @@
 import { sealPassword } from './secret.js';
-import { getAppSetting, hashPassword, recoveryEnabled, requireAdmin, requireUser, type User, verifyPassword } from './auth.js';
+import { avatarUrl, getAppSetting, hashPassword, recoveryEnabled, requireAdmin, requireUser, type User, verifyPassword } from './auth.js';
 import { forgetRateLimits } from './ratelimit.js';
 import type { Env } from './env.js';
 import { HttpError, json, newId, noContent, randomToken, readJson, str } from './http.js';
@@ -328,10 +328,34 @@ export async function getSettings(env: Env, user: User | null): Promise<Response
   });
 }
 
+const AVATAR_DATA_URL_RE = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/;
+const MAX_AVATAR_BYTES = 128 * 1024;
+
 export async function updateProfile(req: Request, env: Env, user: User | null): Promise<Response> {
   const u = requireUser(user);
-  const b = await readJson<{ name?: string; currentPassword?: string; newPassword?: string }>(req);
+  const b = await readJson<{ name?: string; currentPassword?: string; newPassword?: string; avatar?: string }>(req);
   if (b.name !== undefined) await env.DB.prepare('UPDATE users SET name = ? WHERE id = ?').bind(str(b.name, 'name', 80), u.id).run();
+  if (b.avatar !== undefined) {
+    if (b.avatar === '') {
+      await env.DB.prepare("UPDATE users SET avatar = '', avatar_at = 0 WHERE id = ?").bind(u.id).run();
+    } else {
+      if (typeof b.avatar !== 'string') throw new HttpError(400, 'invalid avatar');
+      const m = AVATAR_DATA_URL_RE.exec(b.avatar);
+      if (!m) throw new HttpError(400, 'avatar must be a PNG, JPEG, WebP, or GIF image');
+      let bytes: Uint8Array;
+      try {
+        const raw = atob(m[2]!);
+        bytes = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+      } catch {
+        throw new HttpError(400, 'invalid avatar image data');
+      }
+      if (!bytes.byteLength || bytes.byteLength > MAX_AVATAR_BYTES) {
+        throw new HttpError(400, 'avatar must be at most 128 KB');
+      }
+      await env.DB.prepare('UPDATE users SET avatar = ?, avatar_at = ? WHERE id = ?').bind(b.avatar, Date.now(), u.id).run();
+    }
+  }
   if (b.newPassword !== undefined) {
     if (b.newPassword.length < 8) throw new HttpError(400, 'password must be at least 8 characters');
     const row = await env.DB.prepare('SELECT password_hash FROM users WHERE id = ?').bind(u.id).first<{ password_hash: string }>();
@@ -343,19 +367,41 @@ export async function updateProfile(req: Request, env: Env, user: User | null): 
   return noContent();
 }
 
+export async function getUserAvatar(env: Env, user: User | null, id: string): Promise<Response> {
+  requireUser(user);
+  const row = await env.DB.prepare('SELECT avatar FROM users WHERE id = ? AND disabled = 0').bind(id).first<{ avatar: string }>();
+  if (!row?.avatar) throw new HttpError(404, 'no avatar');
+  const m = AVATAR_DATA_URL_RE.exec(row.avatar);
+  if (!m) throw new HttpError(404, 'no avatar');
+  const raw = atob(m[2]!);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  const mime = m[1] === 'image/jpg' ? 'image/jpeg' : m[1]!;
+  return new Response(bytes, {
+    status: 200,
+    headers: {
+      'content-type': mime,
+      'content-length': String(bytes.byteLength),
+      'x-content-type-options': 'nosniff',
+      'content-security-policy': "sandbox; default-src 'none'",
+      'cache-control': 'private, max-age=31536000, immutable',
+    },
+  });
+}
+
 // ---------- admin: users and registration links ----------
 
 export async function adminListUsers(env: Env, user: User | null): Promise<Response> {
   requireAdmin(user);
   const { results } = await env.DB.prepare(
-    `SELECT u.id, u.email, u.name, u.role, u.can_create_workspaces, u.disabled, u.created_at,
+    `SELECT u.id, u.email, u.name, u.role, u.avatar_at, u.can_create_workspaces, u.disabled, u.created_at,
             (SELECT COUNT(*) FROM storages s WHERE s.user_id = u.id AND s.shared = 0) AS own_storages,
             (SELECT COUNT(*) FROM storage_grants g WHERE g.user_id = u.id) AS shared_storages,
             (SELECT COALESCE(SUM(size), 0) FROM files WHERE owner_id = u.id)
               + (SELECT COALESCE(SUM(size), 0) FROM page_versions WHERE owner_id = u.id) AS usage
      FROM users u ORDER BY u.created_at`
-  ).all();
-  return json(results);
+  ).all<{ id: string; email: string; name: string; role: string; avatar_at: number; can_create_workspaces: number; disabled: number; created_at: number; own_storages: number; shared_storages: number; usage: number }>();
+  return json(results.map(({ avatar_at, ...rest }) => ({ ...rest, avatar: avatarUrl(rest.id, avatar_at) })));
 }
 
 interface UserInput {

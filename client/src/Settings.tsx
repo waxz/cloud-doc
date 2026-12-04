@@ -1,4 +1,4 @@
-import { ActionIcon, Badge, Button, Divider, Group, Modal, MultiSelect, Select, Stack, Switch, Table, Text, TextInput } from '@mantine/core';
+import { ActionIcon, Avatar, Badge, Button, Divider, Group, Modal, MultiSelect, Select, Stack, Switch, Table, Text, TextInput } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { useCallback, useEffect, useState } from 'react';
 import {
@@ -14,7 +14,7 @@ import {
   type Workspace,
   type WorkspaceStorageInfo,
 } from './api';
-import { errorText } from './util';
+import { colorFor, errorText } from './util';
 import { WorkspaceBackup } from './WorkspaceBackup';
 import { WorkspaceUsage } from './WorkspaceUsage';
 
@@ -160,10 +160,17 @@ export function WorkspaceSettings({ workspace, me, opened, onClose, onChanged, o
             {members.map((m) => (
               <Table.Tr key={m.id}>
                 <Table.Td>
-                  <Text size="sm">{m.name}</Text>
-                  <Text size="xs" c="dimmed">
-                    {m.email}
-                  </Text>
+                  <Group gap="sm" wrap="nowrap">
+                    <Avatar src={m.avatar || null} size={28} radius="xl" color={colorFor(m.id)} variant="filled">
+                      {m.name.slice(0, 1).toUpperCase()}
+                    </Avatar>
+                    <div style={{ minWidth: 0 }}>
+                      <Text size="sm" truncate="end">{m.name}</Text>
+                      <Text size="xs" c="dimmed" truncate="end">
+                        {m.email}
+                      </Text>
+                    </div>
+                  </Group>
                 </Table.Td>
                 <Table.Td w={140}>
                   {m.role === 'owner' || !isAdmin ? (

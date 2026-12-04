@@ -24,6 +24,7 @@ import storageFootprint from '../migrations/0023_storage_footprint.sql';
 import graphIndex from '../migrations/0024_graph_index.sql';
 import r2Storage from '../migrations/0025_r2_storage.sql';
 import doD1Efficiency from '../migrations/0026_do_d1_efficiency.sql';
+import userAvatar from '../migrations/0027_user_avatar.sql';
 
 /**
  * Migrations bundled into the Worker, applied on first use so a plain
@@ -58,6 +59,7 @@ const MIGRATIONS: [name: string, sql: string][] = [
   ['0024_graph_index.sql', graphIndex],
   ['0025_r2_storage.sql', r2Storage],
   ['0026_do_d1_efficiency.sql', doD1Efficiency],
+  ['0027_user_avatar.sql', userAvatar],
 ];
 
 /** Splits a migration into statements (no semicolons inside strings in these files). */

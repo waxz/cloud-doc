@@ -1,6 +1,6 @@
 import * as Y from 'yjs';
 import { requirePage, visibleProjects } from './access.js';
-import { requireUser, type User } from './auth.js';
+import { avatarUrl, requireUser, type User } from './auth.js';
 import type { Env } from './env.js';
 import { HttpError, json, newId, randomToken, readJson, sha256Hex, str } from './http.js';
 import { fragmentText } from './page-room.js';
@@ -251,11 +251,11 @@ export async function resolveMcpToken(req: Request, env: Env): Promise<McpAuth |
   if (!match) return null;
   const hash = await sha256Hex(match[1]!);
   const row = await env.DB.prepare(
-    `SELECT t.id AS token_id, u.id, u.email, u.name, u.role
+    `SELECT t.id AS token_id, u.id, u.email, u.name, u.role, u.avatar_at
      FROM mcp_tokens t JOIN users u ON u.id = t.user_id
      WHERE t.token_hash = ? AND u.disabled = 0`
-  ).bind(hash).first<{ token_id: string } & User>();
-  return row ? { user: { id: row.id, email: row.email, name: row.name, role: row.role }, tokenId: row.token_id } : null;
+  ).bind(hash).first<{ token_id: string; avatar_at: number } & Omit<User, 'avatar'>>();
+  return row ? { user: { id: row.id, email: row.email, name: row.name, role: row.role, avatar: avatarUrl(row.id, row.avatar_at) }, tokenId: row.token_id } : null;
 }
 
 export async function listTokens(env: Env, user: User | null): Promise<Response> {

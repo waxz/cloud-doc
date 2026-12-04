@@ -8,7 +8,11 @@ export interface User {
   name: string;
   /** Instance role: the first account is the admin; admins manage users. */
   role: 'admin' | 'member';
+  avatar: string;
 }
+
+export const avatarUrl = (id: string, at: number | null | undefined): string =>
+  at ? `/api/users/${id}/avatar?v=${at}` : '';
 
 const SESSION_COOKIE = 'wiki_session';
 const SESSION_TTL = 30 * 24 * 3600; // seconds
@@ -60,12 +64,13 @@ async function startSession(env: Env, userId: string): Promise<string> {
 export async function currentUser(req: Request, env: Env): Promise<User | null> {
   const token = getCookie(req, SESSION_COOKIE);
   if (!token) return null;
-  return env.DB.prepare(
-    `SELECT u.id, u.email, u.name, u.role FROM sessions s JOIN users u ON u.id = s.user_id
+  const row = await env.DB.prepare(
+    `SELECT u.id, u.email, u.name, u.role, u.avatar_at FROM sessions s JOIN users u ON u.id = s.user_id
      WHERE s.id = ? AND s.expires_at > ? AND u.disabled = 0`
   )
     .bind(await sha256Hex(token), Date.now())
-    .first<User>();
+    .first<Omit<User, 'avatar'> & { avatar_at: number }>();
+  return row ? { id: row.id, email: row.email, name: row.name, role: row.role, avatar: avatarUrl(row.id, row.avatar_at) } : null;
 }
 
 export function requireUser(user: User | null): User {
@@ -266,7 +271,7 @@ export async function signup(req: Request, env: Env): Promise<Response> {
   if (await env.DB.prepare('SELECT 1 FROM users WHERE email = ?').bind(email).first()) {
     throw new HttpError(409, 'an account with this email already exists');
   }
-  const user: User = { id: newId(), email, name, role: first ? 'admin' : (link?.role ?? 'member') };
+  const user: User = { id: newId(), email, name, role: first ? 'admin' : (link?.role ?? 'member'), avatar: '' };
   // A link works once: claim it atomically before creating the account.
   if (link) {
     const claimed = await env.DB.prepare(
@@ -343,9 +348,9 @@ export async function login(req: Request, env: Env): Promise<Response> {
   const password = typeof body.password === 'string' ? body.password : '';
   const key = failureKey(email, req);
   await checkFailureLimit(env, key, MAX_FAILURES, 'too many failed sign-ins; try again in 15 minutes');
-  const row = await env.DB.prepare('SELECT id, email, name, role, password_hash, disabled FROM users WHERE email = ?')
+  const row = await env.DB.prepare('SELECT id, email, name, role, avatar_at, password_hash, disabled FROM users WHERE email = ?')
     .bind(email)
-    .first<User & { password_hash: string; disabled: number }>();
+    .first<Omit<User, 'avatar'> & { avatar_at: number; password_hash: string; disabled: number }>();
   const ok = await verifyPassword(row?.password_hash ?? DUMMY_HASH, password);
   if (!row || !ok) {
     await recordFailure(env, key);
@@ -353,7 +358,7 @@ export async function login(req: Request, env: Env): Promise<Response> {
   }
   await env.DB.prepare('DELETE FROM login_failures WHERE email = ?').bind(key).run();
   if (row.disabled) throw new HttpError(403, 'this account is disabled');
-  const user: User = { id: row.id, email: row.email, name: row.name, role: row.role };
+  const user: User = { id: row.id, email: row.email, name: row.name, role: row.role, avatar: avatarUrl(row.id, row.avatar_at) };
   const res = await me(env, user);
   res.headers.append('set-cookie', await startSession(env, user.id));
   return res;

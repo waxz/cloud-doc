@@ -582,7 +582,11 @@ function CommentItem({ c, me, role, run, members, token, onToken }: {
     <div className="comment" onClick={(e) => e.stopPropagation()}>
       <Group justify="space-between" gap={4} wrap="nowrap">
         <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
-          <span className="comment-avatar" style={{ background: colorFor(c.author_id ?? c.author_name) }} aria-hidden>{c.author_name.slice(0, 1).toUpperCase()}</span>
+          {c.author_avatar ? (
+            <img className="comment-avatar" src={c.author_avatar} alt="" aria-hidden />
+          ) : (
+            <span className="comment-avatar" style={{ background: colorFor(c.author_id ?? c.author_name) }} aria-hidden>{c.author_name.slice(0, 1).toUpperCase()}</span>
+          )}
           <Text size="xs" fw={600} truncate="end">{c.author_name} <Text span size="xs" c="dimmed" fw={400}>{timeAgo(c.created_at)}{c.edited_at ? ' · edited' : ''}</Text></Text>
         </Group>
         {(mine || canDelete) && <Menu position="bottom-end" withinPortal><Menu.Target><ActionIcon variant="subtle" size="xs" color="gray" aria-label="Comment actions">⋯</ActionIcon></Menu.Target><Menu.Dropdown>

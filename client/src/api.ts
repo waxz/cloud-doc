@@ -15,6 +15,7 @@ export interface User {
   email: string;
   name: string;
   role: 'admin' | 'member';
+  avatar?: string;
 }
 export interface Workspace {
   id: string;
@@ -185,6 +186,7 @@ export interface AdminUser {
   email: string;
   name: string;
   role: 'admin' | 'member';
+  avatar?: string;
   can_create_workspaces: number;
   disabled: number;
   created_at: number;
@@ -320,6 +322,7 @@ export interface Member {
   name: string;
   email: string;
   role: WorkspaceRole;
+  avatar?: string;
 }
 export interface Invite {
   email: string;
@@ -329,6 +332,7 @@ export interface RegisteredMember {
   id: string;
   name: string;
   email: string;
+  avatar?: string;
 }
 export interface ProjectMember {
   id: string;
@@ -351,6 +355,7 @@ export interface Comment {
   parent_id?: string | null;
   author_id: string | null;
   author_name: string;
+  author_avatar?: string;
   quote: string | null;
   body: string;
   created_at: number;
@@ -539,7 +544,10 @@ export const api = {
   pages: (pid: string) => call<Page[]>('GET', `/api/projects/${pid}/pages`),
   createPage: (pid: string, parentId: string | null) => call<Page>('POST', `/api/projects/${pid}/pages`, { parentId }),
   page: (id: string) => call<PageInfo>('GET', `/api/pages/${id}`),
-  movePage: (id: string, parentId: string | null, position?: number) => call<Page>('PATCH', `/api/pages/${id}`, { parentId, position }),
+  movePage: (id: string, parentId: string | null, position?: number, projectId?: string) =>
+    call<Page & { workspace_id?: string }>('PATCH', `/api/pages/${id}`, { parentId, position, ...(projectId ? { projectId } : {}) }),
+  copyPage: (id: string, target: { projectId?: string; parentId?: string | null; includeSubpages?: boolean }) =>
+    call<{ page: Page; workspaceId: string; projectId: string; copiedCount: number }>('POST', `/api/pages/${id}/copy`, target),
   deletePage: (id: string, files: 'keep' | 'delete' = 'keep') =>
     call<{ filesDeleted: number; filesKept: number }>('DELETE', `/api/pages/${id}${files === 'delete' ? '?files=delete' : ''}`),
   deletePreview: (id: string) => call<DeletePreview>('GET', `/api/pages/${id}/delete-preview`),
@@ -608,7 +616,7 @@ export const api = {
   openShare: (token: string) => call<OpenedShare>('GET', `/api/share/${token}`),
 
   settings: () => call<Settings>('GET', '/api/settings'),
-  updateProfile: (patch: { name?: string; currentPassword?: string; newPassword?: string }) => call<void>('PATCH', '/api/settings/profile', patch),
+  updateProfile: (patch: { name?: string; currentPassword?: string; newPassword?: string; avatar?: string }) => call<void>('PATCH', '/api/settings/profile', patch),
   storages: (uid: string) => call<Storage[]>('GET', `/api/users/${uid}/storages`),
   createStorage: (uid: string, s: StorageInput) => call<Storage>('POST', `/api/users/${uid}/storages`, s),
   updateStorage: (sid: string, s: StorageInput) => call<Storage>('PATCH', `/api/storages/${sid}`, s),

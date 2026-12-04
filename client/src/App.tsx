@@ -1,5 +1,6 @@
 import { WorkspaceForm } from './WorkspaceForm';
-import { Alert, Button, Loader, Paper, Stack, Text, TextInput, Title, useComputedColorScheme } from '@mantine/core';
+import { Alert, Button, Divider, Group, Loader, Paper, Stack, Text, Title, useComputedColorScheme } from '@mantine/core';
+import { IconCloudOff, IconFileText, IconFolderPlus } from '@tabler/icons-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, api, type Me } from './api';
 import { AuthScreen } from './AuthScreen';
@@ -90,20 +91,28 @@ export function App() {
   if (unreachable && (me === undefined || (me === null && setup === undefined))) {
     return (
       <div className="auth">
-        <Paper withBorder radius="lg" p="xl" w={420} maw="100%">
+        <Paper withBorder radius="lg" p={{ base: 'md', sm: 'xl' }} w={440} maw="100%" className="auth-card">
           <Stack gap="sm">
-            <Title order={4}>Can't reach Cloud Doc</Title>
+            <Group gap="sm">
+              <div className="brand-mark">
+                <IconCloudOff size={22} stroke={1.7} />
+              </div>
+              <div>
+                <Text size="xs" fw={700} tt="uppercase" c="dimmed" lts={0.6}>Cloud Doc</Text>
+                <Title order={4}>Can't reach Cloud Doc</Title>
+              </div>
+            </Group>
             <Text size="sm" c="dimmed">{unreachable}.</Text>
             <Text size="xs" c="dimmed">
               If this keeps happening: on Cloudflare's free plan a Worker stops answering for the rest of the day after 100,000 requests (or when its database allowance is used up), and starts again at 00:00 UTC.
             </Text>
-            <Button onClick={retry}>Try again</Button>
+            <Button onClick={retry} mt="xs">Try again</Button>
           </Stack>
         </Paper>
       </div>
     );
   }
-  if (me === undefined) return <Loader m="xl" size="sm" />;
+  if (me === undefined) return <BootScreen />;
 
   const signOut = async () => {
     await api.logout();
@@ -121,7 +130,7 @@ export function App() {
   }
 
   if (!me) {
-    if (setup === undefined) return <Loader m="xl" size="sm" />;
+    if (setup === undefined) return <BootScreen />;
     const mode = setup
       ? ({ kind: 'setup' } as const)
       : route.name === 'admin-register'
@@ -170,35 +179,62 @@ export function App() {
   return (
     <>
       {banner}
-      <FirstWorkspace canCreate={me.canCreateWorkspaces || me.user.role === 'admin'} onCreated={loadMe} onSignOut={signOut} onError={onError} />
+      <FirstWorkspace me={me} canCreate={me.canCreateWorkspaces || me.user.role === 'admin'} onCreated={loadMe} onSignOut={signOut} onError={onError} />
     </>
   );
 }
 
+function BootScreen() {
+  return (
+    <div className="boot-screen" role="status" aria-label="Loading Cloud Doc">
+      <Stack align="center" gap="sm">
+        <div className="brand-mark">
+          <IconFileText size={22} stroke={1.7} />
+        </div>
+        <Group gap="xs">
+          <Loader size="xs" />
+          <Text size="sm" c="dimmed">Loading Cloud Doc…</Text>
+        </Group>
+      </Stack>
+    </div>
+  );
+}
+
 function FirstWorkspace({
+  me,
   canCreate,
   onCreated,
   onSignOut,
   onError,
 }: {
+  me: Me;
   canCreate: boolean;
   onCreated: () => void;
   onSignOut: () => void;
   onError: (m: string) => void;
 }) {
-  const [name, setName] = useState('');
   if (!canCreate) {
     return (
       <div className="auth">
-        <Paper withBorder radius="lg" p="xl" w={400} maw="100%">
-          <Stack>
-            <Title order={4}>No workspace yet</Title>
+        <Paper withBorder radius="lg" p={{ base: 'md', sm: 'xl' }} w={440} maw="100%" className="auth-card">
+          <Stack gap="md">
+            <Group justify="space-between" align="flex-start" wrap="nowrap">
+              <Group gap="sm">
+                <div className="brand-mark">
+                  <IconFolderPlus size={22} stroke={1.7} />
+                </div>
+                <div>
+                  <Text size="xs" fw={700} tt="uppercase" c="dimmed" lts={0.6}>Cloud Doc</Text>
+                  <Title order={4}>No workspace yet</Title>
+                </div>
+              </Group>
+              <Button variant="subtle" size="compact-xs" color="gray" onClick={onSignOut}>
+                Sign out
+              </Button>
+            </Group>
             <Text size="sm" c="dimmed">
-              You're not in a workspace yet. Ask someone to add you to theirs, then reload this page.
+              You're signed in as <strong>{me.user.email}</strong>, but you're not in a workspace yet. Ask someone to add you to theirs, then reload this page.
             </Text>
-            <Button variant="subtle" onClick={onSignOut}>
-              Sign out
-            </Button>
           </Stack>
         </Paper>
       </div>
@@ -206,17 +242,32 @@ function FirstWorkspace({
   }
   return (
     <div className="auth">
-      <Paper withBorder radius="md" p="lg" w={380} maw="calc(100vw - 32px)">
-        <WorkspaceForm onCreated={() => onCreated()} onError={onError}>
-          <Title order={4}>Create a workspace</Title>
-          <Text size="sm" c="dimmed">
-            A workspace holds your projects and the people you work with. If someone invited you, ask them to add the email you signed up
-            with.
-          </Text>
-        </WorkspaceForm>
-        <Button variant="subtle" fullWidth mt="sm" onClick={onSignOut}>
-          Sign out
-        </Button>
+      <Paper withBorder radius="lg" p={{ base: 'md', sm: 'xl' }} w={460} maw="100%" className="auth-card">
+        <Stack gap="md">
+          <Group justify="space-between" align="flex-start" wrap="nowrap">
+            <Group gap="sm">
+              <div className="brand-mark">
+                <IconFolderPlus size={22} stroke={1.7} />
+              </div>
+              <div>
+                <Text size="xs" fw={700} tt="uppercase" c="dimmed" lts={0.6}>
+                  Signed in as {me.user.name}
+                </Text>
+                <Title order={3}>Create a workspace</Title>
+              </div>
+            </Group>
+            <Button variant="subtle" size="compact-xs" color="gray" onClick={onSignOut}>
+              Sign out
+            </Button>
+          </Group>
+          <Divider />
+          <WorkspaceForm onCreated={() => onCreated()} onError={onError}>
+            <Text size="sm" c="dimmed">
+              A workspace holds your projects and the people you work with. If someone invited you, ask them to add the email you signed up
+              with ({me.user.email}).
+            </Text>
+          </WorkspaceForm>
+        </Stack>
       </Paper>
     </div>
   );

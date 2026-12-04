@@ -1,6 +1,7 @@
-import { ActionIcon, Button, Menu, Modal, Select, Stack, Text } from '@mantine/core';
+import { ActionIcon, Button, Checkbox, Group, Loader, Menu, Modal, Select, Stack, Text } from '@mantine/core';
 import {
   IconChevronRight,
+  IconCopy,
   IconDots,
   IconFileText,
   IconLink,
@@ -10,11 +11,17 @@ import {
   IconUpload,
 } from '@tabler/icons-react';
 import { useEffect, useMemo, useState } from 'react';
-import type { Page } from './api';
+import { api, atLeast, type Page, type Project, type Workspace } from './api';
+import { errorText } from './util';
 
 type Zone = 'before' | 'inside' | 'after';
+type TransferMode = 'move' | 'copy';
 
 interface Props {
+  workspaceId: string;
+  workspaces: Workspace[];
+  projects: Project[];
+  allPages: Record<string, Page[]>;
   projectId: string;
   pages: Page[];
   canEdit: boolean;
@@ -23,7 +30,8 @@ interface Props {
   onOpen: (id: string) => void;
   onCreate: (parentId: string | null) => void;
   onDelete: (page: Page) => void;
-  onMove: (page: Page, parentId: string | null, position?: number) => void;
+  onMove: (page: Page, parentId: string | null, position?: number, projectId?: string, workspaceId?: string) => Promise<void> | void;
+  onCopy: (page: Page, target: { workspaceId: string; projectId: string; parentId: string | null; includeSubpages: boolean }) => Promise<void> | void;
   onUpload: (page: Page) => void;
   /** Called with the pages that are unfolded but whose children haven't been loaded (a big workspace loads its tree a level at a time). */
   onNeedChildren?: (ids: string[]) => void;
@@ -66,11 +74,29 @@ export function descendants(pages: Page[], id: string): Set<string> {
  * to move or reorder (top or bottom edge = before or after, middle = inside),
  * and a ⋯ menu with the same actions for touch screens.
  */
-export function PageTree({ projectId, pages, canEdit, activeId, linkFor, onOpen, onCreate, onDelete, onMove, onUpload, onNeedChildren }: Props) {
+export function PageTree({
+  workspaceId,
+  workspaces,
+  projects,
+  allPages,
+  projectId,
+  pages,
+  canEdit,
+  activeId,
+  linkFor,
+  onOpen,
+  onCreate,
+  onDelete,
+  onMove,
+  onCopy,
+  onUpload,
+  onNeedChildren,
+}: Props) {
   const [open, setOpen] = useExpanded(projectId);
   const [drag, setDrag] = useState<string | null>(null);
   const [over, setOver] = useState<{ id: string; zone: Zone } | null>(null);
-  const [moving, setMoving] = useState<Page | null>(null);
+  const [transfer, setTransfer] = useState<{ page: Page; mode: TransferMode } | null>(null);
+  const [menuId, setMenuId] = useState<string | null>(null);
 
   const children = useMemo(() => {
     const m = new Map<string | null, Page[]>();
@@ -141,7 +167,7 @@ export function PageTree({ projectId, pages, canEdit, activeId, linkFor, onOpen,
       const kids = children.get(p.id) ?? [];
       const expandable = kids.length > 0 || !!p.has_children;
       const isOpen = open.has(p.id);
-      const cls = ['tree-row', p.id === activeId && 'active', p.id === drag && 'dragging', over?.id === p.id && `drop-${over.zone}`]
+      const cls = ['tree-row', p.id === activeId && 'active', menuId === p.id && 'menu-open', p.id === drag && 'dragging', over?.id === p.id && `drop-${over.zone}`]
         .filter(Boolean)
         .join(' ');
       return (
@@ -177,45 +203,64 @@ export function PageTree({ projectId, pages, canEdit, activeId, linkFor, onOpen,
             </button>
             <span className="tree-icon">{p.icon || <IconFileText size={16} stroke={1.6} />}</span>
             <span className="tree-title">{p.title || 'Untitled'}</span>
-            {canEdit && (
+            {(canEdit || workspaces.length > 0) && (
               <span className="tree-actions" onClick={(e) => e.stopPropagation()}>
-                <Menu position="bottom-end" withinPortal width={190}>
+                <Menu
+                  position="bottom-end"
+                  withinPortal
+                  width={190}
+                  opened={menuId === p.id}
+                  onChange={(next) => setMenuId((cur) => (next ? p.id : cur === p.id ? null : cur))}
+                >
                   <Menu.Target>
                     <ActionIcon size="sm" variant="subtle" color="gray" aria-label={`Actions for ${p.title || 'Untitled'}`}>
                       <IconDots size={15} />
                     </ActionIcon>
                   </Menu.Target>
                   <Menu.Dropdown>
-                    <Menu.Item leftSection={<IconPlus size={15} />} onClick={() => (onCreate(p.id), toggle(p.id))}>
-                      Add subpage
-                    </Menu.Item>
-                    <Menu.Item leftSection={<IconUpload size={15} />} onClick={() => onUpload(p)}>
-                      Upload file…
-                    </Menu.Item>
-                    <Menu.Item leftSection={<IconArrowsMove size={15} />} onClick={() => setMoving(p)}>
-                      Move to…
+                    {canEdit && (
+                      <Menu.Item leftSection={<IconPlus size={15} />} onClick={() => (onCreate(p.id), toggle(p.id))}>
+                        Add subpage
+                      </Menu.Item>
+                    )}
+                    {canEdit && (
+                      <Menu.Item leftSection={<IconUpload size={15} />} onClick={() => onUpload(p)}>
+                        Upload file…
+                      </Menu.Item>
+                    )}
+                    {canEdit && (
+                      <Menu.Item leftSection={<IconArrowsMove size={15} />} onClick={() => setTransfer({ page: p, mode: 'move' })}>
+                        Move to…
+                      </Menu.Item>
+                    )}
+                    <Menu.Item leftSection={<IconCopy size={15} />} onClick={() => setTransfer({ page: p, mode: 'copy' })}>
+                      Copy to…
                     </Menu.Item>
                     <Menu.Item leftSection={<IconLink size={15} />} onClick={() => copyLink(p)}>
                       Copy link
                     </Menu.Item>
-                    <Menu.Divider />
-                    <Menu.Item color="red" leftSection={<IconTrash size={15} />} onClick={() => onDelete(p)}>
-                      Delete
-                    </Menu.Item>
+                    {canEdit && <Menu.Divider />}
+                    {canEdit && (
+                      <Menu.Item color="red" leftSection={<IconTrash size={15} />} onClick={() => onDelete(p)}>
+                        Delete
+                      </Menu.Item>
+                    )}
                   </Menu.Dropdown>
                 </Menu>
-                <ActionIcon
-                  size="sm"
-                  variant="subtle"
-                  color="gray"
-                  aria-label={`Add subpage to ${p.title || 'Untitled'}`}
-                  onClick={() => {
-                    onCreate(p.id);
-                    if (!isOpen) toggle(p.id);
-                  }}
-                >
-                  <IconPlus size={15} />
-                </ActionIcon>
+                {canEdit && (
+                  <ActionIcon
+                    size="sm"
+                    variant="subtle"
+                    color="gray"
+                    aria-label={`Add subpage to ${p.title || 'Untitled'}`}
+                    onClick={() => {
+                      onCreate(p.id);
+                      if (!isOpen) toggle(p.id);
+                    }}
+                  >
+                    <IconPlus size={15} />
+                  </ActionIcon>
+                )}
               </span>
             )}
           </div>
@@ -232,39 +277,234 @@ export function PageTree({ projectId, pages, canEdit, activeId, linkFor, onOpen,
           No pages yet
         </Text>
       )}
-      <MoveDialog page={moving} pages={pages} onClose={() => setMoving(null)} onMove={(parentId) => moving && onMove(moving, parentId)} />
+      <TransferPageDialog
+        transfer={transfer}
+        currentWorkspaceId={workspaceId}
+        workspaces={workspaces}
+        currentProjects={projects}
+        currentPages={allPages}
+        sourcePages={pages}
+        onClose={() => setTransfer(null)}
+        onSubmit={async ({ workspaceId: targetWid, projectId: targetPid, parentId, includeSubpages }) => {
+          if (!transfer) return;
+          if (transfer.mode === 'move') {
+            await onMove(transfer.page, parentId, undefined, targetPid, targetWid);
+          } else {
+            await onCopy(transfer.page, { workspaceId: targetWid, projectId: targetPid, parentId, includeSubpages });
+          }
+        }}
+      />
     </div>
   );
 }
 
-/** Picks a new parent: the touch-friendly way to move a page. */
-function MoveDialog({ page, pages, onClose, onMove }: { page: Page | null; pages: Page[]; onClose: () => void; onMove: (parentId: string | null) => void }) {
-  const [target, setTarget] = useState<string | null>('');
-  useEffect(() => setTarget(page?.parent_id ?? ''), [page]);
-  const blocked = page ? descendants(pages, page.id) : new Set<string>();
-  const byId = new Map(pages.map((p) => [p.id, p]));
-  const label = (p: Page) => {
-    const parts: string[] = [];
-    for (let q: Page | undefined = p; q; q = q.parent_id ? byId.get(q.parent_id) : undefined) parts.unshift(q.title || 'Untitled');
-    return parts.join(' / ');
-  };
-  const data = [{ value: '', label: 'Top level of the project' }].concat(
-    pages
-      .filter((p) => !blocked.has(p.id))
-      .map((p) => ({ value: p.id, label: label(p) }))
-      .sort((a, b) => a.label.localeCompare(b.label))
+/** Picks a destination workspace, project, and parent page for moving or copying an article. */
+function TransferPageDialog({
+  transfer,
+  currentWorkspaceId,
+  workspaces,
+  currentProjects,
+  currentPages,
+  sourcePages,
+  onClose,
+  onSubmit,
+}: {
+  transfer: { page: Page; mode: TransferMode } | null;
+  currentWorkspaceId: string;
+  workspaces: Workspace[];
+  currentProjects: Project[];
+  currentPages: Record<string, Page[]>;
+  sourcePages: Page[];
+  onClose: () => void;
+  onSubmit: (target: { workspaceId: string; projectId: string; parentId: string | null; includeSubpages: boolean }) => Promise<void>;
+}) {
+  const page = transfer?.page ?? null;
+  const mode = transfer?.mode ?? 'move';
+  const [targetWid, setTargetWid] = useState(currentWorkspaceId);
+  const [targetPid, setTargetPid] = useState('');
+  const [targetParent, setTargetParent] = useState('');
+  const [includeSubpages, setIncludeSubpages] = useState(true);
+  const [remoteTrees, setRemoteTrees] = useState<Record<string, { projects: Project[]; pages: Record<string, Page[]> }>>({});
+  const [loadingTree, setLoadingTree] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!transfer) return;
+    setTargetWid(currentWorkspaceId);
+    const curEditable = currentProjects.some((pr) => pr.id === transfer.page.project_id && atLeast(pr.role, 'editor'));
+    const fallbackProject = currentProjects.find((pr) => atLeast(pr.role, 'editor'))?.id ?? '';
+    setTargetPid(curEditable ? transfer.page.project_id : fallbackProject);
+    setTargetParent(curEditable ? (transfer.page.parent_id ?? '') : '');
+    setIncludeSubpages(true);
+    setError('');
+  }, [transfer, currentWorkspaceId, currentProjects]);
+
+  useEffect(() => {
+    if (!transfer || targetWid === currentWorkspaceId || remoteTrees[targetWid]) return;
+    let alive = true;
+    setLoadingTree(true);
+    setError('');
+    api
+      .tree(targetWid)
+      .then((res) => {
+        if (!alive) return;
+        setRemoteTrees((prev) => ({ ...prev, [targetWid]: { projects: res.projects, pages: res.pages } }));
+        const firstEditable = res.projects.find((pr) => atLeast(pr.role, 'editor'))?.id ?? '';
+        setTargetPid(firstEditable);
+        setTargetParent('');
+      })
+      .catch((e) => {
+        if (alive) setError(errorText(e));
+      })
+      .finally(() => {
+        if (alive) setLoadingTree(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [transfer, targetWid, currentWorkspaceId, remoteTrees]);
+
+  const activeTree =
+    targetWid === currentWorkspaceId
+      ? { projects: currentProjects, pages: currentPages }
+      : remoteTrees[targetWid] ?? { projects: [], pages: {} };
+
+  const editableProjects = useMemo(
+    () => activeTree.projects.filter((pr) => atLeast(pr.role, 'editor')),
+    [activeTree.projects]
   );
+
+  const projectPages = useMemo(
+    () => (targetPid ? activeTree.pages[targetPid] ?? [] : []),
+    [activeTree.pages, targetPid]
+  );
+
+  const blocked = useMemo(() => {
+    if (!page || mode !== 'move' || targetWid !== currentWorkspaceId || targetPid !== page.project_id) {
+      return new Set<string>();
+    }
+    return descendants(projectPages, page.id);
+  }, [page, mode, targetWid, currentWorkspaceId, targetPid, projectPages]);
+
+  const parentOptions = useMemo(() => {
+    const byId = new Map(projectPages.map((p) => [p.id, p]));
+    const label = (p: Page) => {
+      const parts: string[] = [];
+      for (let q: Page | undefined = p; q; q = q.parent_id ? byId.get(q.parent_id) : undefined) parts.unshift(q.title || 'Untitled');
+      return parts.join(' / ');
+    };
+    return [{ value: '', label: 'Top level of the project' }].concat(
+      projectPages
+        .filter((p) => !blocked.has(p.id))
+        .map((p) => ({ value: p.id, label: label(p) }))
+        .sort((a, b) => a.label.localeCompare(b.label))
+    );
+  }, [projectPages, blocked]);
+
+  const hasSubpages = !!page && (!!page.has_children || sourcePages.some((p) => p.parent_id === page.id));
+  const unchangedMove =
+    mode === 'move' &&
+    !!page &&
+    targetWid === currentWorkspaceId &&
+    targetPid === page.project_id &&
+    (targetParent || null) === (page.parent_id ?? null);
+
+  const submit = async () => {
+    if (!page || !targetPid) return;
+    setBusy(true);
+    setError('');
+    try {
+      await onSubmit({
+        workspaceId: targetWid,
+        projectId: targetPid,
+        parentId: targetParent || null,
+        includeSubpages: mode === 'copy' ? includeSubpages : true,
+      });
+      onClose();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
-    <Modal opened={!!page} onClose={onClose} title={`Move "${page?.title || 'Untitled'}"`}>
+    <Modal opened={!!page} onClose={onClose} title={`${mode === 'move' ? 'Move' : 'Copy'} "${page?.title || 'Untitled'}"`}>
       <Stack>
-        <Select label="Put it under" data={data} value={target} onChange={setTarget} searchable allowDeselect={false} comboboxProps={{ withinPortal: true }} />
-        <Button
-          onClick={() => {
-            onMove(target || null);
-            onClose();
+        <Select
+          label="Workspace"
+          data={workspaces.map((w) => ({ value: w.id, label: w.displayName || w.name }))}
+          value={targetWid}
+          onChange={(nextWid) => {
+            if (!nextWid) return;
+            setTargetWid(nextWid);
+            const nextTree = nextWid === currentWorkspaceId ? { projects: currentProjects } : remoteTrees[nextWid];
+            if (nextTree) {
+              const nextPid =
+                nextWid === currentWorkspaceId && page && nextTree.projects.some((pr) => pr.id === page.project_id && atLeast(pr.role, 'editor'))
+                  ? page.project_id
+                  : nextTree.projects.find((pr) => atLeast(pr.role, 'editor'))?.id ?? '';
+              setTargetPid(nextPid);
+              setTargetParent(nextWid === currentWorkspaceId && page && nextPid === page.project_id ? (page.parent_id ?? '') : '');
+            } else {
+              setTargetPid('');
+              setTargetParent('');
+            }
           }}
-        >
-          Move
+          searchable={workspaces.length > 5}
+          allowDeselect={false}
+          comboboxProps={{ withinPortal: true }}
+        />
+        {loadingTree ? (
+          <Group gap="xs" py="xs">
+            <Loader size="xs" />
+            <Text size="xs" c="dimmed">Loading projects…</Text>
+          </Group>
+        ) : editableProjects.length === 0 ? (
+          <Text size="xs" c="dimmed">
+            You need editor access to at least one project in this workspace.
+          </Text>
+        ) : (
+          <>
+            <Select
+              label="Project"
+              data={editableProjects.map((pr) => ({ value: pr.id, label: pr.name }))}
+              value={targetPid}
+              onChange={(nextPid) => {
+                if (!nextPid) return;
+                setTargetPid(nextPid);
+                setTargetParent(targetWid === currentWorkspaceId && page && nextPid === page.project_id ? (page.parent_id ?? '') : '');
+              }}
+              searchable={editableProjects.length > 5}
+              allowDeselect={false}
+              comboboxProps={{ withinPortal: true }}
+            />
+            <Select
+              label="Put it under"
+              data={parentOptions}
+              value={targetParent}
+              onChange={(v) => setTargetParent(v ?? '')}
+              searchable
+              allowDeselect={false}
+              comboboxProps={{ withinPortal: true }}
+            />
+          </>
+        )}
+        {mode === 'copy' && hasSubpages && (
+          <Checkbox
+            label="Include subpages"
+            checked={includeSubpages}
+            onChange={(e) => setIncludeSubpages(e.currentTarget.checked)}
+          />
+        )}
+        {error && (
+          <Text size="xs" c="red">
+            {error}
+          </Text>
+        )}
+        <Button onClick={submit} loading={busy} disabled={!targetPid || editableProjects.length === 0 || loadingTree || unchangedMove}>
+          {mode === 'move' ? 'Move' : 'Copy'}
         </Button>
       </Stack>
     </Modal>

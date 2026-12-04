@@ -47,6 +47,7 @@ route('DELETE', '/api/mcp-tokens/:t', (r, e, u, [t]) => mcp.revokeToken(e, u, t!
 
 route('GET', '/api/settings', (r, e, u) => settings.getSettings(e, u));
 route('PATCH', '/api/settings/profile', (r, e, u) => settings.updateProfile(r, e, u));
+route('GET', '/api/users/:u/avatar', (r, e, u, [id]) => settings.getUserAvatar(e, u, id!));
 route('GET', '/api/users/:u/storages', (r, e, u, [id]) => settings.listStorages(e, u, id!));
 route('POST', '/api/users/:u/storages', (r, e, u, [id]) => settings.createStorage(r, e, u, id!));
 route('PUT', '/api/users/:u/default-storage', (r, e, u, [id]) => settings.setDefaultStorage(r, e, u, id!));
@@ -113,6 +114,7 @@ route('POST', '/api/projects/:p/pages', (r, e, u, [p]) => pages.createPage(r, e,
 
 route('GET', '/api/pages/:id', (r, e, u, [id]) => pages.getPage(r, e, u, id!));
 route('PATCH', '/api/pages/:id', (r, e, u, [id]) => pages.movePage(r, e, u, id!));
+route('POST', '/api/pages/:id/copy', (r, e, u, [id]) => pages.copyPage(r, e, u, id!));
 route('DELETE', '/api/pages/:id', (r, e, u, [id]) => pages.deletePage(r, e, u, id!));
 route('POST', '/api/pages/:id/files', (r, e, u, [id]) => files.uploadFile(r, e, u, id!));
 route('GET', '/api/workspaces/:w/files', (r, e, u, [w]) => files.listWorkspaceFiles(e, u, w!));

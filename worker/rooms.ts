@@ -34,9 +34,26 @@ export async function exportRoom(env: Env, pageId: string): Promise<Uint8Array<A
   return new Uint8Array(await res.arrayBuffer());
 }
 
-/** Fills a (new) page's room with Yjs bytes from a backup. */
-export async function loadRoom(env: Env, pageId: string, state: Uint8Array, from?: { workspaceId: string; oldPageId: string }): Promise<void> {
+export interface RoomRewrite {
+  fileMap?: Record<string, string>;
+  pageMap?: Record<string, string>;
+  oldWid?: string;
+  newWid?: string;
+  oldPageId?: string;
+  title?: string;
+}
+
+/** Fills a (new) page's room with Yjs bytes from a backup or copy. */
+export async function loadRoom(
+  env: Env,
+  pageId: string,
+  state: Uint8Array,
+  from?: { workspaceId: string; oldPageId: string },
+  rewrite?: RoomRewrite
+): Promise<void> {
   const q = from ? `?wid=${from.workspaceId}&old=${encodeURIComponent(from.oldPageId)}` : '';
-  const res = await (await room(env, pageId)).fetch(new Request(`http://room/load${q}`, { method: 'PUT', body: state as Uint8Array<ArrayBuffer> }));
+  const headers: Record<string, string> = {};
+  if (rewrite) headers['x-rewrite'] = JSON.stringify(rewrite);
+  const res = await (await room(env, pageId)).fetch(new Request(`http://room/load${q}`, { method: 'PUT', headers, body: state as Uint8Array<ArrayBuffer> }));
   if (!res.ok) throw new Error(`room import failed (${res.status})`);
 }

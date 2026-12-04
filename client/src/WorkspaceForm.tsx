@@ -1,4 +1,5 @@
-import { Alert, Button, Group, Modal, Select, Stack, Text, TextInput } from '@mantine/core';
+import { Alert, Button, Group, Loader, Modal, Select, Stack, Text, TextInput } from '@mantine/core';
+import { useMediaQuery } from '@mantine/hooks';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, type Settings, type Workspace } from './api';
 import { StorageManager } from './StorageManager';
@@ -9,10 +10,12 @@ import { errorText, formatBytes } from './util';
  * user's own or a shared one the admin allocated to them. With neither, there is nothing to create yet.
  */
 export function WorkspaceForm({ onCreated, onError, children }: { onCreated: (w: Workspace) => void; onError: (message: string) => void; children?: React.ReactNode }) {
+  const phone = useMediaQuery('(max-width: 48em)');
   const [settings, setSettings] = useState<Settings | null>(null);
   const [name, setName] = useState('');
   const [storageId, setStorageId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const [creating, setCreating] = useState(false);
 
   const load = useCallback(() => api.settings().then((s) => {
     setSettings(s);
@@ -32,39 +35,49 @@ export function WorkspaceForm({ onCreated, onError, children }: { onCreated: (w:
     return groups;
   }, [settings]);
 
-  if (!settings) return <Text size="sm" c="dimmed">Loading…</Text>;
+  if (!settings) {
+    return (
+      <Group gap="xs" py="sm">
+        <Loader size="xs" />
+        <Text size="sm" c="dimmed">Loading storages…</Text>
+      </Group>
+    );
+  }
   const none = !settings.storages.length && !settings.sharedStorages.length;
 
   return (
     <form
       onSubmit={async (e) => {
         e.preventDefault();
-        if (!storageId) return;
+        if (!storageId || creating) return;
+        setCreating(true);
         try {
           onCreated(await api.createWorkspace(name.trim(), storageId));
           setName('');
         } catch (err) {
           onError(errorText(err));
+        } finally {
+          setCreating(false);
         }
       }}
     >
       <Stack>
         {children}
         {!settings.canCreateWorkspaces && <Alert color="orange">Your account may not create workspaces. Ask an admin, or ask someone to add you to theirs.</Alert>}
-        <TextInput label="Workspace name" value={name} onChange={(e) => setName(e.currentTarget.value)} data-autofocus />
+        <TextInput label="Workspace name" placeholder="e.g. Acme Docs or Personal Notes" value={name} onChange={(e) => setName(e.currentTarget.value)} data-autofocus />
         {none ? (
-          <Alert color="blue" title="A workspace needs a storage">
-            Its files and page history are kept in a WebDAV storage (a cloud-drive drive, Nextcloud…). Add one of your own, or ask the admin to share one with you.
+          <Alert color="blue" variant="light" title="A workspace needs a storage">
+            Its files and page history are kept in a WebDAV drive or Cloudflare R2 bucket. Add one of your own, or ask the admin to share one with you.
           </Alert>
         ) : (
           <Select label="Storage for its files and history" value={storageId} onChange={setStorageId} data={options} allowDeselect={false} />
         )}
-        <Group justify="space-between">
+        <Group justify="space-between" wrap="wrap" gap="xs">
           <Button variant="light" onClick={() => setAdding(true)}>{none ? 'Add a storage' : 'Add another storage'}</Button>
-          <Button type="submit" disabled={!name.trim() || !storageId || !settings.canCreateWorkspaces}>Create</Button>
+          <Button type="submit" loading={creating} disabled={!name.trim() || !storageId || !settings.canCreateWorkspaces}>Create</Button>
         </Group>
       </Stack>
-      <Modal opened={adding} onClose={() => { setAdding(false); void load(); }} title="Your storages" size="lg">
+      <Modal opened={adding} onClose={() => { setAdding(false); void load(); }} title="Your storages" size="lg" fullScreen={phone}>
         <StorageManager uid="me" storages={settings.storages} defaultId={settings.defaultStorageId} allowR2={settings.user.role === 'admin'} r2BindingAvailable={settings.r2BindingAvailable} onChanged={load} onError={onError} />
       </Modal>
     </form>

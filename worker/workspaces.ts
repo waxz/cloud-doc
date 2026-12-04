@@ -1,5 +1,5 @@
 import { isRole, type Role, requireProject, requireWorkspace, type WorkspaceRole, visibleProjects } from './access.js';
-import { getAppSetting, requireAdmin, requireUser, type User } from './auth.js';
+import { avatarUrl, getAppSetting, requireAdmin, requireUser, type User } from './auth.js';
 import type { Env } from './env.js';
 import { HttpError, json, newId, noContent, readJson, str } from './http.js';
 import { deletePageTree } from './pages.js';
@@ -82,15 +82,18 @@ export async function deleteWorkspace(env: Env, u: User | null, wid: string): Pr
 export async function listMembers(env: Env, u: User | null, wid: string): Promise<Response> {
   await requireWorkspace(env, requireUser(u), wid);
   const members = await env.DB.prepare(
-    `SELECT u.id, u.name, u.email, m.role FROM workspace_members m JOIN users u ON u.id = m.user_id
+    `SELECT u.id, u.name, u.email, u.avatar_at, m.role FROM workspace_members m JOIN users u ON u.id = m.user_id
      WHERE m.workspace_id = ? ORDER BY u.name`
   )
     .bind(wid)
-    .all();
+    .all<{ id: string; name: string; email: string; avatar_at: number; role: WorkspaceRole }>();
   const invites = await env.DB.prepare('SELECT email, role, created_at FROM workspace_invites WHERE workspace_id = ? ORDER BY email')
     .bind(wid)
     .all();
-  return json({ members: members.results, invites: invites.results });
+  return json({
+    members: members.results.map(({ avatar_at, ...m }) => ({ ...m, avatar: avatarUrl(m.id, avatar_at) })),
+    invites: invites.results,
+  });
 }
 
 export async function listAvailableMembers(env: Env, u: User | null, wid: string, q: string): Promise<Response> {

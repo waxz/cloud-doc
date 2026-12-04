@@ -1,4 +1,4 @@
-import { Stack, Text, UnstyledButton } from '@mantine/core';
+import { Divider, Group, Stack, Text, UnstyledButton } from '@mantine/core';
 import { useEffect, useState } from 'react';
 import type { Editor } from './Editor';
 import { debounced } from './util';
@@ -45,9 +45,14 @@ export function OutlinePanel({ editor }: { editor: Editor | null }) {
 
   if (!editor) return <Text size="sm" c="dimmed">Loading…</Text>;
   const top = Math.min(3, ...state.headings.map((h) => h.level));
+  const readMins = Math.max(1, Math.round(state.words / 220));
   return (
     <Stack gap={2}>
-      {state.headings.length === 0 && <Text size="sm" c="dimmed">No headings yet. Use “/” to add a heading and it appears here.</Text>}
+      {state.headings.length === 0 && (
+        <Text size="sm" c="dimmed" py={4}>
+          No headings yet. Use “/” to add a heading and it appears here.
+        </Text>
+      )}
       {state.headings.map((h) => (
         <UnstyledButton
           key={h.id}
@@ -58,7 +63,11 @@ export function OutlinePanel({ editor }: { editor: Editor | null }) {
           {h.text}
         </UnstyledButton>
       ))}
-      <Text size="xs" c="dimmed" mt="sm">{state.words.toLocaleString()} words</Text>
+      <Divider my={6} />
+      <Group justify="space-between" px={4}>
+        <Text size="xs" c="dimmed">{state.words.toLocaleString()} words</Text>
+        {state.words > 0 && <Text size="xs" c="dimmed">~{readMins} min read</Text>}
+      </Group>
     </Stack>
   );
 }

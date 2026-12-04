@@ -1366,6 +1366,107 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
   console.log('✓ room for many pages: comment limit, bounded search text, oversize pages read-only, lazy tree, title search');
 }
 
+// --- user custom avatar ---
+{
+  const pngDataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+  await alice.expect(400, 'PATCH', '/api/settings/profile', { avatar: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=' });
+  await alice.ok('PATCH', '/api/settings/profile', { avatar: pngDataUrl });
+  const meAfter = await alice.ok('GET', '/api/me');
+  assert.match(meAfter.user.avatar, new RegExp(`^/api/users/${alice.id}/avatar\\?v=\\d+$`));
+  await anon.expect(401, 'GET', meAfter.user.avatar);
+  const avatarRes = await fetch(BASE + meAfter.user.avatar, { headers: { cookie: bob.cookieHeader } });
+  assert.equal(avatarRes.status, 200);
+  assert.equal(avatarRes.headers.get('content-type'), 'image/png');
+  assert.equal(avatarRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal((await alice.ok('GET', '/api/admin/users')).find((u) => u.id === alice.id).avatar, meAfter.user.avatar);
+  assert.equal((await alice.ok('GET', `/api/workspaces/${ws.id}/members`)).members.find((u) => u.id === alice.id).avatar, meAfter.user.avatar);
+  await alice.ok('PATCH', '/api/settings/profile', { avatar: '' });
+  assert.equal((await alice.ok('GET', '/api/me')).user.avatar, '');
+  await alice.expect(404, 'GET', `/api/users/${alice.id}/avatar`);
+  console.log('✓ custom user avatar: upload validation, authenticated binary fetch, member/admin listings, remove');
+}
+
+// --- cross-project and cross-workspace article copy and move ---
+{
+  const wsA = await alice.ok('POST', '/api/workspaces', { name: `Move Src ${run}`, storageId: home.id });
+  const wsB = await alice.ok('POST', '/api/workspaces', { name: `Move Dst ${run}`, storageId: acme.id });
+  const projA1 = (await alice.ok('GET', `/api/workspaces/${wsA.id}/projects`))[0];
+  const projA2 = await alice.ok('POST', `/api/workspaces/${wsA.id}/projects`, { name: 'Target A2', defaultRole: 'editor' });
+  const projB1 = (await alice.ok('GET', `/api/workspaces/${wsB.id}/projects`))[0];
+
+  const srcRoot = await alice.ok('POST', `/api/projects/${projA1.id}/pages`, { parentId: null });
+  const srcChild = await alice.ok('POST', `/api/projects/${projA1.id}/pages`, { parentId: srcRoot.id });
+  const connRoot = await alice.connect(srcRoot.id);
+  connRoot.doc.getMap('meta').set('title', 'Portable Guide');
+  write(connRoot.doc, `TransferBody${run}`);
+  const uploadRes = await fetch(`${BASE}/api/pages/${srcRoot.id}/files`, {
+    method: 'POST',
+    headers: {
+      cookie: alice.cookieHeader,
+      'x-filename': encodeURIComponent('note.txt'),
+      'content-type': 'text/plain',
+      'content-length': '12',
+    },
+    body: 'hello world!',
+  });
+  assert.equal(uploadRes.status, 201);
+  const srcFile = await uploadRes.json();
+  await sleep(600);
+  connRoot.close();
+
+  const connChild = await alice.connect(srcChild.id);
+  connChild.doc.getMap('meta').set('title', 'Portable Child');
+  await sleep(600);
+  connChild.close();
+
+  // Bob (not a member of wsA/wsB) cannot copy or move Alice's page
+  await bob.expect(404, 'POST', `/api/pages/${srcRoot.id}/copy`, { projectId: projB1.id });
+  await bob.expect(404, 'PATCH', `/api/pages/${srcRoot.id}`, { projectId: projB1.id, parentId: null });
+
+  // Copy subtree across workspaces into wsB
+  const copied = await alice.ok('POST', `/api/pages/${srcRoot.id}/copy`, { projectId: projB1.id, parentId: null, includeSubpages: true });
+  assert.equal(copied.workspaceId, wsB.id);
+  assert.equal(copied.projectId, projB1.id);
+  assert.equal(copied.copiedCount, 2);
+  const bTree = await alice.ok('GET', `/api/workspaces/${wsB.id}/tree`);
+  const bPages = bTree.pages[projB1.id];
+  assert.ok(bPages.some((p) => p.id === copied.page.id && p.title === 'Portable Guide'));
+  assert.ok(bPages.some((p) => p.parent_id === copied.page.id && p.title === 'Portable Child'));
+  const copiedFiles = await alice.ok('GET', `/api/pages/${copied.page.id}/files`);
+  assert.equal(copiedFiles.length, 1);
+  assert.notEqual(copiedFiles[0].id, srcFile.id, 'cross-workspace copy clones referenced files');
+  const dlCopied = await alice.call('GET', copiedFiles[0].url);
+  assert.equal(dlCopied.status, 200);
+  assert.equal(new TextDecoder().decode(dlCopied.data), 'hello world!');
+
+  // Same-project copy appends " (copy)"
+  const dup = await alice.ok('POST', `/api/pages/${srcRoot.id}/copy`, { projectId: projA1.id, parentId: null, includeSubpages: false });
+  assert.equal(dup.copiedCount, 1);
+  assert.equal(dup.page.title, 'Portable Guide (copy)');
+
+  // Move subtree across projects in the same workspace (A1 -> A2)
+  await alice.ok('PATCH', `/api/pages/${srcRoot.id}`, { projectId: projA2.id, parentId: null });
+  const aTreeMid = await alice.ok('GET', `/api/workspaces/${wsA.id}/tree`);
+  assert.ok(!aTreeMid.pages[projA1.id].some((p) => p.id === srcRoot.id));
+  assert.ok(aTreeMid.pages[projA2.id].some((p) => p.id === srcRoot.id));
+  assert.ok(aTreeMid.pages[projA2.id].some((p) => p.id === srcChild.id));
+
+  // Move subtree across workspaces (wsA -> wsB)
+  const movedWs = await alice.ok('PATCH', `/api/pages/${srcRoot.id}`, { projectId: projB1.id, parentId: null });
+  assert.equal(movedWs.workspace_id, wsB.id);
+  const aTreeEnd = await alice.ok('GET', `/api/workspaces/${wsA.id}/tree`);
+  assert.ok(!aTreeEnd.pages[projA2.id].some((p) => p.id === srcRoot.id));
+  const bTreeEnd = await alice.ok('GET', `/api/workspaces/${wsB.id}/tree`);
+  assert.ok(bTreeEnd.pages[projB1.id].some((p) => p.id === srcRoot.id));
+  assert.ok(bTreeEnd.pages[projB1.id].some((p) => p.id === srcChild.id));
+  const bHits = await alice.ok('GET', `/api/workspaces/${wsB.id}/search?q=${encodeURIComponent(`TransferBody${run}`)}&source=pages`);
+  assert.ok(bHits.some((h) => h.id === srcRoot.id), 'moved article search index updated for target workspace');
+
+  await alice.ok('DELETE', `/api/workspaces/${wsA.id}`);
+  await alice.ok('DELETE', `/api/workspaces/${wsB.id}`);
+  console.log('✓ copy & move articles across projects and workspaces (including subpages and cloned files)');
+}
+
 // --- admin contact email, and recovery mode ---
 {
   assert.equal((await anon.ok('GET', '/api/auth/status')).adminEmail, '', 'no contact email until the admin sets one');

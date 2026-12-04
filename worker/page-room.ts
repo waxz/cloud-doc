@@ -587,11 +587,41 @@ export class PageRoom extends YServer<Env> {
       if (request.method === 'PUT' && path === '/load') {
         const bytes = new Uint8Array(await request.arrayBuffer());
         if (bytes.byteLength > MAX_STATE_BYTES) throw new HttpError(413, 'page is too large to import');
-        // An import (`wid` = the new workspace) gets this page's file links and own id pointed at their new ids.
+        // An import (`wid` = the new workspace) or cross-project copy (`x-rewrite`) points file and page links at their new ids.
         const url = new URL(request.url);
         const wid = url.searchParams.get('wid');
         const old = url.searchParams.get('old');
-        if (wid && old) {
+        const rewriteHeader = request.headers.get('x-rewrite');
+        if (rewriteHeader) {
+          const rw = JSON.parse(rewriteHeader) as {
+            fileMap?: Record<string, string>;
+            pageMap?: Record<string, string>;
+            oldWid?: string;
+            newWid?: string;
+            oldPageId?: string;
+            title?: string;
+          };
+          const scratch = new Y.Doc();
+          try {
+            Y.applyUpdate(scratch, bytes);
+            rewriteDocument(
+              scratch,
+              FRAGMENT,
+              new Map(Object.entries(rw.fileMap ?? {})),
+              rw.oldPageId ?? this.name,
+              this.name,
+              {
+                pageMap: rw.pageMap ? new Map(Object.entries(rw.pageMap)) : undefined,
+                oldWid: rw.oldWid,
+                newWid: rw.newWid,
+              }
+            );
+            if (rw.title !== undefined) scratch.getMap('meta').set('title', rw.title);
+            Y.applyUpdate(this.document, Y.encodeStateAsUpdate(scratch));
+          } finally {
+            scratch.destroy();
+          }
+        } else if (wid && old) {
           const scratch = new Y.Doc();
           try {
             Y.applyUpdate(scratch, bytes);
@@ -603,6 +633,38 @@ export class PageRoom extends YServer<Env> {
             scratch.destroy();
           }
         } else Y.applyUpdate(this.document, bytes);
+        await this.persist(true);
+        return new Response(null, { status: 204 });
+      }
+      if (request.method === 'POST' && path === '/rewrite') {
+        const rw = await readJson<{
+          fileMap?: Record<string, string>;
+          pageMap?: Record<string, string>;
+          oldWid?: string;
+          newWid?: string;
+        }>(request);
+        if (this.isCold) {
+          const state = Y.encodeStateAsUpdate(this.document);
+          this.compact(state);
+          this.isCold = false;
+          await this.env.DB.prepare(
+            'UPDATE pages SET doc_bytes = ?, cold_storage_id = NULL, cold_key = NULL, cold_at = NULL WHERE id = ?'
+          ).bind(state.byteLength, this.name).run();
+        }
+        this.document.transact(() => {
+          rewriteDocument(
+            this.document,
+            FRAGMENT,
+            new Map(Object.entries(rw.fileMap ?? {})),
+            this.name,
+            this.name,
+            {
+              pageMap: rw.pageMap ? new Map(Object.entries(rw.pageMap)) : undefined,
+              oldWid: rw.oldWid,
+              newWid: rw.newWid,
+            }
+          );
+        });
         await this.persist(true);
         return new Response(null, { status: 204 });
       }

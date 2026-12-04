@@ -1,3 +1,4 @@
+import * as Y from 'yjs';
 import {
   atLeast,
   isRole,
@@ -10,13 +11,14 @@ import {
   projectRole,
   visibleProjects,
 } from './access.js';
-import { requireUser, type User } from './auth.js';
+import { avatarUrl, requireUser, type User } from './auth.js';
 import { checkCommentLimit, checkPageLimit, deletePageHistory, pastCommentLimit, pastPageLimit, storageById, storageClient, workspaceLimits, workspaceOfPage, workspaceUsage } from './storage.js';
 import { syncPageCommentsToStorage, syncWorkspaceManifest } from './sync-storage.js';
-import { deleteTreeFiles } from './files.js';
+import { cloneFilesToWorkspace, deleteTreeFiles, detachMovedFiles } from './files.js';
 import { extractTags, normalizeCitationTitle, parseStoredGraph } from './graph.js';
 import type { Env } from './env.js';
-import { exportRoom, room, tellRoom } from './rooms.js';
+import { fileIdsInText } from './rewrite.js';
+import { exportRoom, loadRoom, room, tellRoom } from './rooms.js';
 import { cookie, HttpError, json, newId, noContent, randomToken, readJson, str } from './http.js';
 
 const PAGE_COLS = 'id, project_id, parent_id, title, icon, position, updated_at';
@@ -87,33 +89,292 @@ export async function createPage(req: Request, env: Env, u: User | null, pid: st
   return json(row, 201);
 }
 
-export async function movePage(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
-  const user = requireUser(u);
-  const { page } = await requirePage(req, env, user, id, 'editor');
-  await requireProject(env, user, page.project_id, 'editor');
-  // `position` places it among its new siblings (the client sends the midpoint
-  // between its neighbours); without it the page goes last.
-  const { parentId = null, position } = await readJson<{ parentId?: string | null; position?: number }>(req);
-  if (position !== undefined && !Number.isFinite(position)) throw new HttpError(400, 'position must be a number');
-  if (parentId) {
-    const parent = await env.DB.prepare('SELECT project_id FROM pages WHERE id = ?').bind(parentId).first<{ project_id: string }>();
-    if (parent?.project_id !== page.project_id) throw new HttpError(400, 'pages can only move within their project');
+interface SubtreePageRow {
+  id: string;
+  project_id: string;
+  parent_id: string | null;
+  title: string;
+  icon: string;
+  position: number;
+}
+
+async function subtreePageRows(env: Env, rootId: string): Promise<SubtreePageRow[]> {
+  const { results } = await env.DB.prepare(
+    `WITH RECURSIVE sub(id, depth) AS (
+       SELECT ?, 0
+       UNION ALL
+       SELECT p.id, sub.depth + 1 FROM pages p JOIN sub ON p.parent_id = sub.id
+     )
+     SELECT p.id, p.project_id, p.parent_id, p.title, p.icon, p.position
+     FROM pages p JOIN sub ON sub.id = p.id
+     ORDER BY sub.depth, p.position`
+  )
+    .bind(rootId)
+    .all<SubtreePageRow>();
+  return results;
+}
+
+async function collectTreeFileIds(
+  env: Env,
+  workspaceId: string,
+  pageIds: string[],
+  exportedDocs: Uint8Array[]
+): Promise<{ allFileIds: string[]; explicitPairs: { file_id: string; page_id: string }[] }> {
+  const idsJson = JSON.stringify(pageIds);
+  const [refsRes, uploadedRes] = await Promise.all([
+    env.DB.prepare('SELECT file_id, page_id FROM file_refs WHERE page_id IN (SELECT value FROM json_each(?))')
+      .bind(idsJson)
+      .all<{ file_id: string; page_id: string }>(),
+    env.DB.prepare('SELECT id AS file_id, page_id FROM files WHERE workspace_id = ? AND page_id IN (SELECT value FROM json_each(?))')
+      .bind(workspaceId, idsJson)
+      .all<{ file_id: string; page_id: string }>(),
+  ]);
+  const explicitPairs = [...refsRes.results, ...uploadedRes.results];
+  const fileIds = new Set<string>(explicitPairs.map((r) => r.file_id));
+  for (const bytes of exportedDocs) {
+    if (!bytes.byteLength) continue;
+    const scratch = new Y.Doc();
+    try {
+      Y.applyUpdate(scratch, bytes);
+      for (const fid of fileIdsInText(scratch.getXmlFragment('document-store').toString())) fileIds.add(fid);
+    } finally {
+      scratch.destroy();
+    }
+  }
+  return { allFileIds: [...fileIds], explicitPairs };
+}
+
+async function validateTargetParent(env: Env, projectId: string, parentId: string | null, forbiddenRootId?: string): Promise<void> {
+  if (!parentId) return;
+  const parent = await env.DB.prepare('SELECT project_id FROM pages WHERE id = ?').bind(parentId).first<{ project_id: string }>();
+  if (parent?.project_id !== projectId) throw new HttpError(400, 'target parent page is not in the selected project');
+  if (forbiddenRootId) {
     const cycle = await env.DB.prepare(
       `WITH RECURSIVE sub(id) AS (SELECT ? UNION ALL SELECT p.id FROM pages p JOIN sub ON p.parent_id = sub.id)
        SELECT 1 FROM sub WHERE id = ?`
     )
-      .bind(id, parentId)
+      .bind(forbiddenRootId, parentId)
       .first();
     if (cycle) throw new HttpError(400, 'cannot move a page under itself');
   }
-  const row = await env.DB.prepare(
-    `UPDATE pages SET parent_id = ?,
-       position = COALESCE(?, (SELECT COALESCE(MAX(position), 0) + 1 FROM pages WHERE project_id = ? AND parent_id IS ?))
-     WHERE id = ? RETURNING ${PAGE_COLS}`
-  )
-    .bind(parentId, position ?? null, page.project_id, parentId, id)
-    .first();
-  return json(row);
+}
+
+export async function movePage(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
+  const user = requireUser(u);
+  const access = await requirePage(req, env, user, id, 'editor');
+  const { page } = access;
+  await requireProject(env, user, page.project_id, 'editor');
+  // `position` places it among its new siblings (the client sends the midpoint
+  // between its neighbours); without it the page goes last.
+  const { parentId = null, position, projectId } = await readJson<{ parentId?: string | null; position?: number; projectId?: string }>(req);
+  if (position !== undefined && !Number.isFinite(position)) throw new HttpError(400, 'position must be a number');
+  const targetProjectId = projectId ?? page.project_id;
+  if (targetProjectId !== page.project_id) {
+    if (access.viaShare) throw new HttpError(403, 'share links cannot move pages across projects');
+    await requireProject(env, user, targetProjectId, 'editor');
+  }
+  await validateTargetParent(env, targetProjectId, parentId, id);
+
+  if (targetProjectId === page.project_id) {
+    const row = await env.DB.prepare(
+      `UPDATE pages SET parent_id = ?,
+         position = COALESCE(?, (SELECT COALESCE(MAX(position), 0) + 1 FROM pages WHERE project_id = ? AND parent_id IS ?))
+       WHERE id = ? RETURNING ${PAGE_COLS}`
+    )
+      .bind(parentId, position ?? null, page.project_id, parentId, id)
+      .first();
+    return json(row);
+  }
+
+  const [srcProj, dstProj] = await Promise.all([
+    env.DB.prepare('SELECT workspace_id FROM projects WHERE id = ?').bind(page.project_id).first<{ workspace_id: string }>(),
+    env.DB.prepare('SELECT workspace_id FROM projects WHERE id = ?').bind(targetProjectId).first<{ workspace_id: string }>(),
+  ]);
+  if (!srcProj || !dstProj) throw new HttpError(404, 'no such project');
+  const srcWid = srcProj.workspace_id;
+  const dstWid = dstProj.workspace_id;
+  const subtree = await subtreePageRows(env, id);
+  const subtreeIds = subtree.map((p) => p.id);
+  const subtreeJson = JSON.stringify(subtreeIds);
+
+  if (dstWid === srcWid) {
+    await env.DB.batch([
+      env.DB.prepare(
+        `UPDATE pages SET parent_id = ?,
+           position = COALESCE(?, (SELECT COALESCE(MAX(position), 0) + 1 FROM pages WHERE project_id = ? AND parent_id IS ?))
+         WHERE id = ?`
+      ).bind(parentId, position ?? null, targetProjectId, parentId, id),
+      env.DB.prepare('UPDATE pages SET project_id = ? WHERE id IN (SELECT value FROM json_each(?))').bind(targetProjectId, subtreeJson),
+      env.DB.prepare('UPDATE pages_fts SET project_id = ? WHERE page_id IN (SELECT value FROM json_each(?))').bind(targetProjectId, subtreeJson),
+    ]);
+    await syncWorkspaceManifest(env, dstWid).catch(() => undefined);
+    const row = await env.DB.prepare(`SELECT ${PAGE_COLS} FROM pages WHERE id = ?`).bind(id).first();
+    return json({ ...(row as Record<string, unknown>), workspace_id: dstWid });
+  }
+
+  // Moving across workspaces: enforce quotas, clone referenced files cleanly, move D1 rows, and rewrite links + hydrate cold rooms.
+  await checkPageLimit(env, dstWid, subtreeIds.length);
+  const commentCountRow = await env.DB.prepare(
+    'SELECT COUNT(*) AS n FROM comments WHERE page_id IN (SELECT value FROM json_each(?))'
+  ).bind(subtreeJson).first<{ n: number }>();
+  if ((commentCountRow?.n ?? 0) > 0) await checkCommentLimit(env, dstWid, commentCountRow!.n);
+
+  const exportedDocs = await Promise.all(subtree.map((p) => exportRoom(env, p.id)));
+  const { allFileIds, explicitPairs } = await collectTreeFileIds(env, srcWid, subtreeIds, exportedDocs);
+  const fileMap = await cloneFilesToWorkspace(env, user, allFileIds, dstWid, id);
+
+  const fileRefInserts = explicitPairs
+    .filter((pair) => fileMap.has(pair.file_id))
+    .map((pair) =>
+      env.DB.prepare('INSERT OR IGNORE INTO file_refs (file_id, page_id) VALUES (?, ?)').bind(fileMap.get(pair.file_id)!, pair.page_id)
+    );
+
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM file_refs WHERE page_id IN (SELECT value FROM json_each(?))').bind(subtreeJson),
+    env.DB.prepare(
+      `UPDATE pages SET parent_id = ?,
+         position = COALESCE(?, (SELECT COALESCE(MAX(position), 0) + 1 FROM pages WHERE project_id = ? AND parent_id IS ?))
+       WHERE id = ?`
+    ).bind(parentId, position ?? null, targetProjectId, parentId, id),
+    env.DB.prepare('UPDATE pages SET project_id = ? WHERE id IN (SELECT value FROM json_each(?))').bind(targetProjectId, subtreeJson),
+    env.DB.prepare('UPDATE pages_fts SET project_id = ? WHERE page_id IN (SELECT value FROM json_each(?))').bind(targetProjectId, subtreeJson),
+    ...fileRefInserts,
+  ]);
+
+  const fileMapObj = Object.fromEntries(fileMap);
+  const pageMapObj = Object.fromEntries(subtreeIds.map((pid) => [pid, pid]));
+  for (const p of subtree) {
+    const res = await tellRoom(env, p.id, '/rewrite', {
+      fileMap: fileMapObj,
+      pageMap: pageMapObj,
+      oldWid: srcWid,
+      newWid: dstWid,
+    });
+    if (!res.ok) throw new HttpError(502, `could not update moved page "${p.title || 'Untitled'}"`);
+  }
+  await detachMovedFiles(env, user, [...fileMap.keys()], subtreeIds).catch(() => undefined);
+  await Promise.allSettled([syncWorkspaceManifest(env, srcWid), syncWorkspaceManifest(env, dstWid)]);
+  const row = await env.DB.prepare(`SELECT ${PAGE_COLS} FROM pages WHERE id = ?`).bind(id).first();
+  return json({ ...(row as Record<string, unknown>), workspace_id: dstWid });
+}
+
+export async function copyPage(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
+  const user = requireUser(u);
+  const { page } = await requirePage(req, env, user, id, 'viewer');
+  const body = await readJson<{ projectId?: string; parentId?: string | null; includeSubpages?: boolean }>(req);
+  const targetProjectId = body.projectId ?? page.project_id;
+  const targetParentId = body.parentId !== undefined ? body.parentId : page.parent_id;
+  const includeSubpages = body.includeSubpages !== false;
+
+  await requireProject(env, user, targetProjectId, 'editor');
+  await validateTargetParent(env, targetProjectId, targetParentId);
+
+  const [srcProj, dstProj] = await Promise.all([
+    env.DB.prepare('SELECT workspace_id FROM projects WHERE id = ?').bind(page.project_id).first<{ workspace_id: string }>(),
+    env.DB.prepare('SELECT workspace_id FROM projects WHERE id = ?').bind(targetProjectId).first<{ workspace_id: string }>(),
+  ]);
+  if (!srcProj || !dstProj) throw new HttpError(404, 'no such project');
+  const srcWid = srcProj.workspace_id;
+  const dstWid = dstProj.workspace_id;
+
+  const sourcePages = includeSubpages
+    ? await subtreePageRows(env, id)
+    : await env.DB.prepare(`SELECT ${PAGE_COLS} FROM pages WHERE id = ?`).bind(id).all<SubtreePageRow>().then((r) => r.results);
+  if (!sourcePages.length) throw new HttpError(404, 'no such page');
+
+  await checkPageLimit(env, dstWid, sourcePages.length);
+
+  const pageMap = new Map<string, string>(sourcePages.map((p) => [p.id, newId()]));
+  const sourceIds = sourcePages.map((p) => p.id);
+  const exportedDocs = await Promise.all(sourcePages.map((p) => exportRoom(env, p.id)));
+
+  let fileMap = new Map<string, string>();
+  let explicitPairs: { file_id: string; page_id: string }[] = [];
+  if (dstWid !== srcWid) {
+    const collected = await collectTreeFileIds(env, srcWid, sourceIds, exportedDocs);
+    explicitPairs = collected.explicitPairs;
+    fileMap = await cloneFilesToWorkspace(env, user, collected.allFileIds, dstWid, null);
+  } else {
+    const idsJson = JSON.stringify(sourceIds);
+    const [refsRes, uploadedRes] = await Promise.all([
+      env.DB.prepare('SELECT file_id, page_id FROM file_refs WHERE page_id IN (SELECT value FROM json_each(?))')
+        .bind(idsJson)
+        .all<{ file_id: string; page_id: string }>(),
+      env.DB.prepare('SELECT id AS file_id, page_id FROM files WHERE workspace_id = ? AND page_id IN (SELECT value FROM json_each(?))')
+        .bind(srcWid, idsJson)
+        .all<{ file_id: string; page_id: string }>(),
+    ]);
+    explicitPairs = [...refsRes.results, ...uploadedRes.results];
+  }
+
+  const posRow = await env.DB.prepare(
+    'SELECT COALESCE(MAX(position), 0) + 1 AS next_pos FROM pages WHERE project_id = ? AND parent_id IS ?'
+  ).bind(targetProjectId, targetParentId).first<{ next_pos: number }>();
+  const rootPos = posRow?.next_pos ?? 1;
+  const samePlace = targetProjectId === page.project_id && (targetParentId ?? null) === (page.parent_id ?? null);
+  const rawRootTitle = sourcePages[0]!.title;
+  const rootTitle = samePlace ? `${(rawRootTitle || 'Untitled').slice(0, 193)} (copy)` : rawRootTitle;
+  const now = Date.now();
+
+  await env.DB.batch(
+    sourcePages.map((p, i) => {
+      const mappedId = pageMap.get(p.id)!;
+      const mappedParent = i === 0 ? targetParentId : (p.parent_id ? pageMap.get(p.parent_id) ?? targetParentId : targetParentId);
+      const title = i === 0 ? rootTitle : p.title;
+      const pos = i === 0 ? rootPos : p.position;
+      return env.DB.prepare(
+        'INSERT INTO pages (id, project_id, parent_id, title, icon, position, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      ).bind(mappedId, targetProjectId, mappedParent, title, p.icon ?? '', pos, user.id, now, now);
+    })
+  );
+
+  const rootNewId = pageMap.get(id)!;
+  if (await pastPageLimit(env, dstWid, rootNewId)) {
+    await deletePageTree(env, rootNewId);
+    throw new HttpError(403, 'this workspace has reached its page limit');
+  }
+
+  const fileMapObj = Object.fromEntries(fileMap);
+  const pageMapObj = Object.fromEntries(pageMap);
+  for (let i = 0; i < sourcePages.length; i++) {
+    const oldPage = sourcePages[i]!;
+    const newPageId = pageMap.get(oldPage.id)!;
+    const state = exportedDocs[i]!;
+    await loadRoom(env, newPageId, state, undefined, {
+      fileMap: fileMapObj,
+      pageMap: pageMapObj,
+      oldWid: srcWid,
+      newWid: dstWid,
+      oldPageId: oldPage.id,
+      ...(i === 0 && samePlace ? { title: rootTitle } : {}),
+    });
+  }
+
+  if (fileMap.size || explicitPairs.length) {
+    const postCopyStmts: D1PreparedStatement[] = [];
+    if (fileMap.size) {
+      postCopyStmts.push(
+        env.DB.prepare('UPDATE files SET page_id = ?1 WHERE id IN (SELECT value FROM json_each(?2))').bind(
+          rootNewId,
+          JSON.stringify([...fileMap.values()])
+        )
+      );
+    }
+    for (const pair of explicitPairs) {
+      const mappedPageId = pageMap.get(pair.page_id);
+      const mappedFileId = dstWid === srcWid ? pair.file_id : fileMap.get(pair.file_id);
+      if (mappedPageId && mappedFileId) {
+        postCopyStmts.push(
+          env.DB.prepare('INSERT OR IGNORE INTO file_refs (file_id, page_id) VALUES (?, ?)').bind(mappedFileId, mappedPageId)
+        );
+      }
+    }
+    if (postCopyStmts.length) await env.DB.batch(postCopyStmts);
+  }
+
+  await syncWorkspaceManifest(env, dstWid).catch(() => undefined);
+  const created = await env.DB.prepare(`SELECT ${PAGE_COLS} FROM pages WHERE id = ?`).bind(rootNewId).first();
+  return json({ page: created, workspaceId: dstWid, projectId: targetProjectId, copiedCount: sourcePages.length }, 201);
 }
 
 export async function editArticle(
@@ -547,14 +808,14 @@ export async function listComments(req: Request, env: Env, u: User | null, id: s
   if (access.viaShare && !atLeast(access.role, 'commenter')) throw new HttpError(403, 'comments are not shared through this link');
   const userId = u?.id ?? '';
   const { results } = await env.DB.prepare(
-    `SELECT id, thread_id, author_id, author_name, quote, quote_page, quote_rects, quote_pdf_url, quote_color, quote_shape, quote_start, quote_end, body, created_at, edited_at, resolved_at, resolved_by_name, visibility, parent_id
-     FROM comments
-     WHERE page_id = ? AND (visibility = 'public' OR author_id = ? OR (visibility = 'mentioned' AND instr(visible_to_json, '"' || ? || '"') > 0))
-     ORDER BY created_at`
+    `SELECT c.id, c.thread_id, c.author_id, c.author_name, u.avatar_at AS author_avatar_at, c.quote, c.quote_page, c.quote_rects, c.quote_pdf_url, c.quote_color, c.quote_shape, c.quote_start, c.quote_end, c.body, c.created_at, c.edited_at, c.resolved_at, c.resolved_by_name, c.visibility, c.parent_id
+     FROM comments c LEFT JOIN users u ON u.id = c.author_id
+     WHERE c.page_id = ? AND (c.visibility = 'public' OR c.author_id = ? OR (c.visibility = 'mentioned' AND instr(c.visible_to_json, '"' || ? || '"') > 0))
+     ORDER BY c.created_at`
   )
     .bind(id, userId, userId)
-    .all();
-  return json(results);
+    .all<{ author_id: string | null; author_avatar_at: number | null } & Record<string, unknown>>();
+  return json(results.map(({ author_avatar_at, ...c }) => ({ ...c, author_avatar: c.author_id ? avatarUrl(c.author_id, author_avatar_at) : '' })));
 }
 
 /** Active members of the page's workspace, for mention matching. */
@@ -699,7 +960,7 @@ export async function addComment(req: Request, env: Env, u: User | null, id: str
   }
   await tellRoom(env, id, '/notify', { type: 'comments', from: req.headers.get('x-tab-id') });
   await syncPageCommentsToStorage(env, id).catch(() => undefined);
-  return json(row, 201);
+  return json(row ? { ...(row as Record<string, unknown>), author_avatar: user.avatar } : row, 201);
 }
 
 export async function listCommentMembers(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
@@ -707,13 +968,13 @@ export async function listCommentMembers(req: Request, env: Env, u: User | null,
   const access = await requirePage(req, env, user, id, 'viewer');
   if (access.viaShare) throw new HttpError(403, 'members are only available to project members');
   const { results } = await env.DB.prepare(
-    `SELECT u.id, u.name, u.email
+    `SELECT u.id, u.name, u.email, u.avatar_at
      FROM pages pg JOIN projects p ON p.id = pg.project_id
      JOIN workspace_members wm ON wm.workspace_id = p.workspace_id
      JOIN users u ON u.id = wm.user_id
      WHERE pg.id = ? AND u.disabled = 0 ORDER BY u.name`
-  ).bind(id).all();
-  return json(results);
+  ).bind(id).all<{ id: string; name: string; email: string; avatar_at: number }>();
+  return json(results.map(({ avatar_at, ...m }) => ({ ...m, avatar: avatarUrl(m.id, avatar_at) })));
 }
 
 /** Mentions, messages and to-dos in one response, so the sidebar's poll is one request. */

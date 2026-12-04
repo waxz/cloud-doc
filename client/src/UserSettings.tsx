@@ -1,10 +1,10 @@
-import { Alert, Button, Divider, Group, Loader, Modal, PasswordInput, Stack, Tabs, Text, TextInput } from '@mantine/core';
+import { Alert, Avatar, Button, Divider, Group, Loader, Modal, PasswordInput, Stack, Tabs, Text, TextInput } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { IconDatabase, IconKey, IconUser } from '@tabler/icons-react';
-import { useCallback, useEffect, useState } from 'react';
+import { IconDatabase, IconKey, IconTrash, IconUpload, IconUser } from '@tabler/icons-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, type Settings } from './api';
 import { StoragePanel } from './StoragePanel';
-import { errorText } from './util';
+import { colorFor, errorText } from './util';
 
 interface Props {
   opened: boolean;
@@ -58,11 +58,68 @@ export function UserSettings({ opened, tab = 'profile', onClose, onChanged, onEr
   );
 }
 
+const MAX_AVATAR_BYTES = 128 * 1024;
+const AVATAR_SIZE = 160;
+
+/** Reads an uploaded avatar image, center-crops & scales it to fit cleanly within 128 KB. */
+async function readAvatarDataUrl(file: File): Promise<string> {
+  if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) {
+    throw new Error('Choose a PNG, JPEG, WebP, or GIF image');
+  }
+  const asDataUrl = () =>
+    new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => (typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('Could not read file')));
+      reader.onerror = () => reject(new Error('Could not read file'));
+      reader.readAsDataURL(file);
+    });
+  if (file.type === 'image/gif' && file.size <= MAX_AVATAR_BYTES) return asDataUrl();
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not decode image'));
+      el.src = objectUrl;
+    });
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    if (!w || !h) throw new Error('Invalid image dimensions');
+    const canvas = document.createElement('canvas');
+    canvas.width = AVATAR_SIZE;
+    canvas.height = AVATAR_SIZE;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      if (file.size <= MAX_AVATAR_BYTES) return asDataUrl();
+      throw new Error('Image resizing is unavailable in this browser');
+    }
+    const side = Math.min(w, h);
+    ctx.drawImage(img, (w - side) / 2, (h - side) / 2, side, side, 0, 0, AVATAR_SIZE, AVATAR_SIZE);
+    const candidates = [
+      canvas.toDataURL('image/webp', 0.88),
+      canvas.toDataURL('image/png'),
+      canvas.toDataURL('image/jpeg', 0.86),
+      canvas.toDataURL('image/jpeg', 0.7),
+    ];
+    for (const url of candidates) {
+      const b64 = url.split(',')[1] ?? '';
+      if (Math.ceil((b64.length * 3) / 4) <= MAX_AVATAR_BYTES && /^data:image\/(png|jpeg|webp);base64,/.test(url)) {
+        return url;
+      }
+    }
+    throw new Error('Image is still too large after resizing; choose a simpler image');
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 function Profile({ settings, onSaved, onError }: { settings: Settings; onSaved: () => void; onError: (m: string) => void }) {
   const [name, setName] = useState(settings.user.name);
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const [done, setDone] = useState('');
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
   const save = async (patch: Parameters<typeof api.updateProfile>[0], message: string) => {
     try {
       await api.updateProfile(patch);
@@ -72,8 +129,63 @@ function Profile({ settings, onSaved, onError }: { settings: Settings; onSaved: 
       onError(errorText(e));
     }
   };
+  const uploadAvatar = async (file: File | undefined) => {
+    if (!file) return;
+    setAvatarBusy(true);
+    try {
+      const avatar = await readAvatarDataUrl(file);
+      await save({ avatar }, 'Avatar updated');
+    } catch (e) {
+      onError(errorText(e));
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
   return (
     <Stack>
+      <Group gap="md" align="center">
+        <Avatar src={settings.user.avatar || null} size={56} radius="xl" color={colorFor(settings.user.id)} variant="filled">
+          {settings.user.name.slice(0, 1).toUpperCase()}
+        </Avatar>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <Text size="sm" fw={500}>Profile picture</Text>
+          <Text size="xs" c="dimmed" mb={6}>PNG, JPEG, WebP, or GIF. Cropped to a square.</Text>
+          <Group gap="xs">
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const f = e.currentTarget.files?.[0];
+                e.currentTarget.value = '';
+                void uploadAvatar(f);
+              }}
+            />
+            <Button
+              size="xs"
+              variant="light"
+              leftSection={<IconUpload size={14} />}
+              loading={avatarBusy}
+              onClick={() => fileRef.current?.click()}
+            >
+              {settings.user.avatar ? 'Change photo' : 'Upload photo'}
+            </Button>
+            {settings.user.avatar && (
+              <Button
+                size="xs"
+                variant="subtle"
+                color="red"
+                leftSection={<IconTrash size={14} />}
+                disabled={avatarBusy}
+                onClick={() => save({ avatar: '' }, 'Avatar removed')}
+              >
+                Remove
+              </Button>
+            )}
+          </Group>
+        </div>
+      </Group>
       <TextInput label="Email" value={settings.user.email} readOnly variant="filled" />
       <Group align="flex-end" wrap="nowrap">
         <TextInput label="Name" value={name} onChange={(e) => setName(e.currentTarget.value)} style={{ flex: 1 }} />

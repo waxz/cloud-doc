@@ -31,6 +31,7 @@ export interface Person {
   accountId?: string;
   name: string;
   color: string;
+  avatar?: string;
 }
 
 export type Editor = BlockNoteEditor<Schema['blockSchema'], Schema['inlineContentSchema'], Schema['styleSchema']>;
@@ -483,7 +484,7 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
           const key = u.accountId.trim();
           if (!seenIds.has(key)) {
             seenIds.add(key);
-            list.push({ id, accountId: u.accountId?.trim(), name, color: u.color ?? '#888' });
+            list.push({ id, accountId: u.accountId?.trim(), name, color: u.color ?? '#888', avatar: u.avatar?.trim() || undefined });
           }
         }
       });
@@ -543,7 +544,7 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
       collaboration: {
         provider,
         fragment: doc.getXmlFragment('document-store'),
-        user: { accountId: me.accountId, name: me.name, color: me.color },
+        user: { accountId: me.accountId, name: me.name, color: me.color, avatar: me.avatar },
       },
       // Files go to the uploader's own storage; the server explains if there's none.
       uploadFile: async (file: File) => {
@@ -678,7 +679,7 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
 
   const members = useMemo(() => {
     const ownId = me.accountId?.trim();
-    const list: Peer[] = guest ? [] : [{ id: -1, name: me.name, color: me.color }];
+    const list: Peer[] = guest ? [] : [{ id: -1, name: me.name, color: me.color, avatar: me.avatar }];
     peers.forEach((peer) => {
       if (!ownId || peer.accountId !== ownId) list.push(peer);
     });
@@ -1252,9 +1253,10 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
         </div>
       )}
       <Group justify="space-between" className="page-bar">
-        <Text size="xs" c="dimmed">
+        <span className={`live-pill${!synced ? ' is-connecting' : editable ? ' is-editing' : !guest ? ' is-reading' : ''}`}>
+          <span className="live-dot" aria-hidden="true" />
           {!synced ? 'Connecting…' : saveNote || (guest ? 'Shared page' : editable ? 'Live · editing' : 'Live · reading')}
-        </Text>
+        </span>
         <Group gap="sm">
           {editable && (
             <>
@@ -1390,7 +1392,7 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
                     aria-label={`${p.name} member details`}
                   >
                     <Tooltip label={p.name} withArrow>
-                      <Avatar size="sm" radius="xl" color={p.color} variant="filled" styles={{ root: { background: p.color } }}>
+                      <Avatar src={p.avatar || null} size="sm" radius="xl" color={p.color} variant="filled" styles={{ root: { background: p.color } }}>
                         {p.name.slice(0, 1).toUpperCase()}
                       </Avatar>
                     </Tooltip>
@@ -1418,7 +1420,7 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
                   <Stack gap="xs">
                     {members.slice(3).map((p) => (
                       <Group key={p.id} gap="sm" wrap="nowrap">
-                        <Avatar size="sm" radius="xl" color={p.color} variant="filled" styles={{ root: { background: p.color } }}>
+                        <Avatar src={p.avatar || null} size="sm" radius="xl" color={p.color} variant="filled" styles={{ root: { background: p.color } }}>
                           {p.name.slice(0, 1).toUpperCase()}
                         </Avatar>
                         <div>

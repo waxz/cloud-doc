@@ -165,7 +165,7 @@ export function PageView({ workspaceId, workspaceArticles, pageId, me, dark, lea
     uploadInto(pageId, editor, pendingUpload, uploadError, !!me && atLeast(info?.role, 'commenter'));
   }, [editor, pendingUpload, pageId, onPendingTaken, uploadError, me, info?.role]);
 
-  const person: Person = me ? { accountId: me.id, name: me.name, color: colorFor(me.id) } : { name: 'Guest', color: '#868e96' };
+  const person: Person = me ? { accountId: me.id, name: me.name, color: colorFor(me.id), avatar: me.avatar } : { name: 'Guest', color: '#868e96' };
   // Live notices from other people arrive in bursts (every autosave says "history"), so
   // gather them and refresh each panel at most once per 2 s instead of once per notice.
   const pendingKinds = useRef(new Set<string>());
@@ -415,6 +415,7 @@ export function PageView({ workspaceId, workspaceArticles, pageId, me, dark, lea
                   </Menu.Target>
                   <Menu.Dropdown>{exportItems}</Menu.Dropdown>
                 </Menu>
+                <span className="header-sep" />
                 {panels
                   .filter((p) => p.show)
                   .map((p) => (
@@ -431,8 +432,9 @@ export function PageView({ workspaceId, workspaceArticles, pageId, me, dark, lea
                       </ActionIcon>
                     </Tooltip>
                   ))}
+                {canShare && <span className="header-sep" />}
                 {canShare && (
-                  <Button size="compact-md" leftSection={<IconShare size={16} />} onClick={() => setShareOpen(true)} ml={4}>
+                  <Button size="compact-md" leftSection={<IconShare size={16} />} onClick={() => setShareOpen(true)} ml={2}>
                     Share
                   </Button>
                 )}

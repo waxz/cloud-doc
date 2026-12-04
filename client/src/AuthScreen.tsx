@@ -79,9 +79,11 @@ export function AuthScreen({ mode, adminEmail, recovery, storageEncryption, open
   if (mode.kind === 'admin-closed') {
     return (
       <div className="auth">
-        <Paper withBorder radius="lg" p={{ base: 'md', sm: 'xl' }} w={420} maw="100%" shadow="sm">
+        <Paper withBorder radius="lg" p={{ base: 'md', sm: 'xl' }} w={440} maw="100%" className="auth-card">
           <Stack gap="sm" align="center">
-            <IconLock size={34} stroke={1.5} />
+            <div className="brand-mark">
+              <IconLock size={22} stroke={1.7} />
+            </div>
             <Badge color="gray" variant="light">
               Closed
             </Badge>
@@ -160,39 +162,42 @@ export function AuthScreen({ mode, adminEmail, recovery, storageEncryption, open
           </Text>
         )}
         {mode.kind === 'signin' && !recovering && !joining && (
-          <Stack gap={2}>
-            <Text size="sm" c="dimmed" ta="center">
-              {openSignup ? (
-                <>
-                  New here?{' '}
-                  <Anchor component="button" type="button" onClick={() => setJoining(true)}>
-                    Create an account
-                  </Anchor>{' '}
-                  to try the playground.
-                </>
-              ) : (
-                'New here? Ask an admin for a registration link.'
-              )}
-            </Text>
-            <Text size="sm" c="dimmed" ta="center">
-              Forgot your password?{' '}
-              {adminEmail ? (
-                <>
-                  Email the admin at{' '}
-                  <Anchor href={`mailto:${adminEmail}?subject=${encodeURIComponent('Cloud Doc: please reset my password')}`}>{adminEmail}</Anchor>.
-                </>
-              ) : (
-                'Ask the admin to reset it.'
-              )}
-            </Text>
-            {recovery && (
-              <Text size="sm" ta="center">
-                <Anchor component="button" type="button" onClick={() => setRecovering(true)}>
-                  I am the admin: use recovery mode
-                </Anchor>
+          <>
+            <Divider my={4} />
+            <Stack gap={6}>
+              <Text size="xs" c="dimmed" ta="center">
+                {openSignup ? (
+                  <>
+                    New here?{' '}
+                    <Anchor component="button" type="button" size="xs" fw={500} onClick={() => setJoining(true)}>
+                      Create an account
+                    </Anchor>{' '}
+                    to try the playground.
+                  </>
+                ) : (
+                  'New here? Ask an admin for a registration link.'
+                )}
               </Text>
-            )}
-          </Stack>
+              <Text size="xs" c="dimmed" ta="center">
+                Forgot your password?{' '}
+                {adminEmail ? (
+                  <>
+                    Email the admin at{' '}
+                    <Anchor size="xs" href={`mailto:${adminEmail}?subject=${encodeURIComponent('Cloud Doc: please reset my password')}`}>{adminEmail}</Anchor>.
+                  </>
+                ) : (
+                  'Ask the admin to reset it.'
+                )}
+              </Text>
+              {recovery && (
+                <Text size="xs" ta="center">
+                  <Anchor component="button" type="button" size="xs" onClick={() => setRecovering(true)}>
+                    I am the admin: use recovery mode
+                  </Anchor>
+                </Text>
+              )}
+            </Stack>
+          </>
         )}
         {recovering && (
           <Text size="sm" ta="center">
@@ -208,27 +213,34 @@ export function AuthScreen({ mode, adminEmail, recovery, storageEncryption, open
   if (mode.kind === 'setup') {
     return (
       <div className="auth">
-        <Paper withBorder radius="lg" p={{ base: 'md', sm: 'xl' }} w={760} maw="100%" shadow="sm">
+        <Paper withBorder radius="lg" p={{ base: 'md', sm: 'xl' }} w={800} maw="100%" className="auth-card">
           <div className="auth-setup-grid">
             <Stack gap="md">
-              <Group gap="xs">
-                <IconFileText size={30} stroke={1.5} />
-                <Badge color="teal" variant="light">
-                  Initialized
-                </Badge>
+              <Group gap="sm">
+                <div className="brand-mark">
+                  <IconFileText size={22} stroke={1.7} />
+                </div>
+                <div>
+                  <Group gap={6}>
+                    <Text size="xs" fw={700} tt="uppercase" c="dimmed" lts={0.6}>
+                      Cloud Doc
+                    </Text>
+                    <Badge color="teal" variant="light" size="xs">
+                      Initialized
+                    </Badge>
+                  </Group>
+                  <Title order={3}>Set up Cloud Doc</Title>
+                </div>
               </Group>
-              <div>
-                <Title order={3}>Set up Cloud Doc</Title>
-                <Text size="sm" c="dimmed" mt={4}>
-                  Your instance is initialized and ready. Create the first admin account to claim this deployment and close this setup page.
-                </Text>
-              </div>
+              <Text size="sm" c="dimmed">
+                Your instance is initialized and ready. Create the first admin account to claim this deployment and close this setup page.
+              </Text>
               <Divider />
               <Stack gap="xs">
                 <Text size="xs" fw={600} tt="uppercase" c="dimmed">
                   Initialization checks
                 </Text>
-                <Paper withBorder radius="md" p="xs">
+                <Paper withBorder radius="md" p="xs" className="auth-check-card">
                   <Group justify="space-between" wrap="nowrap" gap="xs">
                     <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
                       <IconCheck size={16} style={{ flex: 'none' }} color="var(--mantine-color-teal-6)" />
@@ -244,7 +256,7 @@ export function AuthScreen({ mode, adminEmail, recovery, storageEncryption, open
                     D1 migrations are applied and awaiting the initial administrator.
                   </Text>
                 </Paper>
-                <Paper withBorder radius="md" p="xs">
+                <Paper withBorder radius="md" p="xs" className="auth-check-card">
                   <Group justify="space-between" wrap="nowrap" gap="xs">
                     <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
                       <IconDatabase size={16} style={{ flex: 'none' }} />
@@ -262,7 +274,7 @@ export function AuthScreen({ mode, adminEmail, recovery, storageEncryption, open
                       : 'Optional locally; recommended before saving WebDAV passwords in production.'}
                   </Text>
                 </Paper>
-                <Paper withBorder radius="md" p="xs">
+                <Paper withBorder radius="md" p="xs" className="auth-check-card">
                   <Group justify="space-between" wrap="nowrap" gap="xs">
                     <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
                       <IconKey size={16} style={{ flex: 'none' }} />
@@ -288,17 +300,19 @@ export function AuthScreen({ mode, adminEmail, recovery, storageEncryption, open
                 </Text>
               </Group>
             </Stack>
-            <Stack gap="xs">
-              <div>
-                <Text fw={600} size="sm">
-                  Register admin account
-                </Text>
-                <Text size="xs" c="dimmed">
-                  Next: connect a WebDAV drive and create your first workspace.
-                </Text>
-              </div>
-              {formFields}
-            </Stack>
+            <div className="auth-form-pane">
+              <Stack gap="xs">
+                <div>
+                  <Text fw={600} size="sm">
+                    Register admin account
+                  </Text>
+                  <Text size="xs" c="dimmed">
+                    Next: connect WebDAV or R2 storage and create your first workspace.
+                  </Text>
+                </div>
+                {formFields}
+              </Stack>
+            </div>
           </div>
         </Paper>
       </div>
@@ -306,31 +320,38 @@ export function AuthScreen({ mode, adminEmail, recovery, storageEncryption, open
   }
 
   const heading = recovering ? 'Admin recovery' : joining ? 'Join the playground' : mode.kind === 'register' ? 'Create your account' : 'Sign in';
+  const subtitle = recovering
+    ? 'Enter the recovery secret set for this Worker in the Cloudflare dashboard, and choose a new password for the admin account.'
+    : joins
+      ? `${joins}.`
+      : note
+        ? note
+        : mode.kind === 'register'
+          ? 'Finish setting up your Cloud Doc account.'
+          : joining
+            ? 'Create a playground account to explore this workspace.'
+            : 'Collaborative docs with files & history in your own storage.';
 
   return (
     <div className="auth">
-      <Paper withBorder radius="lg" p={{ base: 'md', sm: 'xl' }} w={400} maw="100%" shadow="sm">
-        <Stack gap={4} mb="lg" align="center">
-          <IconFileText size={36} stroke={1.4} />
+      <Paper withBorder radius="lg" p={{ base: 'md', sm: 'xl' }} w={420} maw="100%" className="auth-card">
+        <Stack gap={6} mb="lg" align="center">
+          <div className="brand-mark">
+            {recovering ? <IconKey size={22} stroke={1.7} /> : <IconFileText size={22} stroke={1.7} />}
+          </div>
+          <Text size="xs" fw={700} tt="uppercase" c="dimmed" lts={0.8}>
+            Cloud Doc
+          </Text>
           <Title order={3}>{heading}</Title>
-          {recovering && (
-            <Text size="sm" c="dimmed" ta="center">
-              Enter the recovery secret set for this Worker in the Cloudflare dashboard, and choose a new password for the admin account.
-            </Text>
-          )}
-          {joins && (
-            <Text size="sm" c="dimmed" ta="center">
-              {joins}.
-            </Text>
-          )}
-          {note && (
-            <Text size="sm" c="dimmed" ta="center">
-              {note}
-            </Text>
-          )}
+          <Text size="sm" c="dimmed" ta="center">
+            {subtitle}
+          </Text>
         </Stack>
         {linkState === 'loading' ? (
-          <Loader size="sm" mx="auto" display="block" />
+          <Group justify="center" py="md" gap="xs">
+            <Loader size="sm" />
+            <Text size="sm" c="dimmed">Checking registration link…</Text>
+          </Group>
         ) : linkState !== 'ok' ? (
           <Alert color="red" variant="light" title="Can't use this link">
             {linkState}. Ask your admin for a new one.

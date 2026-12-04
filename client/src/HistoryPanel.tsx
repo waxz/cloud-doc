@@ -115,11 +115,17 @@ export function HistoryPanel({ pageId, role, dark, refreshKey, onError }: Props)
           )}
         </Stack>
       )}
-      {versions === null && <Loader size="sm" />}
+      {versions === null && (
+        <Group justify="center" py="md" gap="xs">
+          <Loader size="xs" />
+          <Text size="xs" c="dimmed">Loading history…</Text>
+        </Group>
+      )}
       {versions?.length === 0 && (
-        <Text size="sm" c="dimmed">
-          No versions yet.
-        </Text>
+        <div className="panel-empty">
+          <Text size="sm" fw={500}>No versions yet.</Text>
+          <Text size="xs" c="dimmed">Save a snapshot anytime, or automatic snapshots will appear as you edit.</Text>
+        </div>
       )}
       {versions?.map((v) => (
         <Group key={v.id} gap={4} wrap="nowrap" align="stretch">

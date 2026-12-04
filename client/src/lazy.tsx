@@ -44,7 +44,14 @@ class LoadErrorBoundary extends Component<{ children: ReactNode }, { error: Erro
 export function Loading({ children }: { children: ReactNode }) {
   return (
     <LoadErrorBoundary>
-      <Suspense fallback={<div className="page-loading page-loading-static" role="status"><Loader size="md" /></div>}>
+      <Suspense
+        fallback={
+          <div className="page-loading page-loading-static" role="status">
+            <Loader size="sm" />
+            <Text size="sm" c="dimmed">Opening page…</Text>
+          </div>
+        }
+      >
         {children}
       </Suspense>
     </LoadErrorBoundary>

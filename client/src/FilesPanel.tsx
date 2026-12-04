@@ -51,38 +51,46 @@ export function FilesPanel({ pageId, role, me, editor, refreshKey, onError }: Pr
 
   return (
     <Stack gap="xs">
-      {canEdit && (
-        <FileButton
-          multiple
-          onChange={async (list) => {
-            setBusy(true);
-            await uploadInto(pageId, editor, list, onError, canComment);
-            setBusy(false);
-            load();
-          }}
-        >
-          {(props) => (
-            <Button {...props} size="xs" variant="light" leftSection={<IconUpload size={16} />} loading={busy}>
-              Upload files
-            </Button>
-          )}
-        </FileButton>
-      )}
-      <Button size="xs" variant="subtle" leftSection={<IconFiles size={16} />} onClick={() => window.dispatchEvent(new CustomEvent('cloud-doc-open-workspace-files'))}>
-        All files of the workspace…
-      </Button>
+      <Group gap="xs" grow>
+        {canEdit && (
+          <FileButton
+            multiple
+            onChange={async (list) => {
+              setBusy(true);
+              await uploadInto(pageId, editor, list, onError, canComment);
+              setBusy(false);
+              load();
+            }}
+          >
+            {(props) => (
+              <Button {...props} size="xs" variant="light" leftSection={<IconUpload size={15} />} loading={busy}>
+                Upload files
+              </Button>
+            )}
+          </FileButton>
+        )}
+        <Button size="xs" variant="default" leftSection={<IconFiles size={15} />} onClick={() => window.dispatchEvent(new CustomEvent('cloud-doc-open-workspace-files'))}>
+          All files of the workspace…
+        </Button>
+      </Group>
       {files?.length === 0 && (
-        <Text size="sm" c="dimmed">
-          No files in this page yet. {canEdit && 'Upload here, drop files into the page, or type / and pick Image, Video or PDF.'}
-        </Text>
+        <div className="panel-empty">
+          <IconFiles size={20} stroke={1.5} color="var(--muted)" />
+          <Text size="sm" fw={500}>No files on this page yet</Text>
+          <Text size="xs" c="dimmed">
+            {canEdit ? 'Upload here, drop files into the page, or type / to embed Image, Video or PDF.' : 'Files attached to this page will appear here.'}
+          </Text>
+        </div>
       )}
       {files?.map((f) => {
         const Icon = ICON[blockTypeFor(f.mime)];
         return (
-          <Group key={f.id} gap="xs" wrap="nowrap" className="file-row">
-            <Icon size={20} stroke={1.5} />
+          <Group key={f.id} gap="sm" wrap="nowrap" className="file-row">
+            <div className="file-icon-box">
+              <Icon size={18} stroke={1.6} />
+            </div>
             <div style={{ flex: 1, minWidth: 0 }}>
-              <Anchor href={f.url} target="_blank" size="sm" truncate="end" display="block">
+              <Anchor href={f.url} target="_blank" size="sm" fw={500} truncate="end" display="block">
                 {f.name}
               </Anchor>
               <Text size="xs" c="dimmed">

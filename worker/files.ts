@@ -354,3 +354,80 @@ export async function syncFileRefs(env: Env, pageId: string, ids: string[]): Pro
     ).bind(pageId, json_ids),
   ]);
 }
+
+/**
+ * Clones referenced files from other workspaces into `targetWorkspaceId`, enforcing quota and
+ * returning an `oldFileId -> newFileId` map for rewriting document links.
+ */
+export async function cloneFilesToWorkspace(
+  env: Env,
+  user: User,
+  fileIds: string[],
+  targetWorkspaceId: string,
+  pageIdForFiles: string | null
+): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  const unique = [...new Set(fileIds)];
+  if (!unique.length) return map;
+  const { results: srcFiles } = await env.DB.prepare(
+    `SELECT ${FILE_COLS} FROM files f
+     WHERE f.id IN (SELECT value FROM json_each(?1)) AND f.workspace_id != ?2`
+  )
+    .bind(JSON.stringify(unique), targetWorkspaceId)
+    .all<FileRow>();
+  if (!srcFiles.length) return map;
+
+  const dstStorage = await requireStorage(env, user.id, targetWorkspaceId);
+  const totalBytes = srcFiles.reduce((sum, f) => sum + f.size, 0);
+  await checkQuota(env, dstStorage, user.id, targetWorkspaceId, totalBytes);
+  await checkWorkspaceQuota(env, targetWorkspaceId, totalBytes);
+
+  for (const f of srcFiles) {
+    const srcStorage = await storageById(env, f.storage_id);
+    if (!srcStorage) throw new HttpError(410, `the storage holding "${f.name}" was removed`);
+    const res = await storageClient(env, srcStorage).get(f.key);
+    if (!res.ok) throw new HttpError(502, `file "${f.name}" is not available from its source storage`);
+    const newFileId = newId();
+    const newKey = fileKey(targetWorkspaceId, newFileId, f.name.replace(/[^\w.\- ]+/g, '_'));
+    await storageClient(env, dstStorage).put(newKey, res.body, f.mime, String(f.size));
+    const now = Date.now();
+    await env.DB.prepare(
+      'INSERT INTO files (id, workspace_id, page_id, owner_id, storage_id, key, name, mime, size, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    )
+      .bind(newFileId, targetWorkspaceId, pageIdForFiles, user.id, dstStorage.id, newKey, f.name, f.mime, f.size, now)
+      .run();
+    if (await pastStorageLimit(env, targetWorkspaceId, 'file', newFileId)) {
+      await env.DB.prepare('DELETE FROM files WHERE id = ?').bind(newFileId).run();
+      await storageClient(env, dstStorage).delete(newKey).catch(() => undefined);
+      throw new HttpError(413, "target workspace's storage limit is reached");
+    }
+    map.set(f.id, newFileId);
+  }
+  return map;
+}
+
+/** After a cross-workspace page move, detaches moved pages from old files and removes unreferenced orphans. */
+export async function detachMovedFiles(env: Env, user: User, oldFileIds: string[], movedPageIds: string[]): Promise<void> {
+  if (!oldFileIds.length) return;
+  const { results } = await env.DB.prepare(
+    `SELECT ${FILE_COLS},
+            (SELECT COUNT(*) FROM file_refs r WHERE r.file_id = f.id) AS refs
+     FROM files f
+     WHERE f.id IN (SELECT value FROM json_each(?1))`
+  )
+    .bind(JSON.stringify(oldFileIds))
+    .all<FileRow & { refs: number }>();
+  const movedSet = new Set(movedPageIds);
+  const doomed: FileRow[] = [];
+  const detachIds: string[] = [];
+  for (const f of results) {
+    if (f.refs === 0 && (await canManage(env, user, f))) doomed.push(f);
+    else if (f.page_id && movedSet.has(f.page_id)) detachIds.push(f.id);
+  }
+  if (detachIds.length) {
+    await env.DB.prepare('UPDATE files SET page_id = NULL WHERE id IN (SELECT value FROM json_each(?1))')
+      .bind(JSON.stringify(detachIds))
+      .run();
+  }
+  await removeFiles(env, doomed);
+}

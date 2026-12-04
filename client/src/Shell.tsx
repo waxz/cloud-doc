@@ -5,6 +5,7 @@ import {
   Burger,
   Button,
   Group,
+  Loader,
   Menu,
   Modal,
   ScrollArea,
@@ -12,6 +13,7 @@ import {
   Stack,
   Text,
   TextInput,
+  Title,
   Tooltip,
   UnstyledButton,
   useMantineColorScheme,
@@ -21,6 +23,7 @@ import {
   IconChevronDown,
   IconChevronRight,
   IconAffiliate,
+  IconFileText,
   IconLock,
   IconLogout,
   IconMoon,
@@ -44,7 +47,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, atLeast, type DeletePreview, type Me, type Page, type Project, type SearchHit, type SearchResult, type Workspace } from './api';
 import { PageTree } from './PageTree';
 import { href, navigate } from './route';
-import { colorFor, errorText, pollWhenVisible, readStoredWidth, saveStoredWidth, startWidthDrag } from './util';
+import { colorFor, errorText, pollWhenVisible, readStoredWidth, saveStoredWidth, startWidthDrag, timeAgo } from './util';
 import { GraphPanel } from './GraphPanel';
 
 interface Props {
@@ -90,6 +93,7 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
   const { toggleColorScheme } = useMantineColorScheme();
   const [projects, setProjects] = useState<Project[]>([]);
   const [pages, setPages] = useState<Record<string, Page[]>>({});
+  const [treeLoaded, setTreeLoaded] = useState(false);
   const [canCreateProjects, setCanCreateProjects] = useState(false);
   const [query, setQuery] = useState('');
   // Search either the words inside pages (on the server) or just page titles (instant, here, no request).
@@ -163,6 +167,7 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
   useEffect(() => {
     wanted.current = new Set();
     lastTree.current = '';
+    setTreeLoaded(false);
     setCanCreateProjects(false);
   }, [wid]);
   const refresh = useCallback(async () => {
@@ -171,12 +176,14 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
       members.current = tree.members;
       setPartial(tree.partial);
       setCanCreateProjects(tree.canCreateProjects);
+      setTreeLoaded(true);
       const text = JSON.stringify(tree);
       if (text === lastTree.current) return;
       lastTree.current = text;
       setProjects(tree.projects);
       setPages(tree.pages);
     } catch (e) {
+      setTreeLoaded(true);
       onError(errorText(e));
     }
   }, [wid, onError]);
@@ -259,22 +266,50 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
     }
   };
 
-  const movePage = async (page: Page, parentId: string | null, position?: number) => {
-    // Show it right away; the server's answer (or a reload on error) settles it.
-    setPages((m) => ({
-      ...m,
-      [page.project_id]: (m[page.project_id] ?? []).map((p) => (p.id === page.id ? { ...p, parent_id: parentId, position: position ?? Number.MAX_SAFE_INTEGER } : p)),
-    }));
-    try {
-      const moved = await api.movePage(page.id, parentId, position);
-      // Only the placement: the title and icon here are fresher than the saved ones.
+  const movePage = async (page: Page, parentId: string | null, position?: number, targetProjectId?: string, targetWorkspaceId?: string) => {
+    if (!targetProjectId || targetProjectId === page.project_id) {
+      // Show it right away; the server's answer (or a reload on error) settles it.
       setPages((m) => ({
         ...m,
-        [page.project_id]: (m[page.project_id] ?? []).map((p) => (p.id === page.id ? { ...p, parent_id: moved.parent_id, position: moved.position } : p)),
+        [page.project_id]: (m[page.project_id] ?? []).map((p) => (p.id === page.id ? { ...p, parent_id: parentId, position: position ?? Number.MAX_SAFE_INTEGER } : p)),
       }));
-    } catch (e) {
-      onError(errorText(e));
+      try {
+        const moved = await api.movePage(page.id, parentId, position);
+        // Only the placement: the title and icon here are fresher than the saved ones.
+        setPages((m) => ({
+          ...m,
+          [page.project_id]: (m[page.project_id] ?? []).map((p) => (p.id === page.id ? { ...p, parent_id: moved.parent_id, position: moved.position } : p)),
+        }));
+      } catch (e) {
+        onError(errorText(e));
+        refresh();
+      }
+      return;
+    }
+    const list = pages[page.project_id] ?? [];
+    const movedTree = new Set<string>();
+    const collect = (id: string) => (movedTree.add(id), list.filter((p) => p.parent_id === id).forEach((c) => collect(c.id)));
+    collect(page.id);
+    await api.movePage(page.id, parentId, position, targetProjectId);
+    if (targetWorkspaceId && targetWorkspaceId !== wid) {
+      if (pageId && movedTree.has(pageId)) navigate(href.workspace(targetWorkspaceId, page.id));
+      else refresh();
+    } else {
       refresh();
+    }
+  };
+
+  const copyPage = async (page: Page, target: { workspaceId: string; projectId: string; parentId: string | null; includeSubpages: boolean }) => {
+    const res = await api.copyPage(page.id, {
+      projectId: target.projectId,
+      parentId: target.parentId,
+      includeSubpages: target.includeSubpages,
+    });
+    if (res.workspaceId !== wid) {
+      navigate(href.workspace(res.workspaceId, res.page.id));
+    } else {
+      refresh();
+      open(res.page.id);
     }
   };
 
@@ -326,6 +361,15 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
       ),
     [pages, projectName]
   );
+  const recentPages = useMemo(
+    () =>
+      Object.values(pages)
+        .flat()
+        .sort((a, b) => b.updated_at - a.updated_at)
+        .slice(0, 6),
+    [pages]
+  );
+  const totalPages = useMemo(() => Object.values(pages).reduce((sum, list) => sum + list.length, 0), [pages]);
   const openGraphTarget = (id: string, threadId?: string) => {
     navigate(href.workspace(wid, id, threadId));
     setGraphOpen(false);
@@ -333,7 +377,7 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
   };
   const showSidebar = (
     <Tooltip label="Show sidebar (Ctrl+\)">
-      <ActionIcon variant="subtle" color="gray" size="lg" aria-label="Show sidebar" onClick={() => hideNav(false)}><IconLayoutSidebarLeftExpand size={18} /></ActionIcon>
+      <ActionIcon variant="subtle" color="gray" size={phone ? 'lg' : 'md'} aria-label="Show sidebar" onClick={() => hideNav(false)}><IconLayoutSidebarLeftExpand size={18} /></ActionIcon>
     </Tooltip>
   );
   const themeToggle = (
@@ -367,7 +411,7 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
             }}
           />
         )}
-        <AppShell.Section p="xs" pb={4}>
+        <AppShell.Section p="xs" className="nav-head">
           <Group gap={4} wrap="nowrap">
             <Menu position="bottom-start" width={260} withinPortal>
               <Menu.Target>
@@ -406,7 +450,7 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
               </Tooltip>
             )}
           </Group>
-          <Group gap={2} mt={6} justify="space-between" wrap="nowrap">
+          <div className="nav-tools">
             <Button variant="subtle" color="gray" size="compact-sm" px={6} styles={{ section: { marginInlineEnd: 4 } }} leftSection={<IconUsersGroup size={15} />} onClick={() => setWsSettings(true)} aria-label="Workspace settings">
               Settings
             </Button>
@@ -416,7 +460,7 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
             <Button variant="subtle" color="gray" size="compact-sm" px={6} styles={{ section: { marginInlineEnd: 4 } }} leftSection={<IconAffiliate size={15} />} onClick={() => setGraphOpen(true)} aria-label="Open knowledge graph">
               Graph
             </Button>
-          </Group>
+          </div>
           <TextInput
             mt={6}
             size="sm"
@@ -548,6 +592,10 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
                   </Group>
                 </Group>
                 {!collapsed[project.id] && <PageTree
+                  workspaceId={wid}
+                  workspaces={me.workspaces}
+                  projects={projects}
+                  allPages={pages}
                   projectId={project.id}
                   pages={pages[project.id] ?? []}
                   canEdit={atLeast(project.role, 'editor')}
@@ -557,6 +605,7 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
                   onCreate={(parentId) => createPage(project.id, parentId)}
                   onDelete={deletePage}
                   onMove={movePage}
+                  onCopy={copyPage}
                   onUpload={(p) => {
                     uploadTarget.current = p.id;
                     fileInput.current?.click();
@@ -577,7 +626,7 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
           <Menu position="top-start" width={240} withinPortal>
             <Menu.Target>
               <UnstyledButton className="me-button">
-                <Avatar size={28} radius="xl" color={colorFor(me.user.id)} variant="filled">
+                <Avatar src={me.user.avatar || null} size={28} radius="xl" color={colorFor(me.user.id)} variant="filled">
                   {me.user.name.slice(0, 1).toUpperCase()}
                 </Avatar>
                 <div style={{ flex: 1, minWidth: 0 }}>
@@ -609,7 +658,6 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
         </AppShell.Section>
       </AppShell.Navbar>
       <AppShell.Main className="main">
-        {!pageId && !phone && navHidden && <div style={{ position: 'fixed', top: 8, left: 8, zIndex: 30 }}>{showSidebar}</div>}
         {pageId ? (
           <Loading>
           <PageView
@@ -632,17 +680,92 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
           />
           </Loading>
         ) : (
-          <div className="empty">
-            {burger && <div className="empty-burger">{burger}</div>}
-            <div style={{ position: 'absolute', top: 8, right: 8 }}>{themeToggle}</div>
-            <Stack align="center" gap="xs">
-              <Text c="dimmed">Pick a page, or start a new one.</Text>
-              {projects[0] && atLeast(projects[0].role, 'editor') && (
-                <Button variant="light" leftSection={<IconPlus size={16} />} onClick={() => createPage(projects[0]!.id, null)}>
-                  New page in {projects[0].name}
-                </Button>
+          <div className="workspace-landing">
+            <Group justify="space-between" className="page-header" wrap="nowrap" gap="xs">
+              <Group gap={8} wrap="nowrap" style={{ minWidth: 0 }}>
+                {burger}
+                <Avatar size={22} radius="sm" color={colorFor(wid)} variant="filled">
+                  {(workspace.displayName ?? workspace.name).slice(0, 1).toUpperCase()}
+                </Avatar>
+                <Text size="sm" fw={600} truncate="end">
+                  {workspace.displayName ?? workspace.name}
+                </Text>
+              </Group>
+              {themeToggle}
+            </Group>
+            <div className="workspace-landing-body">
+              {!treeLoaded ? (
+                <Group gap="xs" role="status">
+                  <Loader size="sm" />
+                  <Text size="sm" c="dimmed">Loading workspace…</Text>
+                </Group>
+              ) : (
+                <Stack gap="lg" className="workspace-hub">
+                  <Group justify="space-between" align="flex-start" wrap="wrap" gap="md">
+                    <Group gap="sm" wrap="nowrap">
+                      <Avatar size={44} radius="md" color={colorFor(wid)} variant="filled">
+                        {(workspace.displayName ?? workspace.name).slice(0, 1).toUpperCase()}
+                      </Avatar>
+                      <div>
+                        <Title order={2}>{workspace.displayName ?? workspace.name}</Title>
+                        <Text size="sm" c="dimmed">
+                          {projects.length} {projects.length === 1 ? 'project' : 'projects'} · {totalPages} {totalPages === 1 ? 'page' : 'pages'}
+                        </Text>
+                      </div>
+                    </Group>
+                    <Group gap="xs" wrap="wrap">
+                      {projects[0] && atLeast(projects[0].role, 'editor') && (
+                        <Button leftSection={<IconPlus size={16} />} onClick={() => createPage(projects[0]!.id, null)}>
+                          New page in {projects[0].name}
+                        </Button>
+                      )}
+                      <Button variant="default" leftSection={<IconPaperclip size={15} />} onClick={() => setFilesOpen(true)}>
+                        Files
+                      </Button>
+                      <Button variant="default" leftSection={<IconAffiliate size={15} />} onClick={() => setGraphOpen(true)}>
+                        Graph
+                      </Button>
+                    </Group>
+                  </Group>
+                  {recentPages.length > 0 ? (
+                    <Stack gap={6}>
+                      <Text size="xs" fw={600} tt="uppercase" c="dimmed">
+                        Recent pages
+                      </Text>
+                      <div className="workspace-recent-card">
+                        {recentPages.map((p) => (
+                          <button key={p.id} type="button" className="workspace-recent-row" onClick={() => open(p.id)}>
+                            <Group gap="sm" wrap="nowrap" style={{ minWidth: 0 }}>
+                              <span className="tree-icon">{p.icon || <IconFileText size={16} stroke={1.6} />}</span>
+                              <div style={{ minWidth: 0 }}>
+                                <Text size="sm" fw={500} truncate="end">
+                                  {p.title || 'Untitled'}
+                                </Text>
+                                <Text size="xs" c="dimmed" truncate="end">
+                                  {projectName[p.project_id] ?? ''}
+                                </Text>
+                              </div>
+                            </Group>
+                            <Text size="xs" c="dimmed" style={{ flex: 'none' }}>
+                              {timeAgo(p.updated_at)}
+                            </Text>
+                          </button>
+                        ))}
+                      </div>
+                    </Stack>
+                  ) : (
+                    <div className="workspace-empty-box">
+                      <Stack align="center" gap="xs">
+                        <Text fw={500} size="sm">Pick a page, or start a new one.</Text>
+                        <Text size="xs" c="dimmed" ta="center">
+                          Use the explorer on the left to organize pages into projects, upload files, and collaborate live.
+                        </Text>
+                      </Stack>
+                    </div>
+                  )}
+                </Stack>
               )}
-            </Stack>
+            </div>
           </div>
         )}
       </AppShell.Main>
