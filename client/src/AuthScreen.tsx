@@ -79,7 +79,7 @@ export function AuthScreen({ mode, adminEmail, recovery, storageEncryption, open
   if (mode.kind === 'admin-closed') {
     return (
       <div className="auth">
-        <Paper withBorder radius="lg" p="xl" w={420} maw="100%" shadow="sm">
+        <Paper withBorder radius="lg" p={{ base: 'md', sm: 'xl' }} w={420} maw="100%" shadow="sm">
           <Stack gap="sm" align="center">
             <IconLock size={34} stroke={1.5} />
             <Badge color="gray" variant="light">
@@ -208,7 +208,7 @@ export function AuthScreen({ mode, adminEmail, recovery, storageEncryption, open
   if (mode.kind === 'setup') {
     return (
       <div className="auth">
-        <Paper withBorder radius="lg" p="xl" w={760} maw="100%" shadow="sm">
+        <Paper withBorder radius="lg" p={{ base: 'md', sm: 'xl' }} w={760} maw="100%" shadow="sm">
           <div className="auth-setup-grid">
             <Stack gap="md">
               <Group gap="xs">
@@ -230,13 +230,13 @@ export function AuthScreen({ mode, adminEmail, recovery, storageEncryption, open
                 </Text>
                 <Paper withBorder radius="md" p="xs">
                   <Group justify="space-between" wrap="nowrap" gap="xs">
-                    <Group gap="xs" wrap="nowrap">
-                      <IconCheck size={16} color="var(--mantine-color-teal-6)" />
+                    <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
+                      <IconCheck size={16} style={{ flex: 'none' }} color="var(--mantine-color-teal-6)" />
                       <Text size="xs" fw={500}>
                         Database & schema
                       </Text>
                     </Group>
-                    <Badge size="xs" color="teal" variant="light">
+                    <Badge size="xs" color="teal" variant="light" style={{ flex: 'none' }}>
                       Ready
                     </Badge>
                   </Group>
@@ -246,13 +246,13 @@ export function AuthScreen({ mode, adminEmail, recovery, storageEncryption, open
                 </Paper>
                 <Paper withBorder radius="md" p="xs">
                   <Group justify="space-between" wrap="nowrap" gap="xs">
-                    <Group gap="xs" wrap="nowrap">
-                      <IconDatabase size={16} />
+                    <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
+                      <IconDatabase size={16} style={{ flex: 'none' }} />
                       <Text size="xs" fw={500}>
                         Storage key (STORAGE_KEY)
                       </Text>
                     </Group>
-                    <Badge size="xs" color={storageEncryption ? 'teal' : 'gray'} variant="light">
+                    <Badge size="xs" color={storageEncryption ? 'teal' : 'gray'} variant="light" style={{ flex: 'none' }}>
                       {storageEncryption ? 'Configured' : 'Not set'}
                     </Badge>
                   </Group>
@@ -264,13 +264,13 @@ export function AuthScreen({ mode, adminEmail, recovery, storageEncryption, open
                 </Paper>
                 <Paper withBorder radius="md" p="xs">
                   <Group justify="space-between" wrap="nowrap" gap="xs">
-                    <Group gap="xs" wrap="nowrap">
-                      <IconKey size={16} />
+                    <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
+                      <IconKey size={16} style={{ flex: 'none' }} />
                       <Text size="xs" fw={500}>
                         Recovery secret (RECOVERY_SECRET)
                       </Text>
                     </Group>
-                    <Badge size="xs" color={recovery ? 'teal' : 'yellow'} variant="light">
+                    <Badge size="xs" color={recovery ? 'teal' : 'yellow'} variant="light" style={{ flex: 'none' }}>
                       {recovery ? 'Configured' : 'Optional'}
                     </Badge>
                   </Group>
@@ -309,7 +309,7 @@ export function AuthScreen({ mode, adminEmail, recovery, storageEncryption, open
 
   return (
     <div className="auth">
-      <Paper withBorder radius="lg" p="xl" w={400} maw="100%" shadow="sm">
+      <Paper withBorder radius="lg" p={{ base: 'md', sm: 'xl' }} w={400} maw="100%" shadow="sm">
         <Stack gap={4} mb="lg" align="center">
           <IconFileText size={36} stroke={1.4} />
           <Title order={3}>{heading}</Title>

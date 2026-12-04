@@ -64,6 +64,12 @@ function loadReadingSettings(): ReadingSettings {
   return defaults;
 }
 
+/** Prevent the `/` slash menu from hijacking an in-progress `[./note.md]` citation. */
+const shouldOpenSlashMenu = (tr: { selection: { $from: { parent: { textBetween(from: number, to: number): string }; parentOffset: number } } }) => {
+  const { $from } = tr.selection;
+  return !/\[[^\]]*$/.test($from.parent.textBetween(0, $from.parentOffset));
+};
+
 function citationKey(raw: string): string {
   let clean = raw.trim().split('#')[0]!.split('?')[0]!.trim();
   try {
@@ -1131,23 +1137,28 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
     };
   }, [highlightComments]);
 
+  const articlesRef = useRef(workspaceArticles);
+  articlesRef.current = workspaceArticles;
+
   const getCitationItems = useCallback(
     async (rawQuery: string) => {
       if (!workspaceId) return [];
       const needle = rawQuery.replace(/^\[+/, '').replace(/^\.{1,2}\//, '').replace(/^\//, '').replace(/\.md$/i, '').replace(/\]+$/, '').trim().toLocaleLowerCase();
       const map = new Map<string, WorkspaceArticle>();
-      for (const a of workspaceArticles ?? []) map.set(a.id, a);
-      if (needle && map.size < 20) {
+      for (const a of articlesRef.current ?? []) map.set(a.id, a);
+      const match = (a: WorkspaceArticle) => a.id !== pageId && (!needle || a.title.toLocaleLowerCase().includes(needle) || a.project.toLocaleLowerCase().includes(needle));
+      let candidates = [...map.values()].filter(match);
+      if (needle && candidates.length === 0) {
         try {
           const hits = await api.search(workspaceId, needle, 'titles');
           for (const h of hits) {
             if (h.kind === 'page' && !map.has(h.id)) map.set(h.id, { id: h.id, title: h.title || 'Untitled', project: '' });
           }
+          candidates = [...map.values()].filter(match);
         } catch {
           /* fall back to cached workspace pages */
         }
       }
-      const candidates = [...map.values()].filter((a) => a.id !== pageId && (!needle || a.title.toLocaleLowerCase().includes(needle) || a.project.toLocaleLowerCase().includes(needle)));
       return candidates.slice(0, 15).map((item) => ({
         title: `[./${item.title || 'Untitled'}.md]`,
         subtext: item.project ? `Cite article in ${item.project}` : 'Cite article',
@@ -1459,6 +1470,7 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
         {editable && <FormattingToolbarController formattingToolbar={toolbar} />}
         <SuggestionMenuController
           triggerCharacter="/"
+          shouldOpen={shouldOpenSlashMenu}
           getItems={async (query) =>
             filterSuggestionItems(
               [

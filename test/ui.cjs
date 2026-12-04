@@ -121,6 +121,20 @@ const opened = []; // pages, for a screenshot of each when something fails
   // --- a page with an emoji, text and uploads from the tree ---
   await newPage(alice, 'General');
   await alice.locator('.bn-editor').waitFor();
+  const desktopShell = await alice.evaluate(() => {
+    const layout = document.querySelector('.page-layout').getBoundingClientRect();
+    const header = document.querySelector('.page-header');
+    const settingsBtn = document.querySelector('button[aria-label="Workspace settings"]');
+    return {
+      mainTop: Math.round(layout.top),
+      mainLeft: Math.round(layout.left),
+      headerOverflow: header ? header.scrollWidth > header.clientWidth + 1 : true,
+      settingsClipped: settingsBtn ? settingsBtn.scrollWidth > settingsBtn.clientWidth + 1 : true,
+    };
+  });
+  assert.ok(desktopShell.mainTop <= 1 && desktopShell.mainLeft >= 220, `desktop main sits beside navbar, not below it (${JSON.stringify(desktopShell)})`);
+  assert.equal(desktopShell.headerOverflow, false, 'desktop page header fits without horizontal overflow');
+  assert.equal(desktopShell.settingsClipped, false, 'sidebar Settings button is not clipped');
   assert.equal(await headingSize(alice), 30, 'desktop H1 uses Tailwind lg typography');
   await alice.fill('.title', 'Roadmap');
   const desktopTitleSize = await alice.locator('.title').evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
@@ -129,6 +143,7 @@ const opened = []; // pages, for a screenshot of each when something fails
   const laptopTitleSize = await alice.locator('.title').evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
   assert.ok(laptopTitleSize >= 34 && laptopTitleSize <= 35, `laptop page title should scale fluidly; got ${laptopTitleSize}px`);
   assert.equal(await headingSize(alice), 30, 'laptop H1 uses Tailwind lg typography');
+  assert.equal(await alice.evaluate(() => { const h = document.querySelector('.page-header'); return h.scrollWidth <= h.clientWidth + 1; }), true, 'laptop 1024px page header fits without overflow');
   await alice.setViewportSize({ width: 800, height: 820 });
   assert.equal(await headingSize(alice), 24, 'tablet H1 uses Tailwind sm typography');
   await alice.setViewportSize({ width: 1280, height: 820 });
@@ -604,6 +619,12 @@ const opened = []; // pages, for a screenshot of each when something fails
   await phone.waitForFunction(() => [...document.querySelectorAll('.bn-editor img')].some((i) => i.complete && i.naturalWidth > 0), null, { timeout: 10000 });
   await phone.locator('.bn-editor .pdf-reader canvas').first().waitFor({ timeout: 20000 }); // the PDF viewer works too
   assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'no sideways scrolling');
+  const phoneLayout = await phone.evaluate(() => ({
+    headerTop: Math.round(document.querySelector('.page-header').getBoundingClientRect().top),
+    pdfZoomClipped: [...document.querySelectorAll('.pdf-zoom')].some((el) => el.scrollWidth > el.clientWidth + 1),
+  }));
+  assert.ok(phoneLayout.headerTop <= 1, `phone page header sits at top of viewport (${phoneLayout.headerTop}px)`);
+  assert.equal(phoneLayout.pdfZoomClipped, false, 'PDF zoom and page count are not truncated on phone');
   await phone.waitForTimeout(500);
   await shot(phone, 'ui-phone-page');
   await phone.getByRole('button', { name: 'Page actions' }).click();
@@ -700,6 +721,7 @@ const opened = []; // pages, for a screenshot of each when something fails
   assert.ok(await alice.locator('.graph-edge.annotates').count() > 0, 'reset restores all link types');
   await alice.keyboard.press('Escape');
   await alice.getByRole('heading', { name: 'Workspace knowledge graph' }).waitFor({ state: 'hidden' });
+  await alice.getByRole('button', { name: 'Exit search' }).click();
   console.log('✓ search finds passage notes; graph connects articles, notes, discussions and #tags');
 
   // --- Obsidian-style [./note.md] citation & resizable side panel persisted in browser cache ---

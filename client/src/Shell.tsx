@@ -338,7 +338,7 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
   );
   const themeToggle = (
     <Tooltip label={dark ? 'Light mode' : 'Dark mode'}>
-      <ActionIcon variant="subtle" color="gray" size="lg" aria-label={dark ? 'Light mode' : 'Dark mode'} onClick={() => toggleColorScheme()}>
+      <ActionIcon variant="subtle" color="gray" size={phone ? 'lg' : 'md'} aria-label={dark ? 'Light mode' : 'Dark mode'} onClick={() => toggleColorScheme()}>
         {dark ? <IconSun size={18} /> : <IconMoon size={18} />}
       </ActionIcon>
     </Tooltip>
@@ -406,14 +406,14 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
               </Tooltip>
             )}
           </Group>
-          <Group gap={4} mt={6} grow wrap="nowrap">
-            <Button variant="subtle" color="gray" size="compact-sm" justify="flex-start" leftSection={<IconUsersGroup size={15} />} onClick={() => setWsSettings(true)} aria-label="Workspace settings">
+          <Group gap={2} mt={6} justify="space-between" wrap="nowrap">
+            <Button variant="subtle" color="gray" size="compact-sm" px={6} styles={{ section: { marginInlineEnd: 4 } }} leftSection={<IconUsersGroup size={15} />} onClick={() => setWsSettings(true)} aria-label="Workspace settings">
               Settings
             </Button>
-            <Button variant="subtle" color="gray" size="compact-sm" justify="flex-start" leftSection={<IconPaperclip size={15} />} onClick={() => setFilesOpen(true)} aria-label="Workspace files">
+            <Button variant="subtle" color="gray" size="compact-sm" px={6} styles={{ section: { marginInlineEnd: 4 } }} leftSection={<IconPaperclip size={15} />} onClick={() => setFilesOpen(true)} aria-label="Workspace files">
               Files
             </Button>
-            <Button variant="subtle" color="gray" size="compact-sm" justify="flex-start" leftSection={<IconAffiliate size={15} />} onClick={() => setGraphOpen(true)} aria-label="Open knowledge graph">
+            <Button variant="subtle" color="gray" size="compact-sm" px={6} styles={{ section: { marginInlineEnd: 4 } }} leftSection={<IconAffiliate size={15} />} onClick={() => setGraphOpen(true)} aria-label="Open knowledge graph">
               Graph
             </Button>
           </Group>
@@ -693,7 +693,7 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
       <OnceOpened open={!!userSettings}><UserSettings opened={!!userSettings} tab={userSettings ?? 'profile'} onClose={() => setUserSettings(null)} onChanged={onMeChanged} onError={onError} /></OnceOpened>
       {me.user.role === 'admin' && <OnceOpened open={admin}><AdminPanel me={me.user} opened={admin} onClose={() => setAdmin(false)} onChanged={onMeChanged} onError={onError} /></OnceOpened>}
       <OnceOpened open={filesOpen}><WorkspaceFiles workspaceId={wid} opened={filesOpen} onClose={() => setFilesOpen(false)} me={me.user} pageId={pageId ?? null} canInsert={!!pageId} onOpenPage={(id) => open(id)} onError={onError} /></OnceOpened>
-      <Modal opened={graphOpen} onClose={() => setGraphOpen(false)} title="Workspace knowledge graph" size="min(1100px, 94vw)" centered>
+      <Modal opened={graphOpen} onClose={() => setGraphOpen(false)} title="Workspace knowledge graph" size="min(1100px, 94vw)" fullScreen={phone} centered>
         <GraphPanel wid={wid} onOpenPage={openGraphTarget} />
       </Modal>
       <DeletePageDialog page={deleting?.page ?? null} preview={deleting?.preview ?? null} onCancel={() => setDeleting(null)} onConfirm={confirmDelete} />

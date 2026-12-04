@@ -32,7 +32,7 @@ export function UserSettings({ opened, tab = 'profile', onClose, onChanged, onEr
         <Loader size="sm" />
       ) : (
         <Tabs value={active} onChange={setActive} keepMounted={false}>
-          <Tabs.List mb="md">
+          <Tabs.List mb="md" className="admin-tabs-list">
             <Tabs.Tab value="profile" leftSection={<IconUser size={16} />}>
               Profile
             </Tabs.Tab>

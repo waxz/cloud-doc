@@ -367,7 +367,7 @@ export function PageView({ workspaceId, workspaceArticles, pageId, me, dark, lea
               ))}
             </Breadcrumbs>
           </Group>
-          <Group gap={4} wrap="nowrap">
+          <Group gap={2} wrap="nowrap" style={{ flex: 'none' }}>
             {trailing}
             {phone ? (
               <Menu position="bottom-end" withinPortal>
@@ -399,19 +399,19 @@ export function PageView({ workspaceId, workspaceArticles, pageId, me, dark, lea
               <>
                 {me && (
                   <Tooltip label={starred ? 'Remove from favorites' : 'Add to favorites'}>
-                    <ActionIcon variant="subtle" color={starred ? 'yellow' : 'gray'} size="lg" aria-label={starred ? 'Remove from favorites' : 'Add to favorites'} aria-pressed={starred} onClick={() => toggleFavorite(pageId)}>
+                    <ActionIcon variant="subtle" color={starred ? 'yellow' : 'gray'} size="md" aria-label={starred ? 'Remove from favorites' : 'Add to favorites'} aria-pressed={starred} onClick={() => toggleFavorite(pageId)}>
                       {starred ? <IconStarFilled size={18} /> : <IconStar size={18} />}
                     </ActionIcon>
                   </Tooltip>
                 )}
                 <Tooltip label={wide ? 'Reading width' : 'Full width'}>
-                  <ActionIcon variant={wide ? 'light' : 'subtle'} color={wide ? undefined : 'gray'} size="lg" aria-label={wide ? 'Reading width' : 'Full width'} aria-pressed={wide} onClick={toggleWide}>
+                  <ActionIcon variant={wide ? 'light' : 'subtle'} color={wide ? undefined : 'gray'} size="md" aria-label={wide ? 'Reading width' : 'Full width'} aria-pressed={wide} onClick={toggleWide}>
                     {wide ? <IconArrowsMinimize size={18} /> : <IconArrowsHorizontal size={18} />}
                   </ActionIcon>
                 </Tooltip>
                 <Menu position="bottom-end" withinPortal>
                   <Menu.Target>
-                    <Tooltip label="Export"><ActionIcon variant="subtle" color="gray" size="lg" aria-label="Export page"><IconDownload size={18} /></ActionIcon></Tooltip>
+                    <Tooltip label="Export"><ActionIcon variant="subtle" color="gray" size="md" aria-label="Export page"><IconDownload size={18} /></ActionIcon></Tooltip>
                   </Menu.Target>
                   <Menu.Dropdown>{exportItems}</Menu.Dropdown>
                 </Menu>
@@ -422,7 +422,7 @@ export function PageView({ workspaceId, workspaceArticles, pageId, me, dark, lea
                       <ActionIcon
                         variant={panel === p.key ? 'light' : 'subtle'}
                         color={panel === p.key ? undefined : 'gray'}
-                        size="lg"
+                        size="md"
                         onClick={() => toggle(p.key)}
                         aria-label={PANEL_TITLE[p.key]}
                         aria-pressed={panel === p.key}

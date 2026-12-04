@@ -121,7 +121,7 @@ export function WorkspaceSettings({ workspace, me, opened, onClose, onChanged, o
         )}
         <Divider label="Members" labelPosition="left" />
         {isAdmin && (
-          <Group align="end">
+          <Group align="end" wrap="wrap">
             <Select
               label="Add registered member"
               placeholder="Search name or email"
@@ -132,7 +132,7 @@ export function WorkspaceSettings({ workspace, me, opened, onClose, onChanged, o
               onChange={(v) => setEmail(v ?? '')}
               onSearchChange={setMemberSearch}
               data={availableMembers.map((m) => ({ value: m.email, label: `${m.name} — ${m.email}` }))}
-              style={{ flex: 1 }}
+              style={{ flex: 1, minWidth: 180 }}
             />
             <Select w={120} value={role} onChange={(v) => v && setRole(v)} data={[{ value: 'member', label: 'Member' }, { value: 'admin', label: 'Admin' }]} allowDeselect={false} />
             <Button

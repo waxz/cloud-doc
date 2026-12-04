@@ -1,4 +1,4 @@
-import { ActionIcon, Alert, Badge, Button, Card, Group, Menu, PasswordInput, Progress, SegmentedControl, Select, Stack, Text, TextInput } from '@mantine/core';
+import { ActionIcon, Alert, Badge, Button, Card, Group, Menu, PasswordInput, Progress, SegmentedControl, Select, SimpleGrid, Stack, Text, TextInput } from '@mantine/core';
 import { IconCheck, IconDots, IconPencil, IconPlugConnected, IconPlus, IconRefresh, IconStar, IconTrash, IconX } from '@tabler/icons-react';
 import { useState } from 'react';
 import { api, type ScannedWorkspace, type Storage, type StorageInput, type StorageKind, type StorageScanResult } from './api';
@@ -416,7 +416,7 @@ export function StorageForm({
             autoCapitalize="off"
           />
           {kind !== 'r2_binding' && (
-            <Group grow>
+            <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="xs">
               <TextInput label={kind === 'r2_s3' ? 'Access Key ID' : 'Username'} value={form.username} onChange={set('username')} autoComplete="off" required={kind === 'r2_s3'} />
               <PasswordInput
                 label={kind === 'r2_s3' ? 'Secret Access Key' : 'Password'}
@@ -426,7 +426,7 @@ export function StorageForm({
                 autoComplete="new-password"
                 required={kind === 'r2_s3' && !storage?.hasPassword}
               />
-            </Group>
+            </SimpleGrid>
           )}
           {test && (
             <Group gap="xs" align="center">

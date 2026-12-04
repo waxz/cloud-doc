@@ -22,7 +22,7 @@ body { overflow-x: clip; }
 body { background: var(--mantine-color-body); -webkit-tap-highlight-color: transparent; }
 
 /* ---- navigation ---- */
-.navbar { background: var(--side); position: relative; }
+.navbar { background: var(--side); }
 .nav-resizer, .side-panel-resizer {
   position: absolute; top: 0; bottom: 0; width: 8px; cursor: col-resize; z-index: 35; touch-action: none;
 }
@@ -112,8 +112,8 @@ button.page-icon:hover { background: var(--hover); }
 .pdf-frame { width: 100%; height: 640px; border: 0; border-radius: 6px; background: var(--side); display: block; }
 .pdf-reader { width: 100%; border: 1px solid var(--line); border-radius: 8px; overflow: clip; background: var(--side); }
 .pdf-reader-bar { position: sticky; top: 52px; z-index: 6; min-height: 42px; display: flex; align-items: center; gap: 8px; padding: 0 10px; border-bottom: 1px solid var(--line); background: var(--mantine-color-body); color: var(--muted); }
-.pdf-reader-bar span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pdf-reader-bar a { color: var(--accent); font-size: 12px; text-decoration: none; }
+.pdf-reader-bar .pdf-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pdf-reader-bar a { color: var(--accent); font-size: 12px; text-decoration: none; flex: none; white-space: nowrap; }
 .pdf-pages { padding: 12px 0; overflow-x: auto; } /* every page, one after another, in the page's own scroll: nothing scrolls inside the viewer */
 .pdf-reader-state { height: 160px; display: grid; place-items: center; color: var(--muted); }
 .pdf-reader-error { color: var(--mantine-color-red-6); text-align: center; padding: 24px; }
@@ -209,8 +209,8 @@ button.page-icon:hover { background: var(--hover); }
   width: min(var(--side-panel-width, 400px), calc(100vw - 24px)); flex: none; border-left: 1px solid var(--line); padding: 12px; background: var(--mantine-color-body);
   position: sticky; top: 0; align-self: flex-start; height: 100dvh; overflow-y: auto;
 }
-.reader-panel-head { padding-bottom: 8px; }
-.reader-panel-tabs { display: flex; gap: 4px; margin-top: 10px; padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: var(--side); }
+.reader-panel-head { padding-bottom: 4px; }
+.reader-panel-tabs { display: flex; gap: 4px; margin: 10px 0; padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: var(--side); }
 .reader-panel-tab {
   display: inline-flex; flex: 1; align-items: center; justify-content: center; gap: 6px; min-height: 34px;
   padding: 0 8px; border: 0; border-radius: 7px; background: transparent; color: var(--muted);
@@ -273,6 +273,12 @@ button.page-icon:hover { background: var(--hover); }
   .page-bar { padding: 0 32px; }
   .title-row { padding: 16px 32px 4px; }
   .page .bn-editor { padding-inline: 32px; }
+}
+/* Laptops with both the sidebar and right comment column open: keep horizontal padding compact so controls and text breathe. */
+@media (min-width: 68.75em) and (max-width: 85em) {
+  body:not(.nav-hidden) .page-bar { padding: 0 28px; }
+  body:not(.nav-hidden) .title-row { padding: 16px 28px 4px; }
+  body:not(.nav-hidden) .page .bn-editor { padding-inline: 28px; }
 }
 
 /* ---- phones ---- */
@@ -469,8 +475,8 @@ button.page-icon:hover { background: var(--hover); }
 .pdf-tool:hover:not(:disabled) { background: var(--hover); }
 .pdf-tool:disabled { opacity: .35; cursor: default; }
 .pdf-tool[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
-.pdf-zoom { font-size: 12px; min-width: 38px; text-align: center; color: var(--muted); white-space: nowrap; }
-.pdf-sep { width: 1px; height: 18px; margin: 0 6px; background: var(--line); }
+.pdf-zoom { flex: none; font-size: 12px; min-width: 38px; text-align: center; color: var(--muted); white-space: nowrap; }
+.pdf-sep { flex: none; width: 1px; height: 18px; margin: 0 6px; background: var(--line); }
 .pdf-page-input { width: 34px; height: 24px; border: 1px solid var(--line); border-radius: 6px; text-align: center; font-size: 12px; background: var(--mantine-color-body); color: inherit; }
 @media (max-width: 48em) { .pdf-name { display: none; } .pdf-reader-bar { top: 52px; flex-wrap: wrap; padding: 4px 8px; } .pdf-tools { flex-wrap: wrap; } }
 @media print { .pdf-tools { display: none; } }
