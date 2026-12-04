@@ -31,15 +31,15 @@ const opened = []; // pages, for a screenshot of each when something fails
   };
   const shot = (p, name) => p.screenshot({ path: `${SHOTS}/${name}.png` });
   const btn = (p, name) => p.getByRole('button', { name, exact: true });
-  const headingSize = (p) => p.evaluate(() => {
+  const headingSize = (p, withAttr = true) => p.evaluate((hasAttr) => {
     const block = document.createElement('div');
     block.className = 'bn-block-outer';
-    block.innerHTML = '<div class="bn-block"><div class="bn-block-content" data-content-type="heading" data-level="1"><span class="bn-inline-content">Responsive heading</span></div></div>';
+    block.innerHTML = `<div class="bn-block"><div class="bn-block-content" data-content-type="heading"${hasAttr ? ' data-level="1"' : ''}><span class="bn-inline-content">Responsive heading</span></div></div>`;
     document.querySelector('.bn-editor').append(block);
     const size = parseFloat(getComputedStyle(block.querySelector('.bn-block-content')).fontSize);
     block.remove();
     return size;
-  });
+  }, withAttr);
   const submitTwice = async (p, button) => {
     let posts = 0;
     const isCommentPost = (request) => request.method() === 'POST'
@@ -140,7 +140,8 @@ const opened = []; // pages, for a screenshot of each when something fails
   assert.ok(desktopShell.mainTop <= 1 && desktopShell.mainLeft >= 220, `desktop main sits beside navbar, not below it (${JSON.stringify(desktopShell)})`);
   assert.equal(desktopShell.headerOverflow, false, 'desktop page header fits without horizontal overflow');
   assert.equal(desktopShell.settingsClipped, false, 'sidebar Settings button is not clipped');
-  assert.equal(await headingSize(alice), 30, 'desktop H1 uses Tailwind lg typography');
+  assert.equal(await headingSize(alice, true), 30, 'desktop H1 uses Tailwind lg typography');
+  assert.equal(await headingSize(alice, false), 30, 'desktop H1 without data-level matches lg typography');
   await alice.fill('.title', 'Roadmap');
   const desktopTitleSize = await alice.locator('.title').evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
   assert.ok(desktopTitleSize <= 38, 'page titles stay within the desktop type scale');
@@ -666,10 +667,12 @@ const opened = []; // pages, for a screenshot of each when something fails
       })(),
     };
   });
-  const phoneHeadingSize = await headingSize(phone);
+  const phoneHeadingSize = await headingSize(phone, true);
+  const phoneDefaultH1Size = await headingSize(phone, false);
   assert.ok(phoneType.title <= 26, `phone page title should stay compact; got ${phoneType.title}px`);
   assert.ok(phoneType.title >= 24, `phone page title should remain readable; got ${phoneType.title}px`);
   assert.equal(phoneHeadingSize, 18, `phone H1 blocks should use Tailwind's compact mobile size; got ${phoneHeadingSize}px`);
+  assert.equal(phoneDefaultH1Size, 18, `phone H1 blocks without data-level stay compact; got ${phoneDefaultH1Size}px`);
   assert.ok(phoneType.comment >= 14, `phone comment text should remain readable; got ${phoneType.comment}px`);
   await phone.waitForTimeout(400);
   await shot(phone, 'ui-phone-comments');
@@ -684,6 +687,26 @@ const opened = []; // pages, for a screenshot of each when something fails
   const bar = await phone.locator('.bn-formatting-toolbar').boundingBox();
   assert.ok(bar.x >= 0 && bar.x + bar.width <= 391, 'the formatting toolbar stays on the screen');
   assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'selecting text does not widen the page');
+  // phone toolbar offers direct 1-tap style switching without needing a dropdown
+  await phone.locator('.bn-formatting-toolbar').getByRole('button', { name: 'Heading 2' }).click();
+  await phone.waitForFunction(() => [...document.querySelectorAll('.bn-block-content[data-content-type="heading"][data-level="2"]')].some((b) => b.textContent.includes('Ship the beta in March.')));
+  await phone.locator('.bn-formatting-toolbar').getByRole('button', { name: 'Paragraph' }).click();
+  await phone.waitForFunction(() => [...document.querySelectorAll('.bn-block-content[data-content-type="paragraph"]')].some((b) => b.textContent.includes('Ship the beta in March.')));
+  // typing with virtual keyboard open keeps the editing line clear above the docked mobile toolbar
+  await phone.setViewportSize({ width: 390, height: 340 });
+  await phone.locator('.bn-editor').getByText('Ship the beta in March.').first().tap();
+  await phone.locator('.bn-mobile-formatting-toolbar').waitFor({ timeout: 5000 });
+  await phone.waitForTimeout(250);
+  const lineUncovered = await phone.evaluate(() => {
+    const barEl = document.querySelector('.bn-mobile-formatting-toolbar');
+    const block = [...document.querySelectorAll('.bn-block-content')].find((b) => b.textContent.includes('Ship the beta in March.'));
+    if (!barEl || !block) return false;
+    return block.getBoundingClientRect().bottom <= barEl.getBoundingClientRect().top + 1;
+  });
+  assert.equal(lineUncovered, true, 'docked mobile formatting toolbar stays below the editing line');
+  await phone.setViewportSize({ width: 390, height: 844 });
+  await phone.locator('.bn-editor').getByText('Ship the beta in March.').first().click({ clickCount: 3 });
+  await phone.locator('.bn-formatting-toolbar').waitFor({ timeout: 5000 });
   // columns can be made and undone on a phone too: they stack, with a bar marking the group
   await phone.locator('[data-test^="columns"]').click();
   await phone.getByRole('button', { name: 'Beside the block below' }).click();
@@ -889,7 +912,7 @@ const opened = []; // pages, for a screenshot of each when something fails
   await alice.getByRole('option', { name: /Acme/ }).click();
   await moveDlg.getByRole('button', { name: 'Move', exact: true }).click();
   await alice.locator('.ws-switch').getByText(/Acme/).waitFor({ timeout: 10000 });
-  await nav(alice).getByText('Transfer Note').first().waitFor();
+  await nav(alice).getByText('Transfer Note').nth(1).waitFor();
   assert.equal(await nav(alice).getByText('Transfer Note').count(), 2, 'moved copy joins original article in target workspace');
   await alice.waitForFunction(() => [...document.querySelectorAll('.bn-editor img')].some((i) => i.complete && i.naturalWidth > 0), null, { timeout: 15000 });
   console.log('✓ quick menu copies and moves articles and attached images across workspaces');

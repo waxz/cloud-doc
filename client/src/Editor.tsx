@@ -12,9 +12,26 @@ import {
   SuggestionMenuController,
   useComponentsContext,
   useCreateBlockNote,
+  useUIMode,
 } from '@blocknote/react';
 import { ActionIcon, Alert, Avatar, Button, Checkbox, Group, Loader, Popover, SegmentedControl, SimpleGrid, Slider, Stack, Text, Tooltip, UnstyledButton } from '@mantine/core';
-import { IconArrowBackUp, IconArrowForwardUp, IconFileText, IconFileTypePdf, IconMessagePlus, IconMoodSmile } from '@tabler/icons-react';
+import {
+  IconArrowBackUp,
+  IconArrowForwardUp,
+  IconBlockquote,
+  IconFileText,
+  IconFileTypePdf,
+  IconH1,
+  IconH2,
+  IconH3,
+  IconH4,
+  IconList,
+  IconListCheck,
+  IconListNumbers,
+  IconMessagePlus,
+  IconMoodSmile,
+  IconPilcrow,
+} from '@tabler/icons-react';
 import { useMediaQuery } from '@mantine/hooks';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import YProvider from 'y-partyserver/provider';
@@ -45,7 +62,7 @@ const READING_SETTINGS_KEY = 'cloud-doc-reading-settings';
 
 function defaultReadingSettings(): ReadingSettings {
   const mobile = window.matchMedia('(max-width: 48em)').matches;
-  return { fontSize: mobile ? 17 : 19, lineHeight: mobile ? 1.7 : 1.8 };
+  return { fontSize: mobile ? 16 : 19, lineHeight: mobile ? 1.65 : 1.8 };
 }
 
 function loadReadingSettings(): ReadingSettings {
@@ -657,6 +674,56 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
     return () => el.removeEventListener('mousedown', keepNative, true);
   }, [editable, synced]);
 
+  useEffect(() => {
+    if (!editable || !synced) return;
+    if (!window.matchMedia('(max-width: 48em), (pointer: coarse)').matches) return;
+    let raf = 0;
+    const keepLineClear = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        if (!editor.isFocused()) return;
+        const main = document.querySelector<HTMLElement>('.main');
+        if (!main) return;
+        let rect: { top: number; bottom: number } | null = null;
+        try {
+          rect = editor.prosemirrorView.coordsAtPos(editor.prosemirrorState.selection.head);
+        } catch {
+          return;
+        }
+        if (!rect) return;
+        const headerBottom = document.querySelector<HTMLElement>('.page-header')?.getBoundingClientRect().bottom ?? 52;
+        const mobileBar = document.querySelector<HTMLElement>('.bn-mobile-formatting-toolbar');
+        const desktopBar = !mobileBar ? document.querySelector<HTMLElement>('.bn-formatting-toolbar') : null;
+        const vv = window.visualViewport;
+        const vvBottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
+        const bottomLimit = mobileBar ? mobileBar.getBoundingClientRect().top - 12 : vvBottom - 16;
+        const topLimit = headerBottom + 8;
+        if (rect.bottom > bottomLimit) {
+          main.scrollTop += rect.bottom - bottomLimit;
+        } else if (rect.top < topLimit) {
+          main.scrollTop -= topLimit - rect.top;
+        }
+        if (desktopBar && !editor.prosemirrorState.selection.empty) {
+          const barRect = desktopBar.getBoundingClientRect();
+          if (rect.bottom > barRect.top - 4 && rect.top < barRect.bottom + 4) {
+            main.scrollTop += Math.max(48, rect.bottom - barRect.top + 8);
+          }
+        }
+      });
+    };
+    const offChange = editor.onChange(keepLineClear);
+    const offSel = editor.onSelectionChange(keepLineClear);
+    window.visualViewport?.addEventListener('resize', keepLineClear);
+    window.visualViewport?.addEventListener('scroll', keepLineClear);
+    return () => {
+      cancelAnimationFrame(raf);
+      offChange();
+      offSel();
+      window.visualViewport?.removeEventListener('resize', keepLineClear);
+      window.visualViewport?.removeEventListener('scroll', keepLineClear);
+    };
+  }, [editor, editable, synced]);
+
   // Kept stable: a new component on each render (cursor moves re-render this)
   // would remount the toolbar between mousedown and click.
   const commentRef = useRef(onComment);
@@ -664,15 +731,15 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
   const hasComment = !!onComment;
   const toolbar = useCallback(
     () => (
-      <FormattingToolbar>
-        {...getFormattingToolbarItems()}
-        <ImageSizeButtons key="size" />
-        <ColumnsButton key="columns" doc={doc} />
-        {hasComment && <CommentButton key="comment" onClick={() => {
+      <ToolbarContent
+        editor={editor}
+        doc={doc}
+        hasComment={hasComment}
+        onComment={() => {
           const text = editor.getSelectedText();
           if (text) commentRef.current?.(text, undefined, 'yellow', 'highlight');
-        }} />}
-      </FormattingToolbar>
+        }}
+      />
     ),
     [editor, hasComment, doc]
   );
@@ -1529,6 +1596,89 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
         <SelectionComment editor={editor} onComment={onComment} pageId={pageId} onError={onError} />
       )}
     </div>
+  );
+}
+
+/** Toolbar items: replaces the tall block-type dropdown with direct one-tap style buttons on mobile. */
+function ToolbarContent({
+  editor,
+  doc,
+  hasComment,
+  onComment,
+}: {
+  editor: Editor;
+  doc: Y.Doc;
+  hasComment: boolean;
+  onComment: () => void;
+}) {
+  const uiMode = useUIMode();
+  const phone = useMediaQuery('(max-width: 48em)');
+  const directStyles = phone || uiMode === 'mobile';
+  const items = getFormattingToolbarItems();
+  const filtered = directStyles
+    ? items.filter((item) => (item as { key?: string } | null)?.key !== 'blockTypeSelect')
+    : items;
+  return (
+    <FormattingToolbar>
+      {directStyles && <QuickStyleButtons key="quick-styles" />}
+      {...filtered}
+      <ImageSizeButtons key="size" />
+      <ColumnsButton key="columns" doc={doc} />
+      {hasComment && <CommentButton key="comment" onClick={onComment} />}
+    </FormattingToolbar>
+  );
+}
+
+const QUICK_STYLES: {
+  key: string;
+  label: string;
+  type: string;
+  props?: Record<string, unknown>;
+  icon: typeof IconPilcrow;
+}[] = [
+  { key: 'paragraph', label: 'Paragraph', type: 'paragraph', icon: IconPilcrow },
+  { key: 'h1', label: 'Heading 1', type: 'heading', props: { level: 1 }, icon: IconH1 },
+  { key: 'h2', label: 'Heading 2', type: 'heading', props: { level: 2 }, icon: IconH2 },
+  { key: 'h3', label: 'Heading 3', type: 'heading', props: { level: 3 }, icon: IconH3 },
+  { key: 'h4', label: 'Heading 4', type: 'heading', props: { level: 4 }, icon: IconH4 },
+  { key: 'bullet', label: 'Bullet List', type: 'bulletListItem', icon: IconList },
+  { key: 'numbered', label: 'Numbered List', type: 'numberedListItem', icon: IconListNumbers },
+  { key: 'check', label: 'Check List', type: 'checkListItem', icon: IconListCheck },
+  { key: 'quote', label: 'Quote', type: 'quote', icon: IconBlockquote },
+];
+
+/** Direct one-tap block style buttons on phones so users never have to hunt through a dropdown above the keyboard. */
+function QuickStyleButtons() {
+  const Components = useComponentsContext()!;
+  const editor = useBlockNoteEditor<any, any, any>();
+  const blocks = useSelectedBlocks(editor);
+  const current = blocks[0];
+  if (!current || !QUICK_STYLES.some((s) => s.type === current.type)) return null;
+  return (
+    <>
+      {QUICK_STYLES.map((style) => {
+        const Icon = style.icon;
+        const active =
+          current.type === style.type &&
+          (!style.props || Object.entries(style.props).every(([k, v]) => (current.props as Record<string, unknown>)?.[k] === v));
+        return (
+          <Components.FormattingToolbar.Button
+            key={style.key}
+            className="bn-button"
+            label={style.label}
+            mainTooltip={style.label}
+            isSelected={active}
+            onClick={() => {
+              editor.focus();
+              editor.transact(() => {
+                for (const b of blocks) editor.updateBlock(b, { type: style.type, props: style.props });
+              });
+            }}
+            icon={<Icon size={16} />}
+          />
+        );
+      })}
+    </>
   );
 }
 
