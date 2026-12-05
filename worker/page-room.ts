@@ -338,11 +338,17 @@ export class PageRoom extends YServer<Env> {
       saved.sv = Y.encodeStateVector(this.document);
       saved.hash = hash;
       const currentBytes = saved.baseBytes + saved.updateBytes;
+      const now = Date.now();
       if (wasCold || this.lastReportedBytes < 0 || Math.abs(currentBytes - this.lastReportedBytes) >= 4096) {
         this.lastReportedBytes = currentBytes;
         await this.env.DB.prepare(
-          'UPDATE pages SET doc_bytes = ?, cold_storage_id = NULL, cold_key = NULL, cold_at = NULL WHERE id = ?'
-        ).bind(currentBytes, this.name).run().catch(() => undefined);
+          'UPDATE pages SET doc_bytes = ?, cold_storage_id = NULL, cold_key = NULL, cold_at = NULL, updated_at = ? WHERE id = ?'
+        ).bind(currentBytes, now, this.name).run().catch(() => undefined);
+      } else {
+        await this.env.DB.prepare('UPDATE pages SET updated_at = ? WHERE id = ?')
+          .bind(now, this.name)
+          .run()
+          .catch(() => undefined);
       }
     }
     // The last person leaving: tidy up a long list of updates now, so the next load reads one copy.

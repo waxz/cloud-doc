@@ -1,8 +1,10 @@
 import { type BlockNoteEditor, insertOrUpdateBlockForSlashMenu } from '@blocknote/core';
-import { filterSuggestionItems } from '@blocknote/core/extensions';
+import { filterSuggestionItems, SyntaxHighlightingExtension } from '@blocknote/core/extensions';
 import { withCollaboration } from '@blocknote/core/yjs';
 import { BlockNoteView } from '@blocknote/mantine';
 import {
+  BasicTextStyleButton,
+  blockTypeSelectItems,
   FormattingToolbar,
   FormattingToolbarController,
   getDefaultReactSlashMenuItems,
@@ -14,22 +16,32 @@ import {
   useCreateBlockNote,
   useUIMode,
 } from '@blocknote/react';
-import { ActionIcon, Alert, Avatar, Button, Checkbox, Group, Loader, Popover, SegmentedControl, SimpleGrid, Slider, Stack, Text, Tooltip, UnstyledButton } from '@mantine/core';
+import { ActionIcon, Alert, Avatar, Button, Checkbox, Group, Loader, Modal, Popover, SegmentedControl, Slider, Stack, Text, Textarea, Tooltip, UnstyledButton } from '@mantine/core';
+import { EmojiGrid } from './EmojiPicker';
+import { blocksToMarkdown, RichText } from './richText';
 import {
   IconArrowBackUp,
   IconArrowForwardUp,
   IconBlockquote,
+  IconClearFormatting,
+  IconCloudDownload,
+  IconCode,
+  IconCopy,
   IconFileText,
   IconFileTypePdf,
   IconH1,
   IconH2,
   IconH3,
   IconH4,
+  IconHighlight,
   IconList,
   IconListCheck,
   IconListNumbers,
+  IconMarkdown,
+  IconMathFunction,
   IconMessagePlus,
   IconMoodSmile,
+  IconPhoto,
   IconPilcrow,
 } from '@tabler/icons-react';
 import { useMediaQuery } from '@mantine/hooks';
@@ -38,10 +50,12 @@ import YProvider from 'y-partyserver/provider';
 import { Awareness } from 'y-protocols/awareness';
 import * as Y from 'yjs';
 import { api, TAB_ID, type Comment } from './api';
+import { readCachedPage, writeCachedPage } from './cache';
 import { attachLiveMode } from './liveMode';
 import { href, navigate } from './route';
 import { IconArticle, IconLayoutColumns, IconTextSize } from '@tabler/icons-react';
 import { COMMENT_COLORS, HIGHLIGHT_SHAPES, PageContext, type HighlightShape, schema, type Schema } from './blocks';
+import { createCodeHighlighter } from './codeHighlight';
 import { errorText, formatBytes, highlightPositions, pollWhenVisible, takeFind } from './util';
 
 export interface Person {
@@ -120,6 +134,7 @@ interface Props {
   workspaceId?: string;
   workspaceArticles?: WorkspaceArticle[];
   pageId: string;
+  knownUpdatedAt?: number;
   me: Person;
   canEdit: boolean;
   /** An admin of the page: can still edit it when it is past the size limit, to cut it down. */
@@ -142,12 +157,250 @@ interface Peer extends Person {
   accountId?: string;
 }
 
-const EMOJI = [
-  '📄', '📝', '📌', '📎', '📚', '📖', '🗂️', '📁', '🗃️', '📊', '📈', '🧾',
-  '✅', '☑️', '⭐', '🔥', '💡', '🎯', '🚀', '⚙️', '🛠️', '🔧', '🧪', '🐛',
-  '🔒', '🔑', '🌐', '🏠', '🏢', '👥', '🙋', '💬', '📣', '📅', '⏰', '🗓️',
-  '🎨', '🖼️', '🎬', '🎵', '📷', '🧭', '🗺️', '🌱', '🍀', '☕', '🎉', '❤️',
-];
+function sameMediaUrl(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  try {
+    const ua = new URL(a, window.location.origin);
+    const ub = new URL(b, window.location.origin);
+    if (ua.origin === ub.origin && ua.pathname === ub.pathname) return true;
+    return ua.href === ub.href;
+  } catch {
+    return false;
+  }
+}
+
+function findImageInEditor(editorEl: HTMLElement, url: string): HTMLImageElement | null {
+  for (const img of editorEl.querySelectorAll<HTMLImageElement>('img')) {
+    if (img.closest('.pdf-reader')) continue;
+    const raw = img.getAttribute('src') ?? '';
+    if (sameMediaUrl(raw, url) || sameMediaUrl(img.src, url)) return img;
+  }
+  return null;
+}
+
+/** Converts inline link items to Markdown `[description](url)` text so URLs survive inside code blocks. */
+function inlineWithMarkdownLinks(content: unknown): unknown {
+  if (!Array.isArray(content)) return content;
+  let changed = false;
+  const out: unknown[] = [];
+  for (const item of content as { type?: string; href?: string; text?: string; content?: { text?: string }[] }[]) {
+    if (item?.type === 'link') {
+      changed = true;
+      const desc = (item.content ?? []).map((c) => c.text ?? '').join('').trim();
+      const href = String(item.href ?? '').trim();
+      const text = desc && href && desc !== href ? `[${desc}](${href})` : href || desc;
+      if (text) out.push({ type: 'text', text, styles: {} });
+    } else {
+      out.push(item);
+    }
+  }
+  return changed ? out : content;
+}
+
+/** Converts pasted HTML anchors `<a href="...">desc</a>` into `[desc](url)` text for code blocks. */
+function htmlLinksToMarkdown(html: string): string | null {
+  if (!/<a\b[^>]*href=/i.test(html)) return null;
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  for (const a of doc.querySelectorAll('a[href]')) {
+    const href = (a.getAttribute('href') ?? '').trim();
+    const desc = (a.textContent ?? '').trim();
+    const md = desc && href && desc !== href ? `[${desc}](${href})` : href || desc;
+    a.replaceWith(doc.createTextNode(md));
+  }
+  return doc.body.textContent ?? null;
+}
+
+/** Resolves an image's best source URL from pasted HTML (supporting GitHub data-canonical-src and <picture>). */
+function imageSrcFromElement(img: HTMLImageElement): string {
+  const canonical = img.getAttribute('data-canonical-src')?.trim();
+  const src = img.getAttribute('src')?.trim() ?? '';
+  if (canonical && /^https?:\/\//i.test(canonical)) return canonical;
+  if (/^(https?:\/\/|\/|data:image\/)/i.test(src)) return src;
+  return canonical || src;
+}
+
+/**
+ * Parses pasted HTML containing <table><img>...</table> (such as GitHub README galleries and tables)
+ * so images inside table cells are preserved as real image blocks instead of being stripped.
+ */
+async function blocksFromHtmlWithTableImages(
+  editor: Editor,
+  html: string
+): Promise<{ blocks: any[]; columnGroups: number[][] }> {
+  const parsed = new DOMParser().parseFromString(html, 'text/html');
+  for (const pic of parsed.body.querySelectorAll('picture')) {
+    const img = pic.querySelector('img');
+    if (img) pic.replaceWith(img);
+  }
+  for (const anchor of parsed.body.querySelectorAll('a.anchor')) {
+    if (!anchor.textContent?.trim()) anchor.remove();
+  }
+
+  const blocks: any[] = [];
+  const columnGroups: number[][] = [];
+  let htmlBuffer = '';
+
+  const flushHtml = async () => {
+    const chunk = htmlBuffer.trim();
+    htmlBuffer = '';
+    if (!chunk) return;
+    const part = await editor.tryParseHTMLToBlocks(chunk);
+    blocks.push(...part);
+  };
+
+  for (const node of [...parsed.body.childNodes]) {
+    if (node instanceof HTMLTableElement && node.querySelector('img')) {
+      await flushHtml();
+      const rows = [...node.querySelectorAll('tr')];
+      const extractedImages: { url: string; caption: string; name: string }[] = [];
+      let hasMixedDataCell = false;
+
+      for (const tr of rows) {
+        const cells = [...tr.querySelectorAll('th, td')];
+        const rowImgs = cells.filter((c) => c.querySelector('img'));
+        const rowTextOnly = cells.filter((c) => !c.querySelector('img') && c.textContent?.trim());
+        const isHeaderOnlyRow = cells.length > 0 && cells.every((c) => c.tagName === 'TH') && rowImgs.length === 0;
+        if (rowTextOnly.length > 0 && !isHeaderOnlyRow) {
+          hasMixedDataCell = true;
+        }
+      }
+
+      if (hasMixedDataCell) {
+        const clone = node.cloneNode(true) as HTMLTableElement;
+        for (const img of clone.querySelectorAll('img')) {
+          const url = imageSrcFromElement(img);
+          const alt = (img.getAttribute('alt') ?? '').trim();
+          if (url) {
+            extractedImages.push({ url, caption: alt, name: alt || 'image' });
+            const link = parsed.createElement('a');
+            link.href = url;
+            link.textContent = alt || 'Image';
+            img.replaceWith(link);
+          } else {
+            img.remove();
+          }
+        }
+        const tableBlocks = await editor.tryParseHTMLToBlocks(clone.outerHTML);
+        blocks.push(...tableBlocks);
+        for (const img of extractedImages) {
+          blocks.push({ type: 'image', props: { url: img.url, caption: img.caption, name: img.name } });
+        }
+      } else {
+        let pendingHeaders: string[] = [];
+        for (const tr of rows) {
+          const cells = [...tr.querySelectorAll('th, td')];
+          const rowHasImages = cells.some((c) => c.querySelector('img'));
+          if (!rowHasImages) {
+            pendingHeaders = cells.map((c) => (c.textContent ?? '').trim());
+            continue;
+          }
+          const rowIndices: number[] = [];
+          cells.forEach((cell, idx) => {
+            const imgs = [...cell.querySelectorAll('img')];
+            const cellText = (cell.textContent ?? '').trim();
+            const headerText = pendingHeaders[idx] ?? '';
+            for (const img of imgs) {
+              const url = imageSrcFromElement(img);
+              if (!url) continue;
+              const alt = (img.getAttribute('alt') ?? '').trim();
+              const caption = cellText || headerText || alt;
+              rowIndices.push(blocks.length);
+              blocks.push({ type: 'image', props: { url, caption, name: alt || headerText || 'image' } });
+            }
+          });
+          if (rowIndices.length >= 2 && rowIndices.length <= MAX_COLUMNS) {
+            columnGroups.push(rowIndices);
+          }
+          pendingHeaders = [];
+        }
+      }
+      continue;
+    }
+
+    if (node instanceof Element) htmlBuffer += node.outerHTML;
+    else if (node.textContent?.trim()) htmlBuffer += node.textContent;
+  }
+
+  await flushHtml();
+  return { blocks, columnGroups };
+}
+
+function isInTableCell(editor: { prosemirrorState?: Editor['prosemirrorState'] }): boolean {
+  try {
+    const $from = editor.prosemirrorState?.selection.$from;
+    if (!$from) return false;
+    for (let d = $from.depth; d > 0; d--) {
+      const name = $from.node(d).type.name;
+      if (name === 'tableCell' || name === 'tableHeader') return true;
+    }
+  } catch { /* ignore */ }
+  return false;
+}
+
+function nextTableListNumber($from: Editor['prosemirrorState']['selection']['$from']): number {
+  for (let d = $from.depth; d > 0; d--) {
+    const cell = $from.node(d);
+    if (cell.type.name === 'tableCell' || cell.type.name === 'tableHeader') {
+      const curIdx = $from.index(d);
+      for (let k = curIdx - 1; k >= 0; k--) {
+        const m = /^(\d+)\.\s/.exec(cell.child(k).textContent);
+        if (m) return Number(m[1]) + 1;
+      }
+      break;
+    }
+  }
+  return 1;
+}
+
+function insertCellListItem(editor: Editor, kind: 'bullet' | 'numbered' | 'check') {
+  const view = editor.prosemirrorView;
+  if (!view) return;
+  const { state, dispatch } = view;
+  const { $from } = state.selection;
+  if ($from.parent.type.name !== 'tableParagraph') return;
+  const paraStart = $from.start();
+  const paraText = $from.parent.textContent;
+  const tr = state.tr;
+  if (kind === 'check') {
+    const cbType = state.schema.nodes['inline-checkbox'];
+    if (!cbType) return;
+    if ($from.parent.firstChild?.type.name === 'inline-checkbox') {
+      tr.split($from.pos);
+      const nextPos = tr.selection.from;
+      tr.insert(nextPos, cbType.create({ checked: false }));
+      tr.insertText(' ', nextPos + 1);
+    } else {
+      tr.insert(paraStart, cbType.create({ checked: false }));
+      if (!paraText.startsWith(' ')) tr.insertText(' ', paraStart + 1);
+    }
+    dispatch(tr.scrollIntoView());
+    view.focus();
+    return;
+  }
+  const prefix = kind === 'bullet' ? '• ' : `${nextTableListNumber($from)}. `;
+  if (/^(?:•|\d+\.)\s/.test(paraText)) {
+    tr.split($from.pos);
+    tr.insertText(prefix, tr.selection.from);
+  } else {
+    tr.insertText(prefix, paraStart);
+  }
+  dispatch(tr.scrollIntoView());
+  view.focus();
+}
+
+function uploadAndInsertCellImages(editor: Editor, pageId: string, files: File[], onError: (m: string) => void) {
+  for (const file of files) {
+    if (!file.type.startsWith('image/')) continue;
+    void api.upload(pageId, file).then(
+      (res) => {
+        editor.focus();
+        editor.insertInlineContent([{ type: 'inline-image', props: { url: res.url, name: file.name, width: 180 } }]);
+      },
+      (e) => onError(`${file.name}: ${errorText(e)}`),
+    );
+  }
+}
 
 /** A comment's text for a short preview: formatting marks and links reduced to the words. */
 function briefText(markdown: string): string {
@@ -343,26 +596,54 @@ const noLiveMode = { setLive() {}, isLive: () => false, flush() {}, dispose() {}
  * tab is shown after a while (a few minutes at most), applying what's new. Same surface as the live provider
  * (sync event, awareness, destroy) for the parts of the editor that use it, but nothing is ever sent.
  */
-function snapshotProvider(doc: Y.Doc, pageId: string): YProvider {
+function snapshotProvider(doc: Y.Doc, pageId: string, getUpdatedAt: () => number | undefined): YProvider & { checkVersion: () => void } {
   const listeners = new Map<string, Set<(...args: any[]) => void>>();
   const awareness = new Awareness(doc);
   awareness.setLocalState(null); // a guest is not announced to anyone
   let stopped = false;
-  const load = () =>
-    api.pageSnapshot(pageId).then(
-      (bytes) => {
+  let loadedVersion = 0;
+  let inFlight: Promise<void> | null = null;
+  const emitSync = () => listeners.get('sync')?.forEach((fn) => fn(true));
+  const load = (force = false) => {
+    if (inFlight) return inFlight;
+    inFlight = (async () => {
+      try {
+        const version = getUpdatedAt();
+        if (!force && version && loadedVersion === version) return;
+        const cached = await readCachedPage(pageId);
+        if (stopped) return;
+        if (cached?.snapshot?.byteLength && loadedVersion === 0) {
+          Y.applyUpdate(doc, cached.snapshot, 'cache');
+          emitSync();
+        }
+        if (!force && version && cached?.snapshot?.byteLength && cached.updatedAt === version) {
+          loadedVersion = version;
+          return;
+        }
+        const bytes = await api.pageSnapshot(pageId, version);
         if (stopped) return;
         Y.applyUpdate(doc, bytes, 'snapshot');
-        listeners.get('sync')?.forEach((fn) => fn(true));
-      },
-      () => undefined
-    );
-  void load();
+        loadedVersion = version ?? cached?.updatedAt ?? Date.now();
+        void writeCachedPage(pageId, { updatedAt: loadedVersion, snapshot: Y.encodeStateAsUpdate(doc) });
+        emitSync();
+      } catch {
+        // Ignore transient network failures; retried on poll.
+      } finally {
+        inFlight = null;
+      }
+    })();
+    return inFlight;
+  };
+  void load(true);
   // once more shortly after opening: the author's last few seconds of typing may still have been on their way to the room
-  const again = setTimeout(() => void load(), 4000);
-  const stopPolling = pollWhenVisible(() => void load(), 180_000, 60_000);
+  const again = setTimeout(() => void load(true), 4000);
+  const stopPolling = pollWhenVisible(() => void load(true), 180_000, 60_000);
   return {
     awareness,
+    checkVersion: () => {
+      const version = getUpdatedAt();
+      if (version && version !== loadedVersion) void load();
+    },
     on: (event: string, fn: (...args: any[]) => void) => (listeners.get(event) ?? listeners.set(event, new Set()).get(event)!).add(fn),
     off: (event: string, fn: (...args: any[]) => void) => listeners.get(event)?.delete(fn),
     destroy: () => {
@@ -371,7 +652,7 @@ function snapshotProvider(doc: Y.Doc, pageId: string): YProvider {
       stopPolling();
       awareness.destroy();
     },
-  } as unknown as YProvider;
+  } as unknown as YProvider & { checkVersion: () => void };
 }
 
 /**
@@ -379,13 +660,16 @@ function snapshotProvider(doc: Y.Doc, pageId: string): YProvider {
  * title and emoji are fields in the same document, so they sync like the
  * body. Mount with `key={pageId}` so each page gets a fresh connection.
  */
-export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit, canAdmin, canComment, dark, onTitle, onIcon, onMessage, onEditor, onComment, onError }: Props) {
+export function PageEditor({ workspaceId, workspaceArticles, pageId, knownUpdatedAt, me, canEdit, canAdmin, canComment, dark, onTitle, onIcon, onMessage, onEditor, onComment, onError }: Props) {
+  const phone = useMediaQuery('(max-width: 48em)');
   // A guest (not signed in) reads a snapshot fetched over HTTP and opens no live connection, so they send
   // nothing to the room and never show up in anyone's list of who is on the page.
   const guest = !me.accountId;
+  const knownUpdatedAtRef = useRef(knownUpdatedAt);
+  knownUpdatedAtRef.current = knownUpdatedAt;
   const [{ doc, provider, liveMode }] = useState(() => {
     const doc = new Y.Doc();
-    if (guest) return { doc, provider: snapshotProvider(doc, pageId), liveMode: noLiveMode };
+    if (guest) return { doc, provider: snapshotProvider(doc, pageId, () => knownUpdatedAtRef.current), liveMode: noLiveMode };
     const provider = new YProvider(window.location.host, pageId, doc, {
       party: 'page-room',
       protocol: window.location.protocol === 'https:' ? 'wss' : 'ws',
@@ -405,11 +689,16 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
   const [readingSettingsOpen, setReadingSettingsOpen] = useState(false);
   const [readingSettings, setReadingSettings] = useState(loadReadingSettings);
   const [synced, setSynced] = useState(false);
+  const [cacheReady, setCacheReady] = useState(false);
   const syncedRef = useRef(false);
   const [peers, setPeers] = useState<Peer[]>([]);
   const [selectedMemberId, setSelectedMemberId] = useState<number | null>(null);
   const [overflowOpen, setOverflowOpen] = useState(false);
   const [viewMode, setViewMode] = useState<'edit' | 'read'>('edit');
+  const [markdownOpen, setMarkdownOpen] = useState(false);
+  const [markdownDraft, setMarkdownDraft] = useState('');
+  const [markdownTab, setMarkdownTab] = useState<'edit' | 'preview'>('edit');
+  const [markdownBusy, setMarkdownBusy] = useState(false);
   const [highlightComments, setHighlightComments] = useState<Comment[]>([]);
   const [activeThread, setActiveThread] = useState<string | null>(null);
   const lastDocTextRef = useRef<string>('');
@@ -488,7 +777,13 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
     const onSync = (isSynced: boolean) => {
       syncedRef.current = isSynced;
       setSynced(isSynced);
-      if (isSynced) onMeta();
+      if (isSynced) {
+        onMeta();
+        void writeCachedPage(pageId, {
+          snapshot: Y.encodeStateAsUpdate(doc),
+          ...(knownUpdatedAtRef.current ? { updatedAt: knownUpdatedAtRef.current } : {}),
+        });
+      }
     };
     const onAwareness = () => {
       const list: Peer[] = [];
@@ -519,12 +814,37 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
         // Not one of ours.
       }
     };
+    let saveCacheTimer: ReturnType<typeof setTimeout> | undefined;
+    const onDocUpdate = (_u: Uint8Array, origin: unknown) => {
+      if (!syncedRef.current || origin === 'cache') return;
+      clearTimeout(saveCacheTimer);
+      saveCacheTimer = setTimeout(() => {
+        void writeCachedPage(pageId, {
+          snapshot: Y.encodeStateAsUpdate(doc),
+          updatedAt: Date.now(),
+        });
+      }, 1500);
+    };
+    doc.on('update', onDocUpdate);
+    if (!guest) {
+      void readCachedPage(pageId).then((cached) => {
+        if (syncedRef.current || !cached?.snapshot?.byteLength) return;
+        Y.applyUpdate(doc, cached.snapshot, 'cache');
+        onMeta();
+        setCacheReady(true);
+      });
+    }
     meta.observe(onMeta);
     provider.on('sync', onSync);
     provider.on('custom-message', onCustom);
     provider.awareness.on('change', onAwareness);
     onMeta();
     return () => {
+      clearTimeout(saveCacheTimer);
+      doc.off('update', onDocUpdate);
+      if (syncedRef.current && !guest) {
+        void writeCachedPage(pageId, { snapshot: Y.encodeStateAsUpdate(doc) });
+      }
       meta.unobserve(onMeta);
       provider.off('sync', onSync);
       provider.off('custom-message', onCustom);
@@ -536,6 +856,12 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
     // The doc and provider live as long as this component (keyed by page).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (guest && 'checkVersion' in provider) {
+      (provider as { checkVersion: () => void }).checkVersion();
+    }
+  }, [guest, provider, knownUpdatedAt]);
 
   // The page's block layouts become a stylesheet that follows the shared document, so everyone sees the same arrangement.
   useEffect(() => {
@@ -556,27 +882,55 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
   }, [doc, pageId]);
 
   const editor = useCreateBlockNote(
-    withCollaboration({
-      schema,
-      collaboration: {
-        provider,
-        fragment: doc.getXmlFragment('document-store'),
-        user: { accountId: me.accountId, name: me.name, color: me.color, avatar: me.avatar },
-      },
-      // Files go to the uploader's own storage; the server explains if there's none.
-      uploadFile: async (file: File) => {
-        try {
-          return (await api.upload(pageId, file)).url;
-        } catch (e) {
-          onError(`${file.name}: ${errorText(e)}`);
-          throw e;
-        }
-      },
-    }),
+    ({
+      ...withCollaboration({
+        schema,
+        extensions: [SyntaxHighlightingExtension({ createHighlighter: createCodeHighlighter })],
+        collaboration: {
+          provider,
+          fragment: doc.getXmlFragment('document-store'),
+          user: { accountId: me.accountId, name: me.name, color: me.color, avatar: me.avatar },
+        },
+        // Files go to the uploader's own storage; the server explains if there's none.
+        uploadFile: async (file: File) => {
+          try {
+            return (await api.upload(pageId, file)).url;
+          } catch (e) {
+            onError(`${file.name}: ${errorText(e)}`);
+            throw e;
+          }
+        },
+      }),
+    }) as any,
     []
   ) as unknown as Editor;
 
+  useEffect(() => {
+    const origUpdate = editor.updateBlock.bind(editor);
+    editor.updateBlock = ((blockIdentifier: Parameters<Editor['updateBlock']>[0], update: Parameters<Editor['updateBlock']>[1]) => {
+      if (update?.type === 'codeBlock' && update.content === undefined) {
+        const cur = editor.getBlock(blockIdentifier as any);
+        if (cur && Array.isArray((cur as { content?: unknown }).content)) {
+          const converted = inlineWithMarkdownLinks((cur as { content?: unknown }).content);
+          if (converted !== (cur as { content?: unknown }).content) {
+            return origUpdate(blockIdentifier, { ...update, content: converted as any });
+          }
+        }
+      }
+      return origUpdate(blockIdentifier, update);
+    }) as Editor['updateBlock'];
+    return () => {
+      editor.updateBlock = origUpdate;
+    };
+  }, [editor]);
+
   const editable = synced && canEdit && viewMode === 'edit' && (!oversize || !!canAdmin);
+
+  useEffect(() => {
+    for (const sel of document.querySelectorAll('.page .bn-block-content[data-content-type="codeBlock"] select.code-language-select')) {
+      if (sel instanceof HTMLSelectElement) sel.disabled = !editable;
+    }
+  }, [editable]);
   const [saveNote, setSaveNote] = useState('');
   const lastManualSave = useRef(0);
   // The editor's built-in undo (y-undo) ends up with an empty stack here, so the page keeps
@@ -728,20 +1082,41 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
   // would remount the toolbar between mousedown and click.
   const commentRef = useRef(onComment);
   commentRef.current = onComment;
+  const errorRef = useRef(onError);
+  errorRef.current = onError;
   const hasComment = !!onComment;
   const toolbar = useCallback(
     () => (
       <ToolbarContent
         editor={editor}
         doc={doc}
+        pageId={pageId}
         hasComment={hasComment}
+        onError={(m) => errorRef.current?.(m)}
         onComment={() => {
           const text = editor.getSelectedText();
-          if (text) commentRef.current?.(text, undefined, 'yellow', 'highlight');
+          if (text) {
+            const sel = window.getSelection();
+            const editorEl = document.querySelector<HTMLElement>('.page .bn-editor');
+            const offsets = sel?.rangeCount && editorEl ? getSelectionOffsets(editorEl, sel.getRangeAt(0)) : null;
+            return commentRef.current?.(
+              (offsets?.text || text).slice(0, 2000),
+              offsets ? { start: offsets.start, end: offsets.end } : undefined,
+              'yellow',
+              'highlight'
+            );
+          }
+          const selected = editor.getSelection()?.blocks ?? [editor.getTextCursorPosition().block];
+          const imgBlock = selected.find((b) => b.type === 'image' && String((b.props as { url?: string }).url ?? '').trim());
+          if (imgBlock) {
+            const props = imgBlock.props as { url?: string; caption?: string; name?: string };
+            const label = (props.caption || props.name || 'image').trim();
+            commentRef.current?.(`Image: ${label}`.slice(0, 2000), { pdfUrl: String(props.url ?? '') }, 'yellow', 'box');
+          }
         }}
       />
     ),
-    [editor, hasComment, doc]
+    [editor, hasComment, doc, pageId]
   );
 
   const members = useMemo(() => {
@@ -779,6 +1154,21 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
 
   useEffect(() => {
     const unsub = editor.onChange(() => {
+      // Preserve link URLs + descriptions as `[desc](url)` inside code blocks instead of stripping links.
+      const walk = (blocks: typeof editor.document) => {
+        for (const b of blocks) {
+          if (b.type === 'codeBlock' && Array.isArray(b.content) && b.content.some((c: { type?: string }) => c?.type === 'link')) {
+            const converted = inlineWithMarkdownLinks(b.content);
+            if (converted !== b.content) {
+              editor.updateBlock(b, { content: converted as any });
+              return true;
+            }
+          }
+          if (b.children?.length && walk(b.children)) return true;
+        }
+        return false;
+      };
+      if (walk(editor.document)) return;
       const editorEl = document.querySelector<HTMLElement>('.page .bn-editor');
       if (!editorEl) return;
       const newText = getEditorFullText(editorEl);
@@ -826,13 +1216,24 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
     // Finding where each highlight sits means walking the document's text, so that happens
     // when the comments or the text change. Scrolling and resizing only re-read the rects of
     // the ranges found, and only the ones on screen are drawn.
-    interface Placed { comment: Comment; range: Range; color: string; shape: string }
+    interface Placed { comment: Comment; range?: Range; el?: HTMLElement; color: string; shape: string }
     let placed: Placed[] = [];
     const resolve = () => {
       placed = [];
       const fullText = getEditorFullText(editorEl);
       const lower = fullText.toLocaleLowerCase();
       for (const comment of highlightComments) {
+        if (comment.quote_pdf_url && !comment.quote_page) {
+          const img = findImageInEditor(editorEl, comment.quote_pdf_url);
+          if (!img) continue;
+          placed.push({
+            comment,
+            el: img,
+            color: COMMENT_COLORS.find((item) => item.value === comment.quote_color)?.color ?? '#facc15',
+            shape: comment.quote_shape || 'box',
+          });
+          continue;
+        }
         const needle = comment.quote?.trim();
         if (!needle || comment.quote_pdf_url) continue;
         let range: Range | null = null;
@@ -840,13 +1241,15 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
           if (fullText.slice(comment.quote_start, comment.quote_end) === needle) {
             range = createRangeFromOffsets(editorEl, comment.quote_start, comment.quote_end);
           } else {
-            const best = findClosestMatch(fullText, needle, comment.quote_start);
+            const best = findClosestMatch(fullText, needle, comment.quote_start, 600);
             if (best) {
               range = createRangeFromOffsets(editorEl, best.start, best.end);
               // Found again by its text: draw it there, but don't write it back. The offsets
               // shift whenever embedded content (PDF text, equations) finishes rendering.
               comment.quote_start = best.start;
               comment.quote_end = best.end;
+            } else if (comment.quote_start < fullText.length && comment.quote_end > comment.quote_start) {
+              range = createRangeFromOffsets(editorEl, Math.max(0, comment.quote_start), Math.min(fullText.length, comment.quote_end));
             }
           }
         } else {
@@ -878,18 +1281,27 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
     const marginLayer = document.createElement('div');
     layer.replaceChildren(overlayLayer, marginLayer);
     const margin = new Map<string, HTMLButtonElement>();
+    const rectsFor = (item: Placed): DOMRect[] => {
+      if (item.el) {
+        const r = item.el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 ? [r] : [];
+      }
+      return item.range ? Array.from(item.range.getClientRects()) : [];
+    };
     const paint = () => {
       hitRects = [];
       const fragment = document.createDocumentFragment();
       const viewport = window.innerHeight;
-      for (const { comment, range, color, shape } of placed) {
-        for (const rect of range.getClientRects()) {
+      for (const item of placed) {
+        const { comment, color, shape, el } = item;
+        for (const rect of rectsFor(item)) {
           if (!rect.width || !rect.height || rect.bottom < 0 || rect.top > viewport) continue;
           const overlay = document.createElement('div');
-          overlay.className = `editor-comment-highlight-overlay shape-${shape}${comment.thread_id === activeThread ? ' is-active' : ''}`;
+          overlay.className = `editor-comment-highlight-overlay shape-${shape}${el ? ' is-image' : ''}${comment.thread_id === activeThread ? ' is-active' : ''}`;
           overlay.dataset.threadId = comment.thread_id;
           overlay.dataset.commentId = comment.id;
-          overlay.style.cssText = `left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px;--highlight-color:${color}${shape === 'highlight' ? `;background:${color}66` : ''}`;
+          const imageBg = el && shape === 'highlight' ? `;box-shadow:inset 0 0 0 3px ${color}` : '';
+          overlay.style.cssText = `left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px;--highlight-color:${color}${shape === 'highlight' && !el ? `;background:${color}66` : imageBg}`;
           hitRects.push({ id: comment.id, left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom });
           fragment.appendChild(overlay);
         }
@@ -909,9 +1321,10 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
       const room = showCards ? columnRect!.width - 28 : 0;
       const entries: { thread: string; commentId: string; top: number; height: number }[] = [];
       const seen = new Set<string>();
-      for (const { comment, range } of placed) {
+      for (const item of placed) {
+        const { comment } = item;
         if (seen.has(comment.thread_id)) continue;
-        const first = range.getClientRects()[0];
+        const first = rectsFor(item)[0];
         if (!first || first.bottom < 0 || first.top > viewport) continue;
         seen.add(comment.thread_id);
         entries.push({ thread: comment.thread_id, commentId: comment.id, top: first.top, height: first.height });
@@ -1008,9 +1421,9 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
     const publishPositions = () => {
       const base = editorEl.getBoundingClientRect().top;
       const map: Record<string, number> = {};
-      for (const { comment, range } of placed) {
-        const r = range.getClientRects()[0] ?? range.getBoundingClientRect();
-        if (r) map[comment.thread_id] = Math.round(r.top - base);
+      for (const item of placed) {
+        const r = item.el ? item.el.getBoundingClientRect() : (item.range?.getClientRects()[0] ?? item.range?.getBoundingClientRect());
+        if (r) map[item.comment.thread_id] = Math.round(r.top - base);
       }
       for (const c of highlightComments) {
         if (!c.quote_pdf_url || c.id !== c.thread_id) continue;
@@ -1068,11 +1481,16 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
     const onTransition = (event: Event) => {
       if (!(event.target instanceof Node && layer.contains(event.target))) schedule();
     };
+    const onMediaLoad = (event: Event) => {
+      if (event.target instanceof HTMLImageElement) schedule(true);
+    };
+    editorEl.addEventListener('load', onMediaLoad, true);
     window.addEventListener('transitionend', onTransition, true);
     const unsubscribe = editor.onChange(() => schedule(true));
     return () => {
       cancelAnimationFrame(frame);
       unsubscribe();
+      editorEl.removeEventListener('load', onMediaLoad, true);
       editorEl.removeEventListener('click', onClick);
       editorEl.removeEventListener('mousemove', onMove);
       editorEl.classList.remove('over-highlight');
@@ -1175,26 +1593,39 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
   useEffect(() => {
     let clearTimer: ReturnType<typeof setTimeout> | undefined;
     const showEditorAnnotation = (event: Event) => {
-      const detail = (event as CustomEvent<{ id?: string; text?: string; ack?: { ok: boolean } }>).detail;
+      const detail = (event as CustomEvent<{ id?: string; text?: string; start?: number; end?: number; imageUrl?: string; ack?: { ok: boolean } }>).detail;
       if (!detail) return;
       const editorEl = document.querySelector<HTMLElement>(`.page .bn-editor`);
       if (!editorEl) return;
-      const comment = highlightComments.find((c) => (detail.id && (c.id === detail.id || c.thread_id === detail.id)) || (detail.text && c.quote?.includes(detail.text)));
+      const comment = detail.id ? highlightComments.find((c) => c.id === detail.id || c.thread_id === detail.id) : undefined;
+      const imgUrl = comment?.quote_pdf_url || detail.imageUrl;
+      if (imgUrl && !comment?.quote_page) {
+        const img = findImageInEditor(editorEl, imgUrl);
+        if (!img) return;
+        if (detail.ack) detail.ack.ok = true;
+        img.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        setActiveThread(comment?.thread_id ?? detail.id ?? null);
+        clearTimeout(clearTimer);
+        clearTimer = setTimeout(() => setActiveThread(null), 2500);
+        return;
+      }
       const fullText = getEditorFullText(editorEl);
-      const needle = comment?.quote ?? detail.text;
+      const rawStart = comment?.quote_start ?? detail.start ?? null;
+      const rawEnd = comment?.quote_end ?? detail.end ?? null;
       let range: Range | null = null;
-      if (comment && comment.quote_start !== null && comment.quote_end !== null && fullText.slice(comment.quote_start, comment.quote_end) === needle) {
-        range = createRangeFromOffsets(editorEl, comment.quote_start, comment.quote_end);
-      } else if (needle) {
-        const near = findClosestMatch(fullText, needle, comment?.quote_start ?? 0, Number.MAX_SAFE_INTEGER);
+      if (rawStart !== null && rawEnd !== null && rawEnd > rawStart && rawStart < fullText.length) {
+        range = createRangeFromOffsets(editorEl, Math.max(0, rawStart), Math.min(fullText.length, rawEnd));
+      } else {
+        const needle = (comment?.quote ?? detail.text ?? '').replace(/\s+/g, ' ').trim();
+        const near = needle ? findClosestMatch(fullText, needle, 0, Number.MAX_SAFE_INTEGER) : null;
         if (near) range = createRangeFromOffsets(editorEl, near.start, near.end);
       }
       if (!range) return;
       if (detail.ack) detail.ack.ok = true;
-      // The overlays are fixed-position, so scroll the text itself, then flash the highlight.
+      // The overlays are fixed-position, so scroll the anchored range into center view, then flash the highlight.
       const target = range.startContainer.nodeType === Node.TEXT_NODE ? range.startContainer.parentElement : (range.startContainer as Element);
       target?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      setActiveThread(comment?.thread_id ?? null);
+      setActiveThread(comment?.thread_id ?? detail.id ?? null);
       clearTimeout(clearTimer);
       clearTimer = setTimeout(() => setActiveThread(null), 2500);
     };
@@ -1300,9 +1731,153 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
 
   return (
     <div
-      className={`${synced ? 'page' : 'page is-loading'}${layout === 'article' ? ' is-article' : ''}`}
-      aria-busy={!synced}
+      className={`${synced || cacheReady ? 'page' : 'page is-loading'}${layout === 'article' ? ' is-article' : ''}`}
+      aria-busy={!synced && !cacheReady}
       onClick={handleCitationClick}
+      onPasteCapture={(event) => {
+        if (!editable) return;
+        let current: { id: string; type: string; content?: unknown } | undefined;
+        try {
+          current = editor.getTextCursorPosition().block as { id: string; type: string; content?: unknown };
+        } catch {
+          return;
+        }
+        const html = event.clipboardData?.getData('text/html') ?? '';
+        const files = [...(event.clipboardData?.files ?? [])];
+        if (isInTableCell(editor)) {
+          const imgFiles = files.filter((f) => f.type.startsWith('image/'));
+          if (imgFiles.length) {
+            event.preventDefault();
+            event.stopPropagation();
+            uploadAndInsertCellImages(editor, pageId, imgFiles, onError);
+            return;
+          }
+          if (html && !/<table\b/i.test(html) && /<img\b/i.test(html)) {
+            const docHtml = new DOMParser().parseFromString(html, 'text/html');
+            const imgs = [...docHtml.body.querySelectorAll('img')];
+            const items = imgs
+              .map((img) => ({ url: imageSrcFromElement(img), name: (img.getAttribute('alt') ?? '').trim() || 'image' }))
+              .filter((x) => x.url);
+            if (items.length) {
+              event.preventDefault();
+              event.stopPropagation();
+              editor.insertInlineContent(items.map((x) => ({ type: 'inline-image' as const, props: { url: x.url, name: x.name, width: 180 } })));
+              return;
+            }
+          }
+        }
+        if (!html) return;
+        if (current?.type === 'codeBlock') {
+          const converted = htmlLinksToMarkdown(html);
+          if (!converted) return;
+          event.preventDefault();
+          event.stopPropagation();
+          editor.insertInlineContent([{ type: 'text', text: converted, styles: {} }]);
+          return;
+        }
+        if (/<table\b/i.test(html) && /<img\b/i.test(html)) {
+          event.preventDefault();
+          event.stopPropagation();
+          const anchorId = current.id;
+          const isEmptyPara = current.type === 'paragraph' && (!Array.isArray(current.content) || current.content.length === 0);
+          void blocksFromHtmlWithTableImages(editor, html).then(({ blocks: parsedBlocks, columnGroups }) => {
+            if (!parsedBlocks.length) return;
+            let inserted: { id: string }[] = [];
+            if (isEmptyPara) {
+              inserted = editor.replaceBlocks([anchorId], parsedBlocks).insertedBlocks;
+            } else {
+              inserted = editor.insertBlocks(parsedBlocks, anchorId, 'after');
+            }
+            for (const group of columnGroups) {
+              const firstId = inserted[group[0]!]?.id;
+              if (!firstId) continue;
+              for (let k = 1; k < group.length; k++) {
+                const nextId = inserted[group[k]!]?.id;
+                if (nextId) dropBeside(editor, doc, nextId, firstId, 'right');
+              }
+            }
+          });
+        }
+      }}
+      onDropCapture={(event) => {
+        if (!editable) return;
+        const files = [...(event.dataTransfer?.files ?? [])].filter((f) => f.type.startsWith('image/'));
+        if (!files.length) return;
+        const targetEl = event.target instanceof Element ? event.target : null;
+        if (!targetEl?.closest('td, th') && !isInTableCell(editor)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const coords = editor.prosemirrorView?.posAtCoords({ left: event.clientX, top: event.clientY });
+        if (coords && editor.prosemirrorView) {
+          const tr = editor.prosemirrorView.state.tr;
+          const sel = tr.doc.resolve(coords.pos);
+          if (sel.parent.inlineContent) {
+            editor.prosemirrorView.dispatch(tr.setSelection((editor.prosemirrorView.state.selection.constructor as any).near(sel)));
+          }
+        }
+        uploadAndInsertCellImages(editor, pageId, files, onError);
+      }}
+      onKeyDownCapture={(event) => {
+        if (!editable || !isInTableCell(editor)) return;
+        const view = editor.prosemirrorView;
+        if (!view) return;
+        const { state, dispatch } = view;
+        const { $from, empty } = state.selection;
+        if (!empty || $from.parent.type.name !== 'tableParagraph') return;
+        const paraStart = $from.start();
+        const before = $from.parent.textBetween(0, $from.parentOffset);
+        if (event.key === ' ' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          if (before === '-' || before === '*') {
+            event.preventDefault();
+            event.stopPropagation();
+            dispatch(state.tr.insertText('• ', paraStart, $from.pos));
+            return;
+          }
+          if (before === '[]' || before === '[ ]') {
+            const cbType = state.schema.nodes['inline-checkbox'];
+            if (cbType) {
+              event.preventDefault();
+              event.stopPropagation();
+              const tr = state.tr.delete(paraStart, $from.pos);
+              tr.insert(paraStart, cbType.create({ checked: false }));
+              tr.insertText(' ', paraStart + 1);
+              dispatch(tr);
+              return;
+            }
+          }
+        }
+        if (event.key === 'Enter' && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          const text = $from.parent.textContent;
+          const hasCheckbox = $from.parent.firstChild?.type.name === 'inline-checkbox';
+          const numMatch = /^(\d+)\.\s/.exec(text);
+          const isBullet = /^•\s/.test(text);
+          if (hasCheckbox || numMatch || isBullet) {
+            event.preventDefault();
+            event.stopPropagation();
+            const isEmptyMarker = (isBullet && text.trim() === '•')
+              || (numMatch && text.trim() === `${numMatch[1]}.`)
+              || (hasCheckbox && !text.trim());
+            if (isEmptyMarker) {
+              dispatch(state.tr.delete(paraStart, paraStart + $from.parent.content.size));
+              return;
+            }
+            const tr = state.tr.split($from.pos);
+            const nextStart = tr.selection.from;
+            if (hasCheckbox) {
+              const cbType = state.schema.nodes['inline-checkbox'];
+              if (cbType) {
+                tr.insert(nextStart, cbType.create({ checked: false }));
+                tr.insertText(' ', nextStart + 1);
+              }
+            } else if (isBullet) {
+              tr.insertText('• ', nextStart);
+            } else if (numMatch) {
+              tr.insertText(`${Number(numMatch[1]) + 1}. `, nextStart);
+            }
+            dispatch(tr.scrollIntoView());
+          }
+        }
+      }}
       onFocusCapture={(event) => {
         const target = event.target;
         if (target instanceof HTMLElement && target.classList.contains('title')) setHistoryScope('meta');
@@ -1313,7 +1888,7 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
         '--article-line-height': readingSettings.lineHeight,
       } as React.CSSProperties : undefined}
     >
-      {!synced && (
+      {!synced && !cacheReady && (
         <div className="page-loading" role="status">
           <Loader size="md" />
           <Text size="sm" c="dimmed">{slow ? 'Still connecting… check your network' : 'Loading page…'}</Text>
@@ -1322,7 +1897,7 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
       <Group justify="space-between" className="page-bar">
         <span className={`live-pill${!synced ? ' is-connecting' : editable ? ' is-editing' : !guest ? ' is-reading' : ''}`}>
           <span className="live-dot" aria-hidden="true" />
-          {!synced ? 'Connecting…' : saveNote || (guest ? 'Shared page' : editable ? 'Live · editing' : 'Live · reading')}
+          {!synced ? (cacheReady ? 'Syncing…' : 'Connecting…') : saveNote || (guest ? 'Shared page' : editable ? 'Live · editing' : 'Live · reading')}
         </span>
         <Group gap="sm">
           {editable && (
@@ -1354,6 +1929,23 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
                 </ActionIcon>
               </Tooltip>
             </>
+          )}
+          {canEdit && synced && (
+            <Tooltip label="Edit Markdown">
+              <ActionIcon
+                variant="subtle"
+                color="gray"
+                size="md"
+                aria-label="Edit Markdown"
+                onClick={() => {
+                  setMarkdownDraft(blocksToMarkdown(editor.document as any));
+                  setMarkdownTab('edit');
+                  setMarkdownOpen(true);
+                }}
+              >
+                <IconMarkdown size={18} />
+              </ActionIcon>
+            </Tooltip>
           )}
           {canEdit && synced && (
             <Popover opened={layoutOpen} onChange={setLayoutOpen} position="bottom-end" shadow="md" withinPortal>
@@ -1543,7 +2135,36 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
           getItems={async (query) =>
             filterSuggestionItems(
               [
-                ...getDefaultReactSlashMenuItems(editor),
+                ...getDefaultReactSlashMenuItems(editor).map((item) => {
+                  const key = (item as { key?: string }).key;
+                  const origClick = item.onItemClick;
+                  if (key === 'image') {
+                    return {
+                      ...item,
+                      onItemClick: () => {
+                        if (isInTableCell(editor)) {
+                          editor.insertInlineContent([{ type: 'inline-image', props: { url: '', name: '', width: 180 } }]);
+                          return;
+                        }
+                        origClick();
+                      },
+                    };
+                  }
+                  if (key === 'bullet_list' || key === 'numbered_list' || key === 'check_list') {
+                    const kind = key === 'bullet_list' ? 'bullet' : key === 'numbered_list' ? 'numbered' : 'check';
+                    return {
+                      ...item,
+                      onItemClick: () => {
+                        if (isInTableCell(editor)) {
+                          insertCellListItem(editor, kind);
+                          return;
+                        }
+                        origClick();
+                      },
+                    };
+                  }
+                  return item;
+                }),
                 {
                   title: 'PDF',
                   subtext: 'Embed a PDF document',
@@ -1557,7 +2178,13 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
                   subtext: 'Insert a rendered LaTeX equation',
                   aliases: ['latex', 'math', 'equation'],
                   group: 'Media',
-                  onItemClick: () => insertOrUpdateBlockForSlashMenu(editor, { type: 'latex', props: { source: '' } }),
+                  onItemClick: () => {
+                    if (isInTableCell(editor)) {
+                      editor.insertInlineContent([{ type: 'latex-inline', props: { source: '' } }]);
+                      return;
+                    }
+                    insertOrUpdateBlockForSlashMenu(editor, { type: 'latex', props: { source: '' } });
+                  },
                 },
                 {
                   title: 'Inline LaTeX',
@@ -1595,36 +2222,159 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, me, canEdit
       {canComment && onComment && (!canEdit || viewMode === 'read') && (
         <SelectionComment editor={editor} onComment={onComment} pageId={pageId} onError={onError} />
       )}
+      <Modal
+        opened={markdownOpen}
+        onClose={() => setMarkdownOpen(false)}
+        title="Edit Markdown"
+        size="lg"
+        fullScreen={phone}
+        centered
+      >
+        <Stack gap="sm">
+          <Group justify="space-between" wrap="wrap" gap="xs">
+            <SegmentedControl
+              size="xs"
+              value={markdownTab}
+              onChange={(v) => setMarkdownTab(v as 'edit' | 'preview')}
+              data={[{ value: 'edit', label: 'Markdown' }, { value: 'preview', label: 'Preview' }]}
+            />
+            <Group gap="xs">
+              <Text size="xs" c="dimmed">
+                {markdownDraft ? markdownDraft.split('\n').length : 0} lines · {markdownDraft.length} chars
+              </Text>
+              <Button
+                size="compact-xs"
+                variant="default"
+                onClick={() => navigator.clipboard?.writeText(markdownDraft).catch(() => undefined)}
+              >
+                Copy
+              </Button>
+            </Group>
+          </Group>
+          {markdownTab === 'edit' ? (
+            <Textarea
+              aria-label="Markdown source"
+              placeholder="# Heading&#10;&#10;Write Markdown here…"
+              autosize
+              minRows={14}
+              maxRows={24}
+              value={markdownDraft}
+              onChange={(e) => setMarkdownDraft(e.currentTarget.value)}
+              styles={{
+                input: {
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                  fontSize: phone ? 16 : 13.5,
+                  lineHeight: 1.55,
+                },
+              }}
+            />
+          ) : (
+            <div style={{ minHeight: 280, maxHeight: '56vh', overflowY: 'auto', padding: '10px 12px', border: '1px solid var(--line)', borderRadius: 10 }}>
+              <RichText text={markdownDraft} members={[]} active={null} onToken={() => undefined} />
+            </div>
+          )}
+          <Group justify="flex-end" gap="xs">
+            <Button variant="subtle" color="gray" onClick={() => setMarkdownOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              loading={markdownBusy}
+              onClick={async () => {
+                if (markdownBusy) return;
+                setMarkdownBusy(true);
+                try {
+                  const parsed = await editor.tryParseMarkdownToBlocks(markdownDraft);
+                  editor.replaceBlocks(
+                    editor.document,
+                    parsed.length ? parsed : [{ type: 'paragraph', content: '' } as any]
+                  );
+                  setMarkdownOpen(false);
+                } catch (e) {
+                  onError?.(errorText(e));
+                } finally {
+                  setMarkdownBusy(false);
+                }
+              }}
+            >
+              Apply to page
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
     </div>
   );
 }
 
-/** Toolbar items: replaces the tall block-type dropdown with direct one-tap style buttons on mobile. */
+/** Toolbar items: replaces the tall block-type dropdown with direct one-tap style buttons on mobile, and keeps clear of the left sidebar. */
 function ToolbarContent({
   editor,
   doc,
+  pageId,
   hasComment,
+  onError,
   onComment,
 }: {
   editor: Editor;
   doc: Y.Doc;
+  pageId: string;
   hasComment: boolean;
+  onError: (m: string) => void;
   onComment: () => void;
 }) {
   const uiMode = useUIMode();
   const phone = useMediaQuery('(max-width: 48em)');
   const directStyles = phone || uiMode === 'mobile';
-  const items = getFormattingToolbarItems();
+  const blocks = useSelectedBlocks(editor);
+  const items = getFormattingToolbarItems([
+    ...blockTypeSelectItems(editor as any),
+    { name: 'Code Block', type: 'codeBlock', icon: IconCode as any },
+  ]);
   const filtered = directStyles
     ? items.filter((item) => (item as { key?: string } | null)?.key !== 'blockTypeSelect')
     : items;
+
+  useLayoutEffect(() => {
+    if (directStyles) return;
+    const adjust = () => {
+      const bar = document.querySelector<HTMLElement>('.bn-formatting-toolbar');
+      const navEl = document.querySelector<HTMLElement>('.navbar');
+      if (!bar || !navEl) return;
+      bar.style.marginLeft = '';
+      const navRect = navEl.getBoundingClientRect();
+      if (navRect.width <= 0 || navRect.right <= 0) return;
+      const r = bar.getBoundingClientRect();
+      if (r.left < navRect.right + 8) {
+        const availableRight = window.innerWidth - 12 - r.right;
+        const shift = Math.min(navRect.right + 8 - r.left, Math.max(0, availableRight));
+        if (shift > 0) bar.style.marginLeft = `${shift}px`;
+      }
+    };
+    const id = requestAnimationFrame(adjust);
+    return () => cancelAnimationFrame(id);
+  }, [directStyles, blocks]);
+
+  const extraTools = (
+    <>
+      <TableCellTools key="table-cell-tools" />
+      <BasicTextStyleButton basicTextStyle="code" key="codeStyleButton" />
+      <QuickHighlightButton key="quick-highlight" />
+      <InlineLatexButton key="inline-latex" />
+      <ClearFormattingButton key="clear-formatting" />
+      <ImageSizeButtons key="size" />
+      <SaveRemoteFileButton key="save-remote" pageId={pageId} onError={onError} />
+      <DuplicateBlockButton key="duplicate-block" />
+    </>
+  );
+
   return (
     <FormattingToolbar>
       {directStyles && <QuickStyleButtons key="quick-styles" />}
+      {directStyles && <ColumnsButton key="columns" doc={doc} />}
+      {directStyles && hasComment && <CommentButton key="comment" onClick={onComment} />}
       {...filtered}
-      <ImageSizeButtons key="size" />
-      <ColumnsButton key="columns" doc={doc} />
-      {hasComment && <CommentButton key="comment" onClick={onComment} />}
+      {extraTools}
+      {!directStyles && <ColumnsButton key="columns" doc={doc} />}
+      {!directStyles && hasComment && <CommentButton key="comment" onClick={onComment} />}
     </FormattingToolbar>
   );
 }
@@ -1645,6 +2395,7 @@ const QUICK_STYLES: {
   { key: 'numbered', label: 'Numbered List', type: 'numberedListItem', icon: IconListNumbers },
   { key: 'check', label: 'Check List', type: 'checkListItem', icon: IconListCheck },
   { key: 'quote', label: 'Quote', type: 'quote', icon: IconBlockquote },
+  { key: 'code', label: 'Code Block', type: 'codeBlock', icon: IconCode },
 ];
 
 /** Direct one-tap block style buttons on phones so users never have to hunt through a dropdown above the keyboard. */
@@ -1671,13 +2422,64 @@ function QuickStyleButtons() {
             onClick={() => {
               editor.focus();
               editor.transact(() => {
-                for (const b of blocks) editor.updateBlock(b, { type: style.type, props: style.props });
+                for (const b of blocks) {
+                  const nextContent = style.type === 'codeBlock' ? inlineWithMarkdownLinks((b as { content?: unknown }).content) : undefined;
+                  editor.updateBlock(b, {
+                    type: style.type,
+                    props: style.props,
+                    ...(nextContent !== undefined && nextContent !== (b as { content?: unknown }).content ? { content: nextContent as any } : {}),
+                  });
+                }
               });
             }}
             icon={<Icon size={16} />}
           />
         );
       })}
+    </>
+  );
+}
+
+/** Quick cell actions shown when the cursor is inside a table cell (lists + inline image). */
+function TableCellTools() {
+  const Components = useComponentsContext()!;
+  const editor = useBlockNoteEditor<any, any, any>();
+  const blocks = useSelectedBlocks(editor);
+  const inCell = !!blocks.length && isInTableCell(editor as unknown as Editor);
+  if (!inCell || !editor.isEditable) return null;
+  return (
+    <>
+      <Components.FormattingToolbar.Button
+        className="bn-button"
+        label="Cell Bullet List"
+        mainTooltip="Bullet list in cell"
+        onClick={() => insertCellListItem(editor as unknown as Editor, 'bullet')}
+        icon={<IconList size={16} />}
+      />
+      <Components.FormattingToolbar.Button
+        className="bn-button"
+        label="Cell Numbered List"
+        mainTooltip="Numbered list in cell"
+        onClick={() => insertCellListItem(editor as unknown as Editor, 'numbered')}
+        icon={<IconListNumbers size={16} />}
+      />
+      <Components.FormattingToolbar.Button
+        className="bn-button"
+        label="Cell Check List"
+        mainTooltip="Checklist in cell"
+        onClick={() => insertCellListItem(editor as unknown as Editor, 'check')}
+        icon={<IconListCheck size={16} />}
+      />
+      <Components.FormattingToolbar.Button
+        className="bn-button"
+        label="Cell Image"
+        mainTooltip="Insert image in cell"
+        onClick={() => {
+          editor.focus();
+          editor.insertInlineContent([{ type: 'inline-image', props: { url: '', name: '', width: 180 } }]);
+        }}
+        icon={<IconPhoto size={16} />}
+      />
     </>
   );
 }
@@ -2033,9 +2835,9 @@ function ColumnsButton({ doc }: { doc: Y.Doc }) {
     </Button>
   );
   return (
-    <Popover opened={open} onChange={setOpen} position="bottom" shadow="md" withinPortal={false} floatingStrategy={phone ? 'fixed' : 'absolute'} trapFocus={false} closeOnClickOutside={false}>
+    <Popover opened={open} onChange={setOpen} position="bottom" shadow="md" withinPortal={!!phone} floatingStrategy={phone ? 'fixed' : 'absolute'} trapFocus={false} closeOnClickOutside={false}>
       <Popover.Target>
-        <div>
+        <div onMouseDown={(e) => e.preventDefault()}>
           <Components.FormattingToolbar.Button
             className="bn-button"
             label="Columns"
@@ -2064,13 +2866,135 @@ function ColumnsButton({ doc }: { doc: Y.Doc }) {
   );
 }
 
+function QuickHighlightButton() {
+  const Components = useComponentsContext()!;
+  const editor = useBlockNoteEditor<any, any, any>();
+  const blocks = useSelectedBlocks(editor);
+  if (!editor.isEditable || !blocks.some((b) => b.content !== undefined)) return null;
+  const active = editor.getActiveStyles().backgroundColor === 'yellow';
+  return (
+    <Components.FormattingToolbar.Button
+      className="bn-button"
+      label="Highlight"
+      mainTooltip="Toggle yellow highlight"
+      isSelected={active}
+      icon={<IconHighlight size={16} />}
+      onClick={() => {
+        editor.focus();
+        if (active) editor.removeStyles({ backgroundColor: 'yellow' });
+        else editor.addStyles({ backgroundColor: 'yellow' });
+      }}
+    />
+  );
+}
+
+function InlineLatexButton() {
+  const Components = useComponentsContext()!;
+  const editor = useBlockNoteEditor<any, any, any>();
+  const blocks = useSelectedBlocks(editor);
+  if (!editor.isEditable || !blocks.some((b) => b.content !== undefined)) return null;
+  return (
+    <Components.FormattingToolbar.Button
+      className="bn-button"
+      label="Inline LaTeX"
+      mainTooltip="Insert or convert selection to inline LaTeX"
+      icon={<IconMathFunction size={16} />}
+      onClick={() => {
+        const selected = editor.getSelectedText().trim();
+        editor.focus();
+        editor.insertInlineContent([{ type: 'latex-inline', props: { source: selected } } as any]);
+      }}
+    />
+  );
+}
+
+function ClearFormattingButton() {
+  const Components = useComponentsContext()!;
+  const editor = useBlockNoteEditor<any, any, any>();
+  const blocks = useSelectedBlocks(editor);
+  if (!editor.isEditable || !blocks.some((b) => b.content !== undefined)) return null;
+  return (
+    <Components.FormattingToolbar.Button
+      className="bn-button"
+      label="Clear formatting"
+      mainTooltip="Clear inline styles"
+      icon={<IconClearFormatting size={16} />}
+      onClick={() => {
+        editor.focus();
+        editor.removeStyles({
+          bold: true,
+          italic: true,
+          underline: true,
+          strike: true,
+          code: true,
+          textColor: editor.getActiveStyles().textColor || 'default',
+          backgroundColor: editor.getActiveStyles().backgroundColor || 'default',
+        } as any);
+      }}
+    />
+  );
+}
+
+function DuplicateBlockButton() {
+  const Components = useComponentsContext()!;
+  const editor = useBlockNoteEditor<any, any, any>();
+  const blocks = useSelectedBlocks(editor);
+  const block = blocks.length === 1 ? blocks[0] : undefined;
+  if (!block || !editor.isEditable) return null;
+  return (
+    <Components.FormattingToolbar.Button
+      className="bn-button"
+      label="Duplicate block"
+      mainTooltip="Duplicate block below"
+      icon={<IconCopy size={16} />}
+      onClick={() => {
+        const copy = { type: block.type, props: { ...(block.props as Record<string, unknown>) }, ...(block.content !== undefined ? { content: block.content } : {}), ...(block.children?.length ? { children: block.children } : {}) };
+        editor.insertBlocks([copy as any], block, 'after');
+      }}
+    />
+  );
+}
+
+function SaveRemoteFileButton({ pageId, onError }: { pageId: string; onError: (m: string) => void }) {
+  const Components = useComponentsContext()!;
+  const editor = useBlockNoteEditor<any, any, any>();
+  const blocks = useSelectedBlocks(editor);
+  const [busy, setBusy] = useState(false);
+  const block = blocks.length === 1 ? blocks[0] : undefined;
+  if (!block || !editor.isEditable || !['image', 'video', 'audio', 'pdf', 'file'].includes(block.type)) return null;
+  const props = block.props as { url?: string; name?: string };
+  const url = String(props.url ?? '').trim();
+  const isRemote = /^https?:\/\//i.test(url) && !url.startsWith(`${window.location.origin}/api/files/`);
+  if (!isRemote) return null;
+  return (
+    <Components.FormattingToolbar.Button
+      className="bn-button"
+      label="Save to storage"
+      mainTooltip="Download remote URL to workspace storage"
+      icon={<IconCloudDownload size={16} />}
+      onClick={async () => {
+        if (busy) return;
+        setBusy(true);
+        try {
+          const saved = await api.downloadRemoteFile(pageId, url, props.name || undefined);
+          editor.updateBlock(block, { props: { url: saved.url, name: saved.name } } as any);
+        } catch (e) {
+          onError(errorText(e));
+        } finally {
+          setBusy(false);
+        }
+      }}
+    />
+  );
+}
+
 function CommentButton({ onClick }: { onClick: () => void }) {
   const Components = useComponentsContext()!;
   return (
     <Components.FormattingToolbar.Button
       className="bn-button"
       label="Comment"
-      mainTooltip="Comment on the selection"
+      mainTooltip="Comment on the selection or image"
       icon={<IconMessagePlus size={18} />}
       onClick={onClick}
     />
@@ -2090,38 +3014,31 @@ function IconPicker({ icon, editable, onPick }: { icon: string; editable: boolea
           </UnstyledButton>
         ) : (
           <Tooltip label="Add icon">
-            <ActionIcon variant="subtle" color="gray" className="add-icon" onClick={() => setOpen((o) => !o)} aria-label="Add icon">
-              <IconMoodSmile size={20} />
-            </ActionIcon>
+            <UnstyledButton className="add-icon add-icon-pill" onClick={() => setOpen((o) => !o)} aria-label="Add icon">
+              <IconMoodSmile size={15} />
+              <span>Add icon</span>
+            </UnstyledButton>
           </Tooltip>
         )}
       </Popover.Target>
       <Popover.Dropdown p="xs">
-        <SimpleGrid cols={8} spacing={2} verticalSpacing={2}>
-          {EMOJI.map((e) => (
-            <UnstyledButton key={e} className="emoji" onClick={() => (onPick(e), setOpen(false))}>
-              {e}
-            </UnstyledButton>
-          ))}
-        </SimpleGrid>
-        {icon && (
-          <Button size="compact-xs" variant="subtle" color="gray" mt={6} fullWidth onClick={() => (onPick(''), setOpen(false))}>
-            Remove icon
-          </Button>
-        )}
+        <EmojiGrid
+          onSelect={(e) => (onPick(e), setOpen(false))}
+          onRemove={icon ? () => (onPick(''), setOpen(false)) : undefined}
+        />
       </Popover.Dropdown>
     </Popover>
   );
 }
 
-/** For read mode: a toolbar over selected text for instant highlighting or commenting. */
+/** For read mode: a toolbar over selected text or clicked image for instant highlighting or commenting. */
 function SelectionComment({ editor, onComment, pageId, onError }: {
   editor: Editor;
   onComment: (quote: string, anchor?: { page?: number; rects?: number[][]; pdfUrl?: string; start?: number; end?: number }, color?: string, shape?: string) => void;
   pageId: string;
   onError?: (message: string) => void;
 }) {
-  const [at, setAt] = useState<{ x: number; y: number; bottom: number; text: string; start: number; end: number } | null>(null);
+  const [at, setAt] = useState<{ x: number; y: number; bottom: number; text: string; start: number; end: number; imageUrl?: string } | null>(null);
   const box = useRef<HTMLDivElement>(null);
   // Keep the toolbar inside the window: shift it sideways at the edges, and put it under the text near the top.
   useLayoutEffect(() => {
@@ -2145,15 +3062,38 @@ function SelectionComment({ editor, onComment, pageId, onError }: {
       const editorEl = node && (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>('.bn-editor');
       // A PDF has its own toolbar (it also stores where on the page the selection is).
       const inPdf = node && (node instanceof Element ? node : node.parentElement)?.closest('.pdf-reader');
-      if (!text || !editorEl || !sel?.rangeCount || inPdf) return setAt(null);
+      if (!text || !editorEl || !sel?.rangeCount || inPdf) {
+        setAt((cur) => (cur?.imageUrl ? cur : null));
+        return;
+      }
       const range = sel.getRangeAt(0);
       const offsets = getSelectionOffsets(editorEl, range);
       if (!offsets) return setAt(null);
       const r = range.getBoundingClientRect();
       setAt({ x: r.left + r.width / 2, y: r.top, bottom: r.bottom, text: offsets.text, start: offsets.start, end: offsets.end });
     };
+    const onDocClick = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('.selection-comment')) return;
+      if (target instanceof HTMLImageElement && target.closest('.page .bn-editor') && !target.closest('.pdf-reader')) {
+        const imageUrl = target.getAttribute('src') || target.src;
+        if (!imageUrl) return;
+        const r = target.getBoundingClientRect();
+        const blockEl = target.closest('.bn-block-content');
+        const cap = blockEl?.querySelector('.bn-file-caption')?.textContent?.trim();
+        const label = `Image: ${cap || target.alt || 'image'}`.slice(0, 2000);
+        setShape('box');
+        setAt({ x: r.left + r.width / 2, y: Math.max(64, r.top), bottom: r.bottom, text: label, start: 0, end: 0, imageUrl });
+        return;
+      }
+      if (!window.getSelection()?.toString().trim()) setAt(null);
+    };
     document.addEventListener('selectionchange', update);
-    return () => document.removeEventListener('selectionchange', update);
+    document.addEventListener('click', onDocClick);
+    return () => {
+      document.removeEventListener('selectionchange', update);
+      document.removeEventListener('click', onDocClick);
+    };
   }, []);
   if (!at) return null;
   return (
@@ -2188,11 +3128,10 @@ function SelectionComment({ editor, onComment, pageId, onError }: {
             onClick={() => {
               setColor(item.value);
               api.addComment(pageId, '', {
-                quote: at.text.slice(0, 500),
+                quote: at.text.slice(0, 2000),
                 quoteColor: item.value,
                 quoteShape: shape,
-                quoteStart: at.start,
-                quoteEnd: at.end,
+                ...(at.imageUrl ? { quotePdfUrl: at.imageUrl } : { quoteStart: at.start, quoteEnd: at.end }),
               }).then(() => {
                 window.dispatchEvent(new CustomEvent('cloud-doc-comments-changed'));
                 window.getSelection()?.collapseToEnd(); // removeAllRanges() leaves ProseMirror swallowing the next mousedown, so nothing can be selected again
@@ -2209,7 +3148,7 @@ function SelectionComment({ editor, onComment, pageId, onError }: {
         className="selection-comment-action"
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => {
-          onComment(at.text.slice(0, 500), { start: at.start, end: at.end }, color, shape);
+          onComment(at.text.slice(0, 2000), at.imageUrl ? { pdfUrl: at.imageUrl } : { start: at.start, end: at.end }, color, shape);
           window.getSelection()?.collapseToEnd(); // removeAllRanges() leaves ProseMirror swallowing the next mousedown, so nothing can be selected again
           setAt(null);
         }}

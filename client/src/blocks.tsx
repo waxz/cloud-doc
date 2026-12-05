@@ -1,6 +1,7 @@
-import { BlockNoteSchema, defaultBlockSpecs, defaultInlineContentSpecs } from '@blocknote/core';
+import { BlockNoteSchema, createCodeBlockSpec, defaultBlockSpecs, defaultInlineContentSpecs } from '@blocknote/core';
+import { CODE_LANGUAGES, resolveCodeLanguage } from './codeHighlight';
 import { createReactBlockSpec, createReactInlineContentSpec, ResizableFileBlockWrapper } from '@blocknote/react';
-import { IconArrowAutofitHeight, IconArrowAutofitWidth, IconChevronDown, IconChevronUp, IconFileTypePdf, IconZoomIn, IconZoomOut } from '@tabler/icons-react';
+import { IconArrowAutofitHeight, IconArrowAutofitWidth, IconChevronDown, IconChevronUp, IconCloudDownload, IconFileTypePdf, IconPhoto, IconX, IconZoomIn, IconZoomOut } from '@tabler/icons-react';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -718,6 +719,16 @@ export const latexInline = createReactInlineContentSpec(
   {
     render: ({ inlineContent, updateInlineContent, editor }) => {
       const source = inlineContent.props.source;
+      const inputRef = useRef<HTMLInputElement>(null);
+      useEffect(() => {
+        try {
+          if (!source && editor.isEditable && editor.prosemirrorView?.hasFocus()) {
+            inputRef.current?.focus();
+          }
+        } catch {
+          /* editor view may not be mounted yet */
+        }
+      }, []);
       let html = '';
       try {
         html = katex.renderToString(source || '\\text{LaTeX}', { displayMode: false, throwOnError: false, maxExpand: 1000, maxSize: 500 });
@@ -728,9 +739,18 @@ export const latexInline = createReactInlineContentSpec(
         <span className="latex-inline">
           {editor.isEditable ? (
             <input
+              ref={inputRef}
               aria-label="Inline LaTeX source"
               value={source}
               placeholder="LaTeX"
+              onMouseDown={(event) => event.stopPropagation()}
+              onKeyDown={(event) => {
+                event.stopPropagation();
+                if (event.key === 'Enter' || event.key === 'Escape') {
+                  event.preventDefault();
+                  editor.focus();
+                }
+              }}
               onChange={(event) => updateInlineContent({ type: 'latex-inline', props: { source: event.currentTarget.value } })}
             />
           ) : null}
@@ -741,9 +761,294 @@ export const latexInline = createReactInlineContentSpec(
   }
 );
 
+function InlineImageView({
+  inlineContent,
+  updateInlineContent,
+  editor,
+}: {
+  inlineContent: { props: { url: string; name: string; width: number } };
+  updateInlineContent: (update: { type: 'inline-image'; props: { url: string; name: string; width: number } }) => void;
+  editor: { isEditable: boolean; focus: () => void };
+}) {
+  const { pageId } = useContext(PageContext);
+  const { url, name, width } = inlineContent.props;
+  const [urlDraft, setUrlDraft] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  if (!url) {
+    if (!editor.isEditable) return null;
+    const applyUrl = () => {
+      const clean = urlDraft.trim();
+      if (!clean) return;
+      const derived = clean.split('/').pop()?.split('?')[0] || 'image';
+      updateInlineContent({ type: 'inline-image', props: { url: clean, name: name || derived, width: width || 180 } });
+    };
+    return (
+      <span className="inline-image-picker" contentEditable={false} onMouseDown={(e) => e.stopPropagation()}>
+        <input
+          ref={fileRef}
+          type="file"
+          accept="image/*"
+          style={{ display: 'none' }}
+          onChange={(event) => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = '';
+            if (!file || !pageId) return;
+            setBusy(true);
+            setErr('');
+            api.upload(pageId, file).then(
+              (res) => updateInlineContent({ type: 'inline-image', props: { url: res.url, name: file.name, width: width || 180 } }),
+              (e) => setErr(e instanceof Error ? e.message : 'Upload failed'),
+            ).finally(() => setBusy(false));
+          }}
+        />
+        <button type="button" className="inline-image-btn" disabled={busy} onClick={() => fileRef.current?.click()}>
+          <IconPhoto size={13} /> {busy ? 'Uploading…' : 'Upload'}
+        </button>
+        <input
+          type="url"
+          className="inline-image-url"
+          aria-label="Cell image URL"
+          placeholder="Paste image URL"
+          value={urlDraft}
+          onChange={(e) => setUrlDraft(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              applyUrl();
+            }
+          }}
+        />
+        <button type="button" className="inline-image-btn" disabled={!urlDraft.trim()} onClick={applyUrl}>Add</button>
+        {err && <span className="inline-image-err">{err}</span>}
+      </span>
+    );
+  }
+
+  const isRemote = /^https?:\/\//i.test(url);
+  return (
+    <span className="inline-image-wrap" contentEditable={false} onMouseDown={(e) => e.stopPropagation()}>
+      <img src={url} alt={name || 'image'} style={{ width: `${Math.max(48, Math.min(640, width || 180))}px` }} />
+      {editor.isEditable && (
+        <span className="inline-image-tools">
+          <button
+            type="button"
+            title="Smaller"
+            aria-label="Smaller cell image"
+            onClick={() => updateInlineContent({ type: 'inline-image', props: { url, name, width: Math.max(60, (width || 180) - 40) } })}
+          >−</button>
+          <button
+            type="button"
+            title="Larger"
+            aria-label="Larger cell image"
+            onClick={() => updateInlineContent({ type: 'inline-image', props: { url, name, width: Math.min(560, (width || 180) + 40) } })}
+          >+</button>
+          {isRemote && pageId && (
+            <button
+              type="button"
+              title="Save to storage"
+              aria-label="Save cell image to storage"
+              disabled={busy}
+              onClick={() => {
+                setBusy(true);
+                api.downloadRemoteFile(pageId, url, name).then(
+                  (res) => updateInlineContent({ type: 'inline-image', props: { url: res.url, name: res.name || name, width } }),
+                  () => undefined,
+                ).finally(() => setBusy(false));
+              }}
+            ><IconCloudDownload size={12} /></button>
+          )}
+          <button
+            type="button"
+            title="Replace image"
+            aria-label="Replace cell image"
+            onClick={() => updateInlineContent({ type: 'inline-image', props: { url: '', name, width } })}
+          ><IconX size={12} /></button>
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** Inline image rendered cleanly inside table cells or text paragraphs. */
+export const inlineImage = createReactInlineContentSpec(
+  {
+    type: 'inline-image',
+    propSchema: {
+      url: { default: '' as const },
+      name: { default: '' as const },
+      width: { default: 180 },
+    },
+    content: 'none',
+  },
+  {
+    render: (props) => <InlineImageView {...props} />,
+  }
+);
+
+/** Clickable task checkbox usable inside table cells or inline lists. */
+export const inlineCheckbox = createReactInlineContentSpec(
+  {
+    type: 'inline-checkbox',
+    propSchema: { checked: { default: false } },
+    content: 'none',
+  },
+  {
+    render: ({ inlineContent, updateInlineContent, editor }) => {
+      const checked = !!inlineContent.props.checked;
+      return (
+        <button
+          type="button"
+          role="checkbox"
+          aria-checked={checked}
+          aria-label="Task checkbox"
+          className={`inline-checkbox${checked ? ' is-checked' : ''}`}
+          contentEditable={false}
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (editor.isEditable) updateInlineContent({ type: 'inline-checkbox', props: { checked: !checked } });
+          }}
+        >
+          {checked ? '✓' : ''}
+        </button>
+      );
+    },
+  }
+);
+
+/**
+ * Wraps BlockNote's code block spec so the language selector stays interactive across
+ * async sync / Read->Edit toggles, doesn't crash on alias or unknown language names,
+ * and shields clicks from ProseMirror's NodeView selection handling.
+ */
+function editableCodeBlockSpec() {
+  const base = createCodeBlockSpec({ defaultLanguage: 'text', supportedLanguages: CODE_LANGUAGES });
+  const baseRender = base.implementation.render!;
+  return {
+    ...base,
+    implementation: {
+      ...base.implementation,
+      render(this: any, block: any, editor: any) {
+        const currentLang = resolveCodeLanguage(block?.props?.language);
+        const safeLang = currentLang in CODE_LANGUAGES ? currentLang : 'text';
+        const rendered = baseRender.call(
+          this,
+          { ...block, props: { ...block?.props, language: safeLang } },
+          editor
+        ) as {
+          dom: HTMLElement;
+          contentDOM?: HTMLElement;
+          destroy?: () => void;
+          stopEvent?: (event: Event) => boolean;
+          ignoreMutation?: (mutation: { target: Node }) => boolean;
+          update?: (node: { type: { name: string }; attrs: Record<string, unknown> }) => boolean;
+        };
+        const oldSelect = rendered.dom.querySelector('select');
+        oldSelect?.parentElement?.remove();
+
+        const wrap = document.createElement('div');
+        wrap.className = 'code-block-lang-wrap';
+        wrap.contentEditable = 'false';
+
+        const select = document.createElement('select');
+        select.className = 'code-language-select';
+        select.setAttribute('aria-label', 'Code language');
+        for (const [id, info] of Object.entries(CODE_LANGUAGES)) {
+          const opt = document.createElement('option');
+          opt.value = id;
+          opt.text = info.name;
+          select.appendChild(opt);
+        }
+        const ensureOption = (lang: string) => {
+          if (!(lang in CODE_LANGUAGES) && !Array.from(select.options).some((o) => o.value === lang)) {
+            const opt = document.createElement('option');
+            opt.value = lang;
+            opt.text = lang;
+            select.appendChild(opt);
+          }
+        };
+        ensureOption(currentLang);
+        select.value = currentLang;
+        rendered.dom.setAttribute('data-language', currentLang);
+        select.disabled = !editor?.isEditable;
+
+        const onMouseDown = (event: Event) => event.stopPropagation();
+        const onChange = () => {
+          if (!editor?.isEditable) {
+            select.value = resolveCodeLanguage(block?.props?.language);
+            return;
+          }
+          const next = select.value;
+          rendered.dom.setAttribute('data-language', next);
+          editor.updateBlock(block.id, { props: { language: next } });
+        };
+        wrap.addEventListener('mousedown', onMouseDown);
+        select.addEventListener('mousedown', onMouseDown);
+        select.addEventListener('change', onChange);
+
+        let editableObserver: MutationObserver | undefined;
+        let pmDom: HTMLElement | undefined;
+        try {
+          pmDom = editor?.prosemirrorView?.dom as HTMLElement | undefined;
+        } catch {
+          pmDom = undefined;
+        }
+        if (pmDom && typeof MutationObserver !== 'undefined') {
+          editableObserver = new MutationObserver(() => {
+            select.disabled = !editor.isEditable;
+          });
+          editableObserver.observe(pmDom, { attributes: true, attributeFilter: ['contenteditable'] });
+        }
+
+        wrap.appendChild(select);
+        const pre = rendered.dom.querySelector('pre');
+        if (pre) rendered.dom.insertBefore(wrap, pre);
+        else rendered.dom.insertBefore(wrap, rendered.dom.firstChild);
+
+        const baseDestroy = rendered.destroy;
+        return {
+          ...rendered,
+          stopEvent: (event: Event) => !!(event.target instanceof Node && wrap.contains(event.target)),
+          ignoreMutation: (mutation: { target: Node }) => wrap.contains(mutation.target),
+          update: (node: { type: { name: string }; attrs: Record<string, unknown> }) => {
+            if (node.type.name !== 'codeBlock' || node.attrs.id !== block.id) return false;
+            const nextLang = resolveCodeLanguage(String(node.attrs.language ?? 'text'));
+            ensureOption(nextLang);
+            select.value = nextLang;
+            select.disabled = !editor?.isEditable;
+            rendered.dom.setAttribute('data-language', nextLang);
+            return true;
+          },
+          destroy: () => {
+            editableObserver?.disconnect();
+            wrap.removeEventListener('mousedown', onMouseDown);
+            select.removeEventListener('mousedown', onMouseDown);
+            select.removeEventListener('change', onChange);
+            baseDestroy?.();
+          },
+        };
+      },
+    },
+  } as typeof base;
+}
+
 export const schema = BlockNoteSchema.create({
-  blockSpecs: { ...defaultBlockSpecs, pdf: pdfBlock(), latex: latexBlock() },
-  inlineContentSpecs: { ...defaultInlineContentSpecs, 'latex-inline': latexInline },
+  blockSpecs: {
+    ...defaultBlockSpecs,
+    codeBlock: editableCodeBlockSpec(),
+    pdf: pdfBlock(),
+    latex: latexBlock(),
+  },
+  inlineContentSpecs: {
+    ...defaultInlineContentSpecs,
+    'latex-inline': latexInline,
+    'inline-image': inlineImage,
+    'inline-checkbox': inlineCheckbox,
+  },
 });
 
 export type Schema = typeof schema;

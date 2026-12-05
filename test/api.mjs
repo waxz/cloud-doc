@@ -1512,6 +1512,85 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
   }
 }
 
+// --- page metadata & Yjs snapshot timestamp caching ---
+{
+  const p = await alice.ok('POST', `/api/projects/${general.id}/pages`, { title: 'Cached page' });
+  const r1 = await fetch(`${BASE}/api/pages/${p.id}`, { headers: { cookie: alice.cookieHeader } });
+  assert.equal(r1.status, 200);
+  const etag1 = r1.headers.get('etag');
+  assert.ok(etag1, 'page GET includes ETag');
+  assert.match(r1.headers.get('cache-control') ?? '', /no-cache/);
+  const pageData1 = await r1.json();
+
+  const r304 = await fetch(`${BASE}/api/pages/${p.id}`, {
+    headers: { cookie: alice.cookieHeader, 'if-none-match': etag1 },
+  });
+  assert.equal(r304.status, 304, 'matching page ETag returns 304');
+
+  const s1 = await fetch(`${BASE}/api/pages/${p.id}/snapshot?v=${pageData1.page.updated_at}`, {
+    headers: { cookie: alice.cookieHeader },
+  });
+  assert.equal(s1.status, 200);
+  const snapEtag1 = s1.headers.get('etag');
+  assert.ok(snapEtag1, 'snapshot GET includes ETag');
+  assert.match(s1.headers.get('cache-control') ?? '', /immutable/);
+
+  const s304 = await fetch(`${BASE}/api/pages/${p.id}/snapshot?v=${pageData1.page.updated_at}`, {
+    headers: { cookie: alice.cookieHeader, 'if-none-match': snapEtag1 },
+  });
+  assert.equal(s304.status, 304, 'matching snapshot ETag returns 304');
+
+  await sleep(10);
+  const aLive = await alice.connect(p.id);
+  aLive.doc.getXmlFragment('document-store').insert(0, [new Y.XmlElement('paragraph')]);
+  await sleep(700);
+  aLive.close();
+
+  const r2 = await fetch(`${BASE}/api/pages/${p.id}`, {
+    headers: { cookie: alice.cookieHeader, 'if-none-match': etag1 },
+  });
+  assert.equal(r2.status, 200, 'stale ETag after live edit returns 200');
+  const pageData2 = await r2.json();
+  assert.ok(pageData2.page.updated_at > pageData1.page.updated_at, 'updated_at advances after doc edit');
+  assert.notEqual(r2.headers.get('etag'), etag1, 'page ETag changes after edit');
+  console.log('✓ page metadata & snapshot caching: ETag, 304, immutable versioned snapshots, timestamp invalidation');
+}
+
+// --- remote URL download into workspace storage ---
+{
+  const http = await import('node:http');
+  const remotePdf = Buffer.from('%PDF-1.4\n1 0 obj <<>> endobj\ntrailer <<>>\n%%EOF\n');
+  const srv = http.createServer((req, res) => {
+    if (req.url === '/spec.pdf') {
+      res.writeHead(200, { 'content-type': 'application/pdf', 'content-length': remotePdf.byteLength });
+      return res.end(remotePdf);
+    }
+    if (req.url === '/pic') {
+      res.writeHead(200, { 'content-type': 'image/png', 'content-length': png.byteLength });
+      return res.end(png);
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const { port } = srv.address();
+  try {
+    const p = await alice.ok('POST', `/api/projects/${general.id}/pages`, { title: 'Remote downloads' });
+    await alice.expect(400, 'POST', `/api/pages/${p.id}/files/remote`, { url: 'ftp://example.com/file.pdf' });
+    await alice.expect(400, 'POST', `/api/pages/${p.id}/files/remote`, { url: 'http://169.254.169.254/latest/meta-data/' });
+    const fPdf = await alice.ok('POST', `/api/pages/${p.id}/files/remote`, { url: `http://127.0.0.1:${port}/spec.pdf` });
+    assert.equal(fPdf.name, 'spec.pdf');
+    assert.equal(fPdf.mime, 'application/pdf');
+    assert.deepEqual([...(await alice.ok('GET', fPdf.url))], [...remotePdf]);
+    const fImg = await alice.ok('POST', `/api/pages/${p.id}/files/remote`, { url: `http://127.0.0.1:${port}/pic` });
+    assert.equal(fImg.name, 'pic.png');
+    assert.equal(fImg.mime, 'image/png');
+    assert.deepEqual([...(await alice.ok('GET', fImg.url))], [...png]);
+    console.log('✓ remote download: URL validation, PDF & image downloaded to storage');
+  } finally {
+    srv.close();
+  }
+}
+
 a.close();
 dav.close();
 console.log('\nAll API checks passed');

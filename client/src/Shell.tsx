@@ -370,6 +370,14 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
     [pages]
   );
   const totalPages = useMemo(() => Object.values(pages).reduce((sum, list) => sum + list.length, 0), [pages]);
+  const currentPageUpdatedAt = useMemo(() => {
+    if (!pageId) return undefined;
+    for (const list of Object.values(pages)) {
+      const hit = list.find((p) => p.id === pageId);
+      if (hit) return hit.updated_at;
+    }
+    return undefined;
+  }, [pages, pageId]);
   const openGraphTarget = (id: string, threadId?: string) => {
     navigate(href.workspace(wid, id, threadId));
     setGraphOpen(false);
@@ -548,8 +556,22 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
               <div className="project">
                 <Text size="xs" fw={600} c="dimmed" tt="uppercase" className="project-head">Favorites</Text>
                 {favoritePages.map((p) => (
-                  <div key={p.id} className={`hit${p.id === pageId ? ' is-active' : ''}`} onClick={() => open(p.id)}>
-                    <div className="hit-title">{p.icon ? `${p.icon} ` : ''}{p.title || 'Untitled'}</div>
+                  <div
+                    key={p.id}
+                    role="button"
+                    tabIndex={0}
+                    className={`tree-row${p.id === pageId ? ' active' : ''}`}
+                    onClick={() => open(p.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        open(p.id);
+                      }
+                    }}
+                  >
+                    <span className="tree-spacer" />
+                    <span className="tree-icon">{p.icon || <IconFileText size={15} stroke={1.6} />}</span>
+                    <span className="tree-title">{p.title || 'Untitled'}</span>
                   </div>
                 ))}
               </div>
@@ -665,6 +687,7 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
             workspaceId={wid}
             workspaceArticles={workspaceArticles}
             pageId={pageId}
+            knownUpdatedAt={currentPageUpdatedAt}
             initialCommentId={commentId}
             me={me.user}
             dark={dark}
@@ -701,54 +724,58 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
                 </Group>
               ) : (
                 <Stack gap="lg" className="workspace-hub">
-                  <Group justify="space-between" align="flex-start" wrap="wrap" gap="md">
-                    <Group gap="sm" wrap="nowrap">
-                      <Avatar size={44} radius="md" color={colorFor(wid)} variant="filled">
-                        {(workspace.displayName ?? workspace.name).slice(0, 1).toUpperCase()}
-                      </Avatar>
-                      <div>
-                        <Title order={2}>{workspace.displayName ?? workspace.name}</Title>
-                        <Text size="sm" c="dimmed">
-                          {projects.length} {projects.length === 1 ? 'project' : 'projects'} · {totalPages} {totalPages === 1 ? 'page' : 'pages'}
-                        </Text>
-                      </div>
-                    </Group>
-                    <Group gap="xs" wrap="wrap">
-                      {projects[0] && atLeast(projects[0].role, 'editor') && (
-                        <Button leftSection={<IconPlus size={16} />} onClick={() => createPage(projects[0]!.id, null)}>
-                          New page in {projects[0].name}
+                  <div className="workspace-hub-hero">
+                    <Group justify="space-between" align="center" wrap="wrap" gap="md">
+                      <Group gap="md" wrap="nowrap">
+                        <Avatar size={48} radius="md" color={colorFor(wid)} variant="filled">
+                          {(workspace.displayName ?? workspace.name).slice(0, 1).toUpperCase()}
+                        </Avatar>
+                        <div>
+                          <Title order={2} lh={1.2}>{workspace.displayName ?? workspace.name}</Title>
+                          <Text size="sm" c="dimmed" mt={2}>
+                            {projects.length} {projects.length === 1 ? 'project' : 'projects'} · {totalPages} {totalPages === 1 ? 'page' : 'pages'}
+                          </Text>
+                        </div>
+                      </Group>
+                      <Group gap="xs" wrap="wrap">
+                        {projects[0] && atLeast(projects[0].role, 'editor') && (
+                          <Button leftSection={<IconPlus size={16} />} onClick={() => createPage(projects[0]!.id, null)}>
+                            New page in {projects[0].name}
+                          </Button>
+                        )}
+                        <Button variant="default" leftSection={<IconPaperclip size={15} />} onClick={() => setFilesOpen(true)}>
+                          Files
                         </Button>
-                      )}
-                      <Button variant="default" leftSection={<IconPaperclip size={15} />} onClick={() => setFilesOpen(true)}>
-                        Files
-                      </Button>
-                      <Button variant="default" leftSection={<IconAffiliate size={15} />} onClick={() => setGraphOpen(true)}>
-                        Graph
-                      </Button>
+                        <Button variant="default" leftSection={<IconAffiliate size={15} />} onClick={() => setGraphOpen(true)}>
+                          Graph
+                        </Button>
+                      </Group>
                     </Group>
-                  </Group>
+                  </div>
                   {recentPages.length > 0 ? (
-                    <Stack gap={6}>
-                      <Text size="xs" fw={600} tt="uppercase" c="dimmed">
+                    <Stack gap={8}>
+                      <Text size="xs" fw={650} tt="uppercase" c="dimmed" style={{ letterSpacing: '0.06em' }}>
                         Recent pages
                       </Text>
-                      <div className="workspace-recent-card">
+                      <div className="workspace-recent-grid">
                         {recentPages.map((p) => (
-                          <button key={p.id} type="button" className="workspace-recent-row" onClick={() => open(p.id)}>
-                            <Group gap="sm" wrap="nowrap" style={{ minWidth: 0 }}>
-                              <span className="tree-icon">{p.icon || <IconFileText size={16} stroke={1.6} />}</span>
-                              <div style={{ minWidth: 0 }}>
-                                <Text size="sm" fw={500} truncate="end">
+                          <button key={p.id} type="button" className="workspace-recent-card-item" onClick={() => open(p.id)}>
+                            <Group gap="sm" wrap="nowrap" align="flex-start" style={{ minWidth: 0, width: '100%' }}>
+                              <span className="workspace-recent-icon">{p.icon || <IconFileText size={16} stroke={1.6} />}</span>
+                              <div style={{ minWidth: 0, flex: 1 }}>
+                                <Text size="sm" fw={600} truncate="end">
                                   {p.title || 'Untitled'}
                                 </Text>
-                                <Text size="xs" c="dimmed" truncate="end">
-                                  {projectName[p.project_id] ?? ''}
-                                </Text>
+                                <Group justify="space-between" gap="xs" mt={4} wrap="nowrap">
+                                  <Text size="xs" c="dimmed" truncate="end">
+                                    {projectName[p.project_id] ?? ''}
+                                  </Text>
+                                  <Text size="xs" c="dimmed" style={{ flex: 'none' }}>
+                                    {timeAgo(p.updated_at)}
+                                  </Text>
+                                </Group>
                               </div>
                             </Group>
-                            <Text size="xs" c="dimmed" style={{ flex: 'none' }}>
-                              {timeAgo(p.updated_at)}
-                            </Text>
                           </button>
                         ))}
                       </div>

@@ -7,6 +7,7 @@ import { IconCheck, IconChevronDown, IconChevronRight, IconLink, IconMessageCirc
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, atLeast, type Comment, type RegisteredMember, type Role, type User } from './api';
 import { COMMENT_COLORS, HIGHLIGHT_SHAPES, schema } from './blocks';
+import { EmojiButton, EmojiSuggestionMenu } from './EmojiPicker';
 import { blocksToMarkdown, matchesToken, RichText, type TokenFilter } from './richText';
 import { colorFor, errorText, highlightPositions, timeAgo } from './util';
 
@@ -154,7 +155,7 @@ export function CommentsPanel({ mode, pageId, role, me, dark = false, editor, re
   }, [pageId, onError]);
   useEffect(() => {
     if (!quoteRequest) return;
-    setQuote(quoteRequest.text.slice(0, 500));
+    setQuote(quoteRequest.text.slice(0, 2000));
     setQuoteAnchor(quoteRequest.anchor);
     setQuoteColor(quoteRequest.color);
     setQuoteShape(quoteRequest.shape);
@@ -287,7 +288,7 @@ export function CommentsPanel({ mode, pageId, role, me, dark = false, editor, re
     <Thread key={root.id} root={root} replies={replies} focused={focusedId === root.id} me={me} role={role} dark={dark} run={run} pageId={pageId} members={members} token={token} onToken={toggleToken} />
   );
   // Highlights are grouped by where they are: a heading each time the place changes (a PDF page, or the text).
-  const placeOf = (root: Comment) => (root.quote_page ? `PDF · page ${root.quote_page}` : 'In the text');
+  const placeOf = (root: Comment) => (root.quote_page ? `PDF · page ${root.quote_page}` : root.quote_pdf_url ? 'Images' : 'In the text');
   const showComposer = canComment && (mode === 'discussion' || !!quote);
 
   return (
@@ -296,7 +297,7 @@ export function CommentsPanel({ mode, pageId, role, me, dark = false, editor, re
         <Paper p={8} radius="lg" className="composer">
           {quote && (
             <div className="composer-quote" style={{ borderLeftColor: QUOTE_COLORS[quoteColor ?? 'yellow'] ?? QUOTE_COLORS.yellow }}>
-              <Text size="xs" lineClamp={2}>
+              <Text size="xs">
                 {quoteAnchor?.page !== undefined && <Text span size="xs" c="dimmed" fw={600}>p.{quoteAnchor.page} · </Text>}
                 <span className={quoteShape ? `quote-${quoteShape}` : undefined}>{quote}</span>
               </Text>
@@ -310,10 +311,14 @@ export function CommentsPanel({ mode, pageId, role, me, dark = false, editor, re
             <BlockNoteView editor={commentEditor} theme={dark ? 'dark' : 'light'} formattingToolbar slashMenu={false} onChange={() => setDraft(editorText(commentEditor))}>
               <CommentSlashMenu editor={commentEditor} />
               <MentionMenu editor={commentEditor} members={members} meId={me?.id} />
+              <EmojiSuggestionMenu editor={commentEditor} />
             </BlockNoteView>
           </div>
           <Group justify="space-between" mt={6} wrap="nowrap" gap={6}>
-            <Text size="xs" c="dimmed">Ctrl+Enter to send · @ to mention</Text>
+            <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
+              <EmojiButton onPick={(emoji) => { commentEditor.focus(); commentEditor.insertInlineContent(emoji); }} />
+              <Text size="xs" c="dimmed" truncate="end">Ctrl+Enter to send · @ mention · : emoji</Text>
+            </Group>
             <Button size="compact-sm" radius="xl" disabled={!draft.trim() || posting} loading={posting} onClick={post}>
               {mode === 'highlights' && quote ? 'Save note' : mode === 'highlights' ? 'Comment' : 'Post'}
             </Button>
@@ -431,11 +436,15 @@ function ReplyComposer({ pageId, threadId, parentId, me, dark = false, run, memb
         <BlockNoteView editor={editor} theme={dark ? 'dark' : 'light'} formattingToolbar slashMenu={false} onChange={() => setText(editorText(editor))}>
           <CommentSlashMenu editor={editor} />
           <MentionMenu editor={editor} members={members} meId={me?.id} />
+          <EmojiSuggestionMenu editor={editor} />
         </BlockNoteView>
       </div>
-      <Group gap={6} mt={6} justify="flex-end">
-        <Button size="compact-xs" variant="subtle" color="gray" radius="xl" onClick={onDone}>Cancel</Button>
-        <Button size="compact-xs" radius="xl" disabled={!text.trim() || sending} loading={sending} onClick={send}>Reply</Button>
+      <Group justify="space-between" mt={6} wrap="nowrap">
+        <EmojiButton onPick={(emoji) => { editor.focus(); editor.insertInlineContent(emoji); }} />
+        <Group gap={6}>
+          <Button size="compact-xs" variant="subtle" color="gray" radius="xl" onClick={onDone}>Cancel</Button>
+          <Button size="compact-xs" radius="xl" disabled={!text.trim() || sending} loading={sending} onClick={send}>Reply</Button>
+        </Group>
       </Group>
     </div>
   );
@@ -497,14 +506,16 @@ export function Thread({ root, replies, focused, me, role, dark = false, run, pa
         onClick={() => {
           if (root.quote_page && root.quote_pdf_url) {
             window.dispatchEvent(new CustomEvent('cloud-doc-show-pdf-annotation', { detail: { id: root.thread_id, page: root.quote_page, pdfUrl: root.quote_pdf_url } }));
+          } else if (root.quote_pdf_url) {
+            window.dispatchEvent(new CustomEvent('cloud-doc-show-editor-annotation', { detail: { id: root.thread_id, imageUrl: root.quote_pdf_url } }));
           } else if (root.quote) {
-            window.dispatchEvent(new CustomEvent('cloud-doc-show-editor-annotation', { detail: { id: root.thread_id, text: root.quote } }));
+            window.dispatchEvent(new CustomEvent('cloud-doc-show-editor-annotation', { detail: { id: root.thread_id, text: root.quote, start: root.quote_start ?? undefined, end: root.quote_end ?? undefined } }));
           }
         }}
       >
       {root.quote && (
         <Group justify="space-between" wrap="nowrap" align="flex-start" mb={4} gap={4}>
-          <Text size="sm" fw={500} className="thread-quote" lineClamp={3}>
+          <Text size="sm" fw={500} className="thread-quote">
             {root.quote_page && <Text span size="xs" c="dimmed" fw={600}>p.{root.quote_page} · </Text>}
             <span className={root.quote_shape ? `quote-${root.quote_shape}` : undefined}>“{root.quote}”</span>
           </Text>
@@ -579,7 +590,14 @@ function CommentItem({ c, me, role, run, members, token, onToken }: {
   const mine = !!me && c.author_id === me.id;
   const canDelete = mine || (!!me && atLeast(role, 'admin'));
   return (
-    <div className="comment" onClick={(e) => e.stopPropagation()}>
+    <div
+      className="comment"
+      onClick={(e) => {
+        if (editing || (e.target instanceof Element && e.target.closest('button, a, input, textarea, [role="button"], [role="menuitem"], .mantine-Menu-dropdown'))) {
+          e.stopPropagation();
+        }
+      }}
+    >
       <Group justify="space-between" gap={4} wrap="nowrap">
         <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
           {c.author_avatar ? (
@@ -594,7 +612,7 @@ function CommentItem({ c, me, role, run, members, token, onToken }: {
           {canDelete && <Menu.Item color="red" onClick={() => { if (window.confirm(c.id === c.thread_id ? 'Delete this whole thread and its replies?' : 'Delete this comment and the replies to it?')) run(() => api.deleteComment(c.id)); }}>{c.id === c.thread_id ? 'Delete thread' : 'Delete'}</Menu.Item>}
         </Menu.Dropdown></Menu>}
       </Group>
-      {editing ? <><Textarea size="xs" autosize value={body} onChange={(e) => setBody(e.currentTarget.value)} /><Group gap={6} mt={4}><Button size="compact-xs" disabled={!body.trim()} onClick={() => run(async () => { await api.editComment(c.id, body.trim()); setEditing(false); })}>Save</Button><Button size="compact-xs" variant="subtle" onClick={() => { setEditing(false); setBody(c.body); }}>Cancel</Button></Group></> : (
+      {editing ? <><Textarea size="xs" autosize value={body} onChange={(e) => setBody(e.currentTarget.value)} /><Group justify="space-between" mt={4}><EmojiButton onPick={(emoji) => setBody((cur) => `${cur}${emoji}`)} /><Group gap={6}><Button size="compact-xs" disabled={!body.trim()} onClick={() => run(async () => { await api.editComment(c.id, body.trim()); setEditing(false); })}>Save</Button><Button size="compact-xs" variant="subtle" onClick={() => { setEditing(false); setBody(c.body); }}>Cancel</Button></Group></Group></> : (
         c.body ? (
           <RichText text={c.body} members={members} onToken={onToken} active={token} />
         ) : (

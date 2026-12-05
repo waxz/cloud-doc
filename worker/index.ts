@@ -117,6 +117,7 @@ route('PATCH', '/api/pages/:id', (r, e, u, [id]) => pages.movePage(r, e, u, id!)
 route('POST', '/api/pages/:id/copy', (r, e, u, [id]) => pages.copyPage(r, e, u, id!));
 route('DELETE', '/api/pages/:id', (r, e, u, [id]) => pages.deletePage(r, e, u, id!));
 route('POST', '/api/pages/:id/files', (r, e, u, [id]) => files.uploadFile(r, e, u, id!));
+route('POST', '/api/pages/:id/files/remote', (r, e, u, [id]) => files.downloadRemoteFile(r, e, u, id!));
 route('GET', '/api/workspaces/:w/files', (r, e, u, [w]) => files.listWorkspaceFiles(e, u, w!));
 route('GET', '/api/pages/:id/delete-preview', (r, e, u, [id]) => files.deletePreview(r, e, u, id!));
 route('GET', '/api/pages/:id/files', (r, e, u, [id]) => files.listFiles(r, e, u, id!));

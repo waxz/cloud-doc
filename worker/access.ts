@@ -88,7 +88,7 @@ export async function requireProject(env: Env, user: User | null, projectId: str
 
 export interface PageAccess {
   role: Role;
-  page: { id: string; project_id: string; parent_id: string | null; title: string };
+  page: { id: string; project_id: string; parent_id: string | null; title: string; updated_at: number };
   /** True when the role comes from a share link rather than project membership. */
   viaShare: boolean;
 }
@@ -127,7 +127,7 @@ export async function pageAccess(
   const [pgId, row] = await Promise.all([
     playgroundWorkspaceId(env),
     env.DB.prepare(
-      `SELECT p.id, p.project_id, p.parent_id, p.title, pr.read_only, pr.workspace_id
+      `SELECT p.id, p.project_id, p.parent_id, p.title, p.updated_at, pr.read_only, pr.workspace_id
        FROM pages p JOIN projects pr ON pr.id = p.project_id WHERE p.id = ?`
     )
       .bind(pageId)
@@ -142,7 +142,7 @@ export async function pageAccess(
   const locked = (!!pgId && row.workspace_id === pgId) || (!!row.read_only && fromProject !== 'admin');
   const role = locked && inheritedRole !== null && fromProject !== 'admin' ? 'viewer' : inheritedRole;
   if (!role) return null;
-  const page = { id: row.id, project_id: row.project_id, parent_id: row.parent_id, title: row.title };
+  const page = { id: row.id, project_id: row.project_id, parent_id: row.parent_id, title: row.title, updated_at: row.updated_at };
   return { role, page, viaShare: !atLeast(fromProject, role) };
 }
 

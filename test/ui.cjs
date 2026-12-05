@@ -173,6 +173,7 @@ const opened = []; // pages, for a screenshot of each when something fails
   assert.match(htmlExport, /class="document-header"/, 'HTML export provides a consistent document header');
   await alice.fill('.title', 'Roadmap');
   await alice.getByRole('button', { name: 'Add icon' }).click();
+  await alice.getByLabel('Search emojis').fill('launch');
   await alice.locator('.emoji', { hasText: '🚀' }).click();
   await treeRow(alice, 'Roadmap').locator('.tree-icon', { hasText: '🚀' }).waitFor();
   await alice.click('.bn-editor');
@@ -286,7 +287,9 @@ const opened = []; // pages, for a screenshot of each when something fails
   const panel = bob.locator('.side-panel');
   await panel.getByText('Highlights').first().waitFor();
   await panel.locator('.composer .comment-editor .bn-editor').click();
-  await bob.keyboard.type('Is March realistic?');
+  await bob.keyboard.type('Is March realistic? ');
+  await panel.locator('.composer').getByRole('button', { name: 'Add emoji' }).click();
+  await bob.locator('.emoji', { hasText: '🤔' }).click();
   await submitTwice(bob, panel.getByRole('button', { name: 'Save note', exact: true }));
   await alice.getByRole('button', { name: 'Highlights', exact: true }).click();
   await alice.getByText('Is March realistic?').waitFor({ timeout: 8000 });
@@ -304,7 +307,9 @@ const opened = []; // pages, for a screenshot of each when something fails
   // and a page-level discussion
   await alice.getByRole('button', { name: 'Discussion', exact: true }).click();
   await alice.locator('.composer .comment-editor .bn-editor').click();
-  await alice.keyboard.type('Kickoff #plan with https://example.com');
+  await alice.keyboard.type('Kickoff #plan with https://example.com ');
+  await alice.locator('.side-panel .composer').getByRole('button', { name: 'Add emoji' }).click();
+  await alice.locator('.emoji', { hasText: '🎉' }).click();
   await submitTwice(alice, btn(alice, 'Post'));
   await alice.locator('.comment-token-tag', { hasText: '#plan' }).waitFor();
   await alice.locator('.comment-link', { hasText: 'https://example.com' }).waitFor();
@@ -705,6 +710,8 @@ const opened = []; // pages, for a screenshot of each when something fails
   });
   assert.equal(lineUncovered, true, 'docked mobile formatting toolbar stays below the editing line');
   await phone.setViewportSize({ width: 390, height: 844 });
+  await phone.waitForTimeout(250);
+  await phone.locator('.bn-mobile-formatting-toolbar').waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
   await phone.locator('.bn-editor').getByText('Ship the beta in March.').first().click({ clickCount: 3 });
   await phone.locator('.bn-formatting-toolbar').waitFor({ timeout: 5000 });
   // columns can be made and undone on a phone too: they stack, with a bar marking the group
@@ -917,6 +924,188 @@ const opened = []; // pages, for a screenshot of each when something fails
   await alice.waitForFunction(() => [...document.querySelectorAll('.bn-editor img')].some((i) => i.complete && i.naturalWidth > 0), null, { timeout: 15000 });
   console.log('✓ quick menu copies and moves articles and attached images across workspaces');
 
+  // --- edit toolbar z-index/clearance, extra tools, comment on image, and remote URL download ---
+  const remoteSrv = require('node:http').createServer((req, res) => {
+    const buf = fs.readFileSync(req.url === '/remote-diagram.png' ? `${SHOTS}/diagram.png` : `${SHOTS}/checklist.pdf`);
+    res.writeHead(200, {
+      'content-type': req.url === '/remote-diagram.png' ? 'image/png' : 'application/pdf',
+      'content-length': buf.byteLength,
+    });
+    res.end(buf);
+  });
+  await new Promise((r) => remoteSrv.listen(0, '127.0.0.1', r));
+  const remotePort = remoteSrv.address().port;
+  try {
+    // 1. Check toolbar sits above left sidebar (z-index > navbar) and exposes new tools (Code, Highlight, Inline LaTeX, Clear formatting, Duplicate)
+    await alice.locator('.bn-editor p').first().click();
+    await alice.keyboard.type('Toolbar check line');
+    await alice.locator('.bn-editor').getByText('Toolbar check line').dblclick();
+    const editBar = alice.locator('.bn-formatting-toolbar');
+    await editBar.waitFor({ timeout: 5000 });
+    const barZ = await editBar.evaluate((el) => Number(getComputedStyle(el.closest('[style*="z-index"]') || el).zIndex || 0));
+    const navZ = await alice.locator('.navbar').evaluate((el) => Number(getComputedStyle(el).zIndex || 0));
+    assert.ok(barZ > navZ, `edit toolbar z-index (${barZ}) exceeds navbar (${navZ})`);
+    for (const label of ['Code', 'Highlight', 'Inline LaTeX', 'Clear formatting', 'Duplicate block']) {
+      await editBar.getByRole('button', { name: label }).waitFor();
+    }
+
+    // 2. Remote URL download via Files panel "From URL"
+    await alice.getByRole('button', { name: 'Files', exact: true }).click();
+    await alice.getByRole('button', { name: 'From URL' }).click();
+    await alice.getByLabel('Remote file URL').fill(`http://127.0.0.1:${remotePort}/remote-diagram.png`);
+    await alice.getByRole('button', { name: 'Save', exact: true }).click();
+    await alice.locator('.side-panel').getByText('remote-diagram.png').waitFor({ timeout: 10000 });
+    await alice.waitForFunction(() => [...document.querySelectorAll('.bn-editor img')].some((i) => i.src.includes('remote-diagram.png') && i.complete && i.naturalWidth > 0), null, { timeout: 10000 });
+
+    // 3. Comment on image in Edit mode and Read mode
+    const imgLoc = alice.locator('.bn-editor img').last();
+    await imgLoc.scrollIntoViewIfNeeded();
+    await imgLoc.click();
+    await editBar.waitFor({ timeout: 5000 });
+    await editBar.getByRole('button', { name: 'Comment' }).click();
+    await alice.locator('.side-panel .composer .comment-editor .bn-editor').click();
+    await alice.keyboard.type('Check diagram resolution');
+    await submitTwice(alice, alice.locator('.side-panel').getByRole('button', { name: 'Save note', exact: true }));
+    await alice.getByText('Check diagram resolution').waitFor({ timeout: 8000 });
+    const quoteClamp = await alice.locator('.thread-quote').first().evaluate((el) => getComputedStyle(el).webkitLineClamp);
+    assert.equal(quoteClamp, 'none', 'comment card shows full quotation without line clamping');
+    await alice.locator('.editor-comment-highlight-overlay.is-image').first().waitFor({ timeout: 8000 });
+    await shot(alice, 'ui-image-comment');
+
+    // Read mode click on image triggers SelectionComment toolbar
+    await alice.locator('.page-bar').getByText('Read', { exact: true }).click();
+    await alice.locator('.bn-editor img').last().click();
+    await alice.locator('.selection-comment').getByRole('button', { name: 'Take note' }).waitFor({ timeout: 5000 });
+    await alice.locator('.page-bar').getByText('Edit', { exact: true }).click();
+
+    // 4. Code block hover contrast + link conversion + Markdown edit modal
+    await alice.getByRole('button', { name: 'Edit Markdown' }).click();
+    const mdDlg = alice.getByRole('dialog', { name: 'Edit Markdown' });
+    await mdDlg.waitFor();
+    const mdBox = mdDlg.getByLabel('Markdown source');
+    const existingMd = await mdBox.inputValue();
+    await mdBox.fill(`${existingMd}\n\nDocs link: [Release Docs](https://example.com/docs)`);
+    await mdDlg.getByText('Preview', { exact: true }).click();
+    await mdDlg.locator('.comment-link', { hasText: 'Release Docs' }).waitFor();
+    await mdDlg.getByRole('button', { name: 'Apply to page' }).click();
+    await editorHas(alice, 'Release Docs');
+
+    // Turn the linked line into a Code Block and verify link converts to `[Release Docs](https://example.com/docs)` and stays visible on hover
+    await alice.locator('.bn-editor').getByText('Docs link:').first().click({ position: { x: 8, y: 10 } });
+    await alice.keyboard.press('Home');
+    await alice.keyboard.press('Shift+End');
+    await editBar.waitFor({ timeout: 5000 });
+    await editBar.locator('button').first().click();
+    await alice.getByRole('menuitem', { name: 'Code Block' }).click();
+    await alice.waitForFunction(() => [...document.querySelectorAll('.bn-block-content[data-content-type="codeBlock"]')].some((b) => b.textContent.includes('[Release Docs](https://example.com/docs)')), null, { timeout: 5000 });
+    const codeBlock = alice.locator('.bn-block-content[data-content-type="codeBlock"]').first();
+    await codeBlock.hover();
+    const codeBgLight = await codeBlock.evaluate((el) => getComputedStyle(el).backgroundColor);
+    assert.equal(codeBgLight, 'rgb(246, 248, 250)', `light theme code block uses light background; got ${codeBgLight}`);
+    await codeBlock.locator('select').selectOption('typescript');
+    await codeBlock.locator('pre code').click();
+    await alice.keyboard.press('ArrowDown');
+    await alice.keyboard.press('End');
+    await alice.keyboard.press('Enter');
+    await alice.keyboard.type('const answer: number = 42;');
+    await codeBlock.locator('span.shiki', { hasText: 'const' }).waitFor({ timeout: 5000 });
+    await alice.getByRole('button', { name: 'Dark mode' }).click();
+    const codeBgDark = await codeBlock.evaluate((el) => getComputedStyle(el).backgroundColor);
+    assert.equal(codeBgDark, 'rgb(22, 27, 34)', `dark theme code block switches to dark background; got ${codeBgDark}`);
+    await alice.getByRole('button', { name: 'Light mode' }).click();
+    // Changing language works after Read->Edit toggle and after full page reload
+    await alice.locator('.page-bar').getByText('Read', { exact: true }).click();
+    assert.equal(await codeBlock.locator('select').isDisabled(), true, 'code language selector is disabled in Read mode');
+    await alice.locator('.page-bar').getByText('Edit', { exact: true }).click();
+    assert.equal(await codeBlock.locator('select').isDisabled(), false, 'code language selector re-enables when returning to Edit mode');
+    await codeBlock.locator('select').selectOption('python');
+    assert.equal(await codeBlock.locator('select').inputValue(), 'python', 'code language changes after Read->Edit');
+    await alice.reload();
+    await alice.locator('.bn-editor .bn-block-content[data-content-type="codeBlock"]').first().waitFor({ timeout: 10000 });
+    const reloadedCode = alice.locator('.bn-block-content[data-content-type="codeBlock"]').first();
+    await alice.waitForFunction(() => {
+      const sel = document.querySelector('.bn-block-content[data-content-type="codeBlock"] select');
+      return !!sel && !sel.disabled;
+    }, null, { timeout: 10000 });
+    await reloadedCode.locator('select').selectOption('typescript');
+    await reloadedCode.locator('span.shiki', { hasText: 'const' }).waitFor({ timeout: 5000 });
+
+    // 5. Pasting HTML <table> containing <img> (e.g. GitHub README screenshot table) preserves images
+    await alice.locator('.bn-editor').getByText('Toolbar check line').first().click();
+    await alice.keyboard.press('End');
+    await alice.keyboard.press('Enter');
+    await alice.evaluate((imgUrl) => {
+      const dt = new DataTransfer();
+      dt.setData('text/html', `<table><tr><th>Desktop</th><th>Mobile</th></tr><tr><td><img src="${imgUrl}" alt="Desk shot"></td><td><img src="${imgUrl}" alt="Phone shot"></td></tr></table>`);
+      dt.setData('text/plain', 'Desktop Mobile');
+      document.querySelector('.page .bn-editor').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    }, `http://127.0.0.1:${remotePort}/remote-diagram.png`);
+    await alice.waitForFunction(() => document.querySelectorAll('.bn-editor img[src*="remote-diagram.png"]').length >= 2, null, { timeout: 8000 });
+    // Click Save to storage on the pasted remote image to persist it to workspace storage
+    await alice.locator('.bn-editor img[src*="127.0.0.1"]').first().click();
+    await editBar.getByRole('button', { name: 'Save to storage' }).click();
+    await alice.waitForFunction(() => [...document.querySelectorAll('.bn-editor img[src^="/api/files/"]')].some((i) => i.src.includes('remote-diagram.png') && i.complete && i.naturalWidth > 0), null, { timeout: 10000 });
+    // Verify comment jump highlights and activates the anchored target by ID/offset (not first string match)
+    await alice.locator('.bn-editor').getByText('Toolbar check line').first().click();
+    await alice.keyboard.press('End');
+    await alice.keyboard.press('Enter');
+    await alice.keyboard.type('repeat token first');
+    await alice.keyboard.press('Enter');
+    await alice.keyboard.type('repeat token second');
+    await alice.locator('.bn-editor').getByText('repeat token second').dblclick();
+    await editBar.waitFor({ timeout: 5000 });
+    await editBar.getByRole('button', { name: 'Comment' }).click();
+    await alice.locator('.side-panel .composer .comment-editor .bn-editor').click();
+    await alice.keyboard.type('Second occurrence note');
+    await submitTwice(alice, alice.locator('.side-panel').getByRole('button', { name: 'Save note', exact: true }));
+    await alice.locator('.side-panel .dthread', { hasText: 'Second occurrence note' }).click();
+    await alice.locator('.editor-comment-highlight-overlay.is-active').first().waitFor({ timeout: 5000 });
+    const jumpCheck = await alice.evaluate(() => {
+      const ov = document.querySelector('.editor-comment-highlight-overlay.is-active')?.getBoundingClientRect();
+      const second = [...document.querySelectorAll('.bn-editor p')].find((p) => p.textContent?.includes('repeat token second'))?.getBoundingClientRect();
+      return !!ov && !!second && Math.abs(ov.top - second.top) < 12;
+    });
+    assert.equal(jumpCheck, true, 'comment jump targets exact anchored occurrence rather than first string match');
+
+    // 6. Table cells support LaTeX, images, and lists (bullet, numbered, checklist)
+    await alice.locator('.bn-editor').getByText('repeat token second').first().click();
+    await alice.keyboard.press('End');
+    await alice.keyboard.press('Enter');
+    await alice.keyboard.type('/table');
+    await alice.locator('.bn-suggestion-menu').getByText('Table', { exact: true }).first().click();
+    const tableBlock = alice.locator('.bn-block-content[data-content-type="table"]').last();
+    await tableBlock.waitFor({ timeout: 5000 });
+    const cells = tableBlock.locator('td');
+    // Cell 0: LaTeX via /latex inside cell
+    await cells.nth(0).locator('p').first().click();
+    await alice.keyboard.type('/latex');
+    await alice.locator('.bn-suggestion-menu').getByText('LaTeX', { exact: true }).first().click();
+    await cells.nth(0).locator('.latex-inline input').fill('x^2');
+    await cells.nth(0).locator('.latex-inline .katex').waitFor({ timeout: 5000 });
+    // Cell 1: Image via /image inside cell (upload diagram.png directly inside cell)
+    await cells.nth(1).locator('p').first().click();
+    await alice.keyboard.type('/image');
+    await alice.locator('.bn-suggestion-menu').getByText('Image', { exact: true }).first().click();
+    await cells.nth(1).locator('.inline-image-picker input[type="file"]').setInputFiles(`${SHOTS}/diagram.png`);
+    await cells.nth(1).locator('.inline-image-wrap img').waitFor({ timeout: 10000 });
+    // Cell 2: Bullet, numbered, and interactive checklist items inside cell
+    await cells.nth(2).locator('p').first().click();
+    await alice.keyboard.type('- First bullet');
+    await alice.keyboard.press('Shift+Enter');
+    await alice.keyboard.type('Second bullet');
+    await alice.keyboard.press('Shift+Enter');
+    await alice.keyboard.press('Shift+Enter'); // exits bullet
+    await alice.keyboard.type('[] Task in cell');
+    await cells.nth(2).locator('button.inline-checkbox').click();
+    assert.equal(await cells.nth(2).locator('button.inline-checkbox').getAttribute('aria-checked'), 'true', 'checklist checkbox toggles inside table cell');
+    await cells.nth(2).getByText('• First bullet').waitFor({ timeout: 5000 });
+    await cells.nth(2).getByText('• Second bullet').waitFor({ timeout: 5000 });
+
+    console.log('✓ edit toolbar z-index/tools, remote URL download, image comments, code block hover/link conversion, Markdown edit modal, HTML table image paste, table cell latex/image/list, and offset comment jump');
+  } finally {
+    remoteSrv.close();
+  }
+
   console.log('errors:', errors);
   assert.equal(errors.length, 0);
   console.log('\nUI walk-through passed');
@@ -924,6 +1113,6 @@ const opened = []; // pages, for a screenshot of each when something fails
   await browser.close();
 })().catch(async (e) => {
   console.error('FAILED:', e.message.split('\n').slice(0, 8).join('\n'));
-  for (const [label, p] of opened) await p.screenshot({ path: `${SHOTS}/failed-${label}.png` }).catch(() => {});
+  for (const [label, p] of opened) await p.screenshot({ path: `${SHOTS}/failed-${label}.png` }).catch((err) => console.error(`shot ${label}:`, err.message));
   process.exit(1);
 });

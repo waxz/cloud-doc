@@ -1,5 +1,5 @@
-import { ActionIcon, Anchor, Button, FileButton, Group, Stack, Text, Tooltip } from '@mantine/core';
-import { IconFile, IconFiles, IconFileTypePdf, IconMovie, IconMusic, IconPhoto, IconRowInsertBottom, IconTrash, IconUpload } from '@tabler/icons-react';
+import { ActionIcon, Anchor, Button, FileButton, Group, Stack, Text, TextInput, Tooltip } from '@mantine/core';
+import { IconCloudDownload, IconFile, IconFiles, IconFileTypePdf, IconMovie, IconMusic, IconPhoto, IconRowInsertBottom, IconTrash, IconUpload, IconX } from '@tabler/icons-react';
 import { useCallback, useEffect, useState } from 'react';
 import { api, atLeast, type FileInfo, type Role, type User } from './api';
 import type { Editor } from './Editor';
@@ -41,6 +41,9 @@ export async function uploadInto(pageId: string, editor: Editor | null, files: F
 export function FilesPanel({ pageId, role, me, editor, refreshKey, onError }: Props) {
   const [files, setFiles] = useState<FileInfo[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const [remoteOpen, setRemoteOpen] = useState(false);
+  const [remoteUrl, setRemoteUrl] = useState('');
+  const [remoteBusy, setRemoteBusy] = useState(false);
   const canEdit = atLeast(role, 'editor');
   const canComment = atLeast(role, 'commenter');
 
@@ -49,9 +52,26 @@ export function FilesPanel({ pageId, role, me, editor, refreshKey, onError }: Pr
     load();
   }, [load, refreshKey]);
 
+  const fetchRemote = async () => {
+    const clean = remoteUrl.trim();
+    if (!clean || remoteBusy) return;
+    setRemoteBusy(true);
+    try {
+      const f = await api.downloadRemoteFile(pageId, clean);
+      if (editor) insertFile(editor, f, pageId, canComment);
+      setRemoteUrl('');
+      setRemoteOpen(false);
+      load();
+    } catch (e) {
+      onError(errorText(e));
+    } finally {
+      setRemoteBusy(false);
+    }
+  };
+
   return (
     <Stack gap="xs">
-      <Group gap="xs" grow>
+      <Group gap="xs" wrap="wrap">
         {canEdit && (
           <FileButton
             multiple
@@ -69,10 +89,39 @@ export function FilesPanel({ pageId, role, me, editor, refreshKey, onError }: Pr
             )}
           </FileButton>
         )}
+        {canEdit && (
+          <Button size="xs" variant={remoteOpen ? 'light' : 'default'} leftSection={<IconCloudDownload size={15} />} onClick={() => setRemoteOpen((v) => !v)}>
+            From URL
+          </Button>
+        )}
         <Button size="xs" variant="default" leftSection={<IconFiles size={15} />} onClick={() => window.dispatchEvent(new CustomEvent('cloud-doc-open-workspace-files'))}>
           All files of the workspace…
         </Button>
       </Group>
+      {canEdit && remoteOpen && (
+        <Group gap={6} wrap="nowrap">
+          <TextInput
+            size="xs"
+            style={{ flex: 1 }}
+            placeholder="https://example.com/file.pdf or image"
+            aria-label="Remote file URL"
+            value={remoteUrl}
+            onChange={(e) => setRemoteUrl(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                void fetchRemote();
+              }
+            }}
+          />
+          <Button size="xs" loading={remoteBusy} disabled={!remoteUrl.trim()} onClick={fetchRemote}>
+            Save
+          </Button>
+          <ActionIcon size="sm" variant="subtle" color="gray" aria-label="Close URL input" onClick={() => setRemoteOpen(false)}>
+            <IconX size={14} />
+          </ActionIcon>
+        </Group>
+      )}
       {files?.length === 0 && (
         <div className="panel-empty">
           <IconFiles size={20} stroke={1.5} color="var(--muted)" />

@@ -1,7 +1,7 @@
 import { pageAccess, requirePage, requireWorkspace, SHARE_COOKIE, visibleProjects, workspaceRole } from './access.js';
 import { requireUser, type User } from './auth.js';
 import type { Env } from './env.js';
-import { getCookie, HttpError, json, newId, noContent } from './http.js';
+import { getCookie, HttpError, json, newId, noContent, readJson, str } from './http.js';
 import { tellRoom } from './rooms.js';
 import { checkQuota, checkWorkspaceQuota, fileKey, maxFileBytes, requireStorage, storageById, storageClient, workspaceOfPage, pastStorageLimit } from './storage.js';
 import { syncWorkspaceManifest } from './sync-storage.js';
@@ -94,6 +94,128 @@ async function canManage(env: Env, u: User, f: FileRow): Promise<boolean> {
 
 // ---------- upload, list, download ----------
 
+const EXT_FOR_MIME: Record<string, string> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/gif': '.gif',
+  'image/webp': '.webp',
+  'image/svg+xml': '.svg',
+  'application/pdf': '.pdf',
+  'video/mp4': '.mp4',
+  'video/webm': '.webm',
+  'audio/mpeg': '.mp3',
+  'audio/wav': '.wav',
+};
+
+const MIME_FOR_EXT: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+  '.pdf': 'application/pdf',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+};
+
+function sanitizeFileName(raw: string): string {
+  return raw.replace(/[/\\\u0000-\u001f]+/g, '_').trim().slice(-120) || 'file';
+}
+
+function isBlockedHost(hostname: string, allowLoopback: boolean): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host || host === '0.0.0.0' || host === '::' || host.startsWith('169.254.') || host.startsWith('fe80:')) return true;
+  if (allowLoopback && (host === 'localhost' || host === '127.0.0.1' || host === '::1')) return false;
+  if (host === 'localhost' || host === '::1' || host.endsWith('.local') || host.endsWith('.internal')) return true;
+  if (/^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) return true;
+  if (/^(fc|fd)[0-9a-f]{2}:/i.test(host)) return true;
+  return false;
+}
+
+function parseRemoteUrl(raw: string, reqUrl: string): URL {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    throw new HttpError(400, 'invalid URL');
+  }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new HttpError(400, 'only http(s) URLs are supported');
+  if (u.username || u.password) throw new HttpError(400, 'credentials in URL are not allowed');
+  const reqHost = new URL(reqUrl).hostname.toLowerCase();
+  const allowLoopback = reqHost === 'localhost' || reqHost === '127.0.0.1';
+  if (isBlockedHost(u.hostname, allowLoopback)) throw new HttpError(400, 'cannot download from private or local addresses');
+  return u;
+}
+
+async function readBoundedBytes(stream: ReadableStream<Uint8Array> | null, limit: number | null): Promise<Uint8Array> {
+  if (!stream) return new Uint8Array(0);
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value?.byteLength) continue;
+      total += value.byteLength;
+      if (limit && total > limit) {
+        await reader.cancel().catch(() => undefined);
+        throw new HttpError(413, `files on this server may weigh at most ${Math.max(1, Math.round(limit / 1048576))} MB`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+/** Shared storage + D1 write + quota rollback helper for file uploads and remote imports. */
+async function storePageFile(
+  env: Env,
+  user: User,
+  pageId: string,
+  name: string,
+  mime: string,
+  size: number,
+  body: BodyInit | null
+): Promise<ReturnType<typeof publicFile>> {
+  const workspaceId = await workspaceOfPage(env, pageId);
+  const storage = await requireStorage(env, user.id, workspaceId);
+  await checkQuota(env, storage, user.id, workspaceId, size);
+  await checkWorkspaceQuota(env, workspaceId, size);
+  const fileId = newId();
+  const key = fileKey(workspaceId, fileId, name.replace(/[^\w.\- ]+/g, '_'));
+  await storageClient(env, storage).put(key, body, mime, String(size));
+  const row = { id: fileId, owner_id: user.id, name, mime, size, created_at: Date.now() };
+  await env.DB.batch([
+    env.DB.prepare(
+      'INSERT INTO files (id, workspace_id, page_id, owner_id, storage_id, key, name, mime, size, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    ).bind(fileId, workspaceId, pageId, user.id, storage.id, key, name, mime, size, row.created_at),
+    // The page it was uploaded into is about to use it.
+    env.DB.prepare('INSERT INTO file_refs (file_id, page_id) VALUES (?, ?)').bind(fileId, pageId),
+  ]);
+  // The check above and the write are not one step, so several uploads at once could each fit and together not.
+  // Look again now that this one is counted; if the workspace is over its limit, take this one back out.
+  if (await pastStorageLimit(env, workspaceId, 'file', fileId)) {
+    await env.DB.prepare('DELETE FROM files WHERE id = ?').bind(fileId).run();
+    await storageClient(env, storage).delete(key).catch(() => undefined);
+    throw new HttpError(413, "this workspace's storage limit is reached");
+  }
+  await tellRoom(env, pageId, '/notify', { type: 'files' });
+  await syncWorkspaceManifest(env, workspaceId).catch(() => undefined);
+  return publicFile(row);
+}
+
 export async function uploadFile(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
   const user = requireUser(u);
   const access = await requirePage(req, env, user, id, 'editor');
@@ -103,34 +225,57 @@ export async function uploadFile(req: Request, env: Env, u: User | null, id: str
   if (!Number.isFinite(size) || size <= 0) throw new HttpError(411, 'uploads need a Content-Length');
   const cap = await maxFileBytes(env);
   if (cap && size > cap) throw new HttpError(413, `files on this server may weigh at most ${Math.max(1, Math.round(cap / 1048576))} MB`);
-  const workspaceId = await workspaceOfPage(env, id);
-  const storage = await requireStorage(env, user.id, workspaceId);
-  await checkQuota(env, storage, user.id, workspaceId, size);
-  await checkWorkspaceQuota(env, workspaceId, size);
   const raw = decodeURIComponent(req.headers.get('x-filename') ?? 'file');
-  const name = raw.replace(/[/\\\u0000-\u001f]+/g, '_').trim().slice(-120) || 'file';
+  const name = sanitizeFileName(raw);
   const mime = (req.headers.get('content-type') ?? 'application/octet-stream').split(';')[0]!.trim() || 'application/octet-stream';
-  const fileId = newId();
-  const key = fileKey(workspaceId, fileId, name.replace(/[^\w.\- ]+/g, '_'));
-  await storageClient(env, storage).put(key, req.body, mime, String(size));
-  const row = { id: fileId, owner_id: user.id, name, mime, size, created_at: Date.now() };
-  await env.DB.batch([
-    env.DB.prepare(
-      'INSERT INTO files (id, workspace_id, page_id, owner_id, storage_id, key, name, mime, size, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-    ).bind(fileId, workspaceId, id, user.id, storage.id, key, name, mime, size, row.created_at),
-    // The page it was uploaded into is about to use it.
-    env.DB.prepare('INSERT INTO file_refs (file_id, page_id) VALUES (?, ?)').bind(fileId, id),
-  ]);
-  // The check above and the write are not one step, so several uploads at once could each fit and together not.
-  // Look again now that this one is counted; if the workspace is over its limit, take this one back out.
-  if (await pastStorageLimit(env, workspaceId, 'file', fileId)) {
-    await env.DB.prepare('DELETE FROM files WHERE id = ?').bind(fileId).run();
-    await storageClient(env, storage).delete(key).catch(() => undefined);
-    throw new HttpError(413, "this workspace's storage limit is reached");
+  const saved = await storePageFile(env, user, id, name, mime, size, req.body);
+  return json(saved, 201);
+}
+
+/** Downloads a remote file/PDF/image URL into this workspace's storage and attaches it to the page. */
+export async function downloadRemoteFile(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
+  const user = requireUser(u);
+  const access = await requirePage(req, env, user, id, 'editor');
+  if (access.viaShare) throw new HttpError(403, 'uploads are only available to project members');
+  const body = await readJson<{ url?: string; name?: string }>(req);
+  let target = parseRemoteUrl(str(body.url, 'URL', 2000), req.url);
+  let res: Response | null = null;
+  for (let hop = 0; hop < 4; hop++) {
+    res = await fetch(target.href, {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(30_000),
+      headers: { accept: 'image/*,application/pdf,*/*;q=0.8' },
+    }).catch((err: Error) => {
+      throw new HttpError(502, `could not fetch URL (${err.message})`);
+    });
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location');
+      if (!location) break;
+      target = parseRemoteUrl(new URL(location, target).href, req.url);
+      continue;
+    }
+    break;
   }
-  await tellRoom(env, id, '/notify', { type: 'files' });
-  await syncWorkspaceManifest(env, workspaceId).catch(() => undefined);
-  return json(publicFile(row), 201);
+  if (!res || !res.ok) throw new HttpError(502, `remote server returned ${res?.status ?? 502}`);
+  const cap = await maxFileBytes(env);
+  const declared = Number(res.headers.get('content-length'));
+  if (cap && Number.isFinite(declared) && declared > cap) {
+    throw new HttpError(413, `files on this server may weigh at most ${Math.max(1, Math.round(cap / 1048576))} MB`);
+  }
+  const bytes = await readBoundedBytes(res.body, cap);
+  if (!bytes.byteLength) throw new HttpError(400, 'remote file was empty');
+
+  let mime = (res.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
+  const disp = res.headers.get('content-disposition') ?? '';
+  const dispMatch = /filename\*?=(?:UTF-8'')?["']?([^"';\n]+)/i.exec(disp)?.[1];
+  const urlBase = decodeURIComponent(target.pathname.split('/').filter(Boolean).pop() ?? '');
+  let name = sanitizeFileName(body.name?.trim() || (dispMatch ? decodeURIComponent(dispMatch) : '') || urlBase || 'download');
+  const dotIdx = name.lastIndexOf('.');
+  const ext = dotIdx > 0 ? name.slice(dotIdx).toLowerCase() : '';
+  if (!mime || mime === 'application/octet-stream') mime = MIME_FOR_EXT[ext] ?? (mime || 'application/octet-stream');
+  if (!ext && EXT_FOR_MIME[mime]) name += EXT_FOR_MIME[mime];
+  const saved = await storePageFile(env, user, id, name, mime, bytes.byteLength, bytes as unknown as BodyInit);
+  return json(saved, 201);
 }
 
 /** The files a page uses (or was the first to upload). */

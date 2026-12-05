@@ -7,7 +7,14 @@ export type TokenFilter = { kind: 'member' | 'tag'; value: string };
 
 // ---------- editor blocks -> markdown text (what a comment stores) ----------
 
-type Inline = { type?: string; text?: string; href?: string; content?: Inline[]; styles?: Record<string, unknown>; props?: { source?: string } };
+type Inline = {
+  type?: string;
+  text?: string;
+  href?: string;
+  content?: Inline[];
+  styles?: Record<string, unknown>;
+  props?: { source?: string; url?: string; name?: string; checked?: boolean };
+};
 type Block = { type: string; props?: Record<string, unknown>; content?: unknown; children?: Block[] };
 
 const cellText = (cell: unknown): string => {
@@ -38,6 +45,8 @@ function inlineMarkdown(content: unknown): string {
       return `[${tail ? label.slice(0, -tail.length) : label}](${href})${tail}`;
     }
     if (item.type === 'latex-inline') return item.props?.source ? `$${item.props.source}$` : '';
+    if (item.type === 'inline-image') return item.props?.url ? `![${(item.props.name || 'image').replace(/[\]\n]/g, ' ')}](${item.props.url})` : '';
+    if (item.type === 'inline-checkbox') return item.props?.checked ? '[x]' : '[ ]';
     let text = item.text ?? '';
     if (!text.trim()) return text;
     const lead = /^\s*/.exec(text)![0];
@@ -61,7 +70,7 @@ export function blocksToMarkdown(blocks: Block[]): string {
       const pad = '  '.repeat(depth);
       const text = inlineMarkdown(block.content);
       number = block.type === 'numberedListItem' ? number + 1 : 0;
-      if (block.type === 'heading') lines.push(`${'#'.repeat(Math.min(3, Number(block.props?.level ?? 1)))} ${text}`);
+      if (block.type === 'heading') lines.push(`${'#'.repeat(Math.min(6, Number(block.props?.level ?? 1)))} ${text}`);
       else if (block.type === 'bulletListItem' || block.type === 'toggleListItem') lines.push(`${pad}- ${text}`);
       else if (block.type === 'numberedListItem') lines.push(`${pad}${number}. ${text}`);
       else if (block.type === 'checkListItem') lines.push(`${pad}- [${block.props?.checked ? 'x' : ' '}] ${text}`);
@@ -82,7 +91,7 @@ export function blocksToMarkdown(blocks: Block[]): string {
     }
   };
   walk(blocks, 0);
-  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return lines.join('\n\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 // ---------- markdown text -> React ----------
@@ -170,7 +179,7 @@ function inline(text: string, ctx: Ctx, base = 0): ReactNode[] {
     '\\*(?![\\s*])(.*?[^\\s*])\\*(?![\\w*])',        // 5 italic
     '\\[([^\\]\\n]+)\\]\\(([^)\\s]+)\\)',              // 6 text, 7 url
     '(https?:\\/\\/[^\\s<>]*[^\\s<>.,;:!?)\\]\'"])',   // 8 bare url
-    names.length ? `(@(?:${names.join('|')})(?![\\p{L}\\p{N}_]))` : '()', // 9 member
+    names.length ? `(@(?:${names.join('|')})(?![\\p{L}\\p{N}_]))` : '((?!))', // 9 member
     '(#[\\p{L}\\p{N}_-]+)',                           // 10 tag
     '!\\[([^\\]\\n]*)\\]\\(([^)\\s]+)\\)',               // 11 alt, 12 url
   ];
@@ -179,9 +188,10 @@ function inline(text: string, ctx: Ctx, base = 0): ReactNode[] {
   let last = 0;
   let k = base;
   for (let m = re.exec(text); m !== null; m = re.exec(text)) {
-    // an empty match (the member pattern when nobody can be mentioned) says nothing: move on
+    // Advance by a full code point if an empty match ever occurs so /u doesn't snap lastIndex back inside a surrogate pair.
     if (m[0] === '') {
-      re.lastIndex++;
+      const cp = text.codePointAt(re.lastIndex);
+      re.lastIndex += cp !== undefined && cp > 0xffff ? 2 : 1;
       continue;
     }
     // an italic star right after a word character or another star is just text: look again from the next character

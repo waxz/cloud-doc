@@ -3,6 +3,7 @@ import { useMediaQuery } from '@mantine/hooks';
 import { IconArrowsHorizontal, IconArrowsMinimize, IconDots, IconDownload, IconHistory, IconListDetails, IconHighlight, IconMessages, IconPaperclip, IconShare, IconStar, IconStarFilled } from '@tabler/icons-react';
 import { useCallback, useEffect, useState, useRef, useMemo } from 'react';
 import { api, ApiError, atLeast, type FileInfo, type PageInfo, type User } from './api';
+import { readCachedPage, writeCachedPage } from './cache';
 import { CommentsPanel } from './CommentsPanel';
 import { type Editor, PageEditor, type Person } from './Editor';
 import { FilesPanel, insertFile, uploadInto } from './FilesPanel';
@@ -17,6 +18,7 @@ interface Props {
   workspaceId?: string;
   workspaceArticles?: { id: string; title: string; project: string }[];
   pageId: string;
+  knownUpdatedAt?: number;
   me: User | null;
   dark: boolean;
   /** Shown first in the header (the phone's menu button). */
@@ -46,7 +48,7 @@ interface QuoteAnchor {
   end?: number;
 }
 
-export function PageView({ workspaceId, workspaceArticles, pageId, me, dark, leading, trailing, linkFor, onTitle, onIcon, onError, pendingUpload, onPendingTaken, onNeedStorage, initialCommentId }: Props) {
+export function PageView({ workspaceId, workspaceArticles, pageId, knownUpdatedAt, me, dark, leading, trailing, linkFor, onTitle, onIcon, onError, pendingUpload, onPendingTaken, onNeedStorage, initialCommentId }: Props) {
   const phone = useMediaQuery('(max-width: 48em)');
   const [panelWidth, setPanelWidth] = useState(() => readStoredWidth('cloud-doc-side-panel-width', 400, 280, 680));
   const [info, setInfo] = useState<PageInfo | null>(null);
@@ -103,9 +105,18 @@ export function PageView({ workspaceId, workspaceArticles, pageId, me, dark, lea
     // scrolled to the text, and then stop (a late repeat would drag the page back after the user moved on).
     const ack = { ok: false };
     const show = () => {
-      if (!root.quote) return;
+      if (!root.quote && !root.quote_pdf_url) return;
       const pdf = !!(root.quote_page && root.quote_pdf_url);
-      const detail = pdf ? { id: root.thread_id, page: root.quote_page, pdfUrl: root.quote_pdf_url, ack } : { id: root.thread_id, text: root.quote, ack };
+      const detail = pdf
+        ? { id: root.thread_id, page: root.quote_page, pdfUrl: root.quote_pdf_url, ack }
+        : {
+            id: root.thread_id,
+            text: root.quote ?? undefined,
+            start: root.quote_start ?? undefined,
+            end: root.quote_end ?? undefined,
+            imageUrl: root.quote_pdf_url ?? undefined,
+            ack,
+          };
       window.dispatchEvent(new CustomEvent(pdf ? 'cloud-doc-show-pdf-annotation' : 'cloud-doc-show-editor-annotation', { detail }));
     };
     setTimeout(() => window.dispatchEvent(new CustomEvent('cloud-doc-focus-comment', { detail: root.id })), 150);
@@ -137,10 +148,29 @@ export function PageView({ workspaceId, workspaceArticles, pageId, me, dark, lea
   useEffect(() => {
     setInfo(null);
     setMissing(false);
-    api.page(pageId).then(setInfo, (e) => {
-      if (e instanceof ApiError && (e.status === 404 || e.status === 403)) setMissing(true);
-      else onError(errorText(e));
+    setTitle('');
+    let cancelled = false;
+    void readCachedPage(pageId).then((cached) => {
+      if (cancelled || !cached?.info) return;
+      setInfo((cur) => cur ?? cached.info!);
+      setTitle((cur) => cur || cached.info!.page.title);
     });
+    api.page(pageId).then(
+      (data) => {
+        if (cancelled) return;
+        setInfo(data);
+        setTitle((cur) => cur || data.page.title);
+        void writeCachedPage(pageId, { updatedAt: data.page.updated_at, info: data });
+      },
+      (e) => {
+        if (cancelled) return;
+        if (e instanceof ApiError && (e.status === 404 || e.status === 403)) setMissing(true);
+        else onError(errorText(e));
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
   }, [pageId, onError]);
 
   useEffect(() => {
@@ -421,6 +451,7 @@ export function PageView({ workspaceId, workspaceArticles, pageId, me, dark, lea
                   .map((p) => (
                     <Tooltip key={p.key} label={PANEL_TITLE[p.key]}>
                       <ActionIcon
+                        className="header-panel-btn"
                         variant={panel === p.key ? 'light' : 'subtle'}
                         color={panel === p.key ? undefined : 'gray'}
                         size="md"
@@ -434,7 +465,7 @@ export function PageView({ workspaceId, workspaceArticles, pageId, me, dark, lea
                   ))}
                 {canShare && <span className="header-sep" />}
                 {canShare && (
-                  <Button size="compact-md" leftSection={<IconShare size={16} />} onClick={() => setShareOpen(true)} ml={2}>
+                  <Button size="compact-md" variant="light" radius="md" leftSection={<IconShare size={15} />} onClick={() => setShareOpen(true)} ml={2}>
                     Share
                   </Button>
                 )}
@@ -447,6 +478,7 @@ export function PageView({ workspaceId, workspaceArticles, pageId, me, dark, lea
           workspaceId={workspaceId}
           workspaceArticles={workspaceArticles}
           pageId={pageId}
+          knownUpdatedAt={info.page.updated_at ?? knownUpdatedAt}
           me={person}
           canEdit={atLeast(info.role, 'editor')}
           canAdmin={atLeast(info.role, 'admin')}

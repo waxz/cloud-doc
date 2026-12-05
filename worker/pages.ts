@@ -35,6 +35,13 @@ export async function listPages(req: Request, env: Env, u: User | null, pid: str
 
 export async function getPage(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
   const access = await requirePage(req, env, u, id, 'viewer');
+  const etag = `W/"page-${id}-${access.page.updated_at}-${access.role}"`;
+  if (req.headers.get('if-none-match') === etag) {
+    return new Response(null, {
+      status: 304,
+      headers: { etag, 'cache-control': 'private, no-cache', 'x-content-type-options': 'nosniff' },
+    });
+  }
   const project = await env.DB.prepare('SELECT id, name, workspace_id FROM projects WHERE id = ?')
     .bind(access.page.project_id)
     .first();
@@ -50,13 +57,17 @@ export async function getPage(req: Request, env: Env, u: User | null, id: string
   // Through a share link, only show the part of the tree the link covers.
   const visible = [];
   for (const p of path) if (!access.viaShare || (await pageAccess(req, env, u, p.id))) visible.push(p);
-  return json({
-    page: access.page,
-    role: access.role,
-    viaShare: access.viaShare,
-    project: access.viaShare ? null : project,
-    path: visible,
-  });
+  return json(
+    {
+      page: access.page,
+      role: access.role,
+      viaShare: access.viaShare,
+      project: access.viaShare ? null : project,
+      path: visible,
+    },
+    200,
+    { etag, 'cache-control': 'private, no-cache', 'x-content-type-options': 'nosniff' }
+  );
 }
 
 export async function createPage(req: Request, env: Env, u: User | null, pid: string): Promise<Response> {
@@ -877,7 +888,7 @@ export async function addComment(req: Request, env: Env, u: User | null, id: str
     mentionIds?: unknown;
     visibility?: unknown;
   }>(req);
-  const quote = !b.threadId && typeof b.quote === 'string' && b.quote.trim() ? b.quote.trim().slice(0, 500) : null;
+  const quote = !b.threadId && typeof b.quote === 'string' && b.quote.trim() ? b.quote.trim().slice(0, 2000) : null;
   const body = quote
     ? (typeof b.body === 'string' ? b.body.trim().slice(0, 5000) : '')
     : str(b.body, 'comment', 5000);
@@ -1167,8 +1178,24 @@ export async function updateComment(req: Request, env: Env, u: User | null, cid:
  * Anyone who can view the page may fetch it; it is the same content the live connection would have sent.
  */
 export async function pageSnapshot(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
-  await requirePage(req, env, u, id, 'viewer');
-  return new Response(await exportRoom(env, id), { headers: { 'content-type': 'application/octet-stream' } });
+  const access = await requirePage(req, env, u, id, 'viewer');
+  const versionParam = new URL(req.url).searchParams.get('v');
+  const etag = `W/"snap-${id}-${access.page.updated_at}"`;
+  if (req.headers.get('if-none-match') === etag) {
+    return new Response(null, {
+      status: 304,
+      headers: { etag, 'cache-control': 'private, no-cache', 'x-content-type-options': 'nosniff' },
+    });
+  }
+  const immutable = versionParam !== null && versionParam === String(access.page.updated_at);
+  return new Response(await exportRoom(env, id), {
+    headers: {
+      'content-type': 'application/octet-stream',
+      etag,
+      'cache-control': immutable ? 'private, max-age=31536000, immutable' : 'private, no-cache',
+      'x-content-type-options': 'nosniff',
+    },
+  });
 }
 
 /**
