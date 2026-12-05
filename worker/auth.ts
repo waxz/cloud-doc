@@ -120,6 +120,14 @@ export async function getAppSetting(env: Env, key: string): Promise<string> {
   return (await env.DB.prepare('SELECT value FROM app_settings WHERE key = ?').bind(key).first<{ value: string }>())?.value ?? '';
 }
 
+/** Contact email shown on the sign-in page: defaults to the primary active admin's email unless overridden or cleared. */
+export async function adminContactEmail(env: Env): Promise<string> {
+  const row = await env.DB.prepare("SELECT value FROM app_settings WHERE key = 'admin_email'").first<{ value: string }>();
+  if (row) return row.value;
+  const admin = await env.DB.prepare("SELECT email FROM users WHERE role = 'admin' AND disabled = 0 ORDER BY created_at LIMIT 1").first<{ email: string }>();
+  return admin?.email ?? '';
+}
+
 /**
  * Open registration (a limited playground): on when the admin has switched it on, picked the workspace new accounts
  * join, and the optional cap on accounts is not reached. Returns that workspace's id.
@@ -137,7 +145,7 @@ async function openSignupWorkspace(env: Env): Promise<string | null> {
 export async function authStatus(env: Env): Promise<Response> {
   return json({
     setup: await needsSetup(env),
-    adminEmail: await getAppSetting(env, 'admin_email'),
+    adminEmail: await adminContactEmail(env),
     recovery: recoveryEnabled(env),
     storageEncryption: Boolean(env.STORAGE_KEY),
     openSignup: !!(await openSignupWorkspace(env)),
@@ -245,6 +253,62 @@ export async function registrationInfo(env: Env, token: string): Promise<Respons
   const link = await validLink(env, token);
   if (!link) throw new HttpError(404, 'this registration link has expired or was already used');
   return json({ email: link.email, workspace: link.workspace_name ?? null, storage: link.storage_name ?? null });
+}
+
+/** What a one-time user password recovery link page needs to show (no secrets). */
+export async function recoveryLinkInfo(env: Env, token: string): Promise<Response> {
+  const row = await env.DB.prepare(
+    `SELECT u.name, u.email, r.expires_at
+     FROM password_recovery_links r JOIN users u ON u.id = r.user_id
+     WHERE r.token = ? AND r.used_at IS NULL AND r.expires_at > ? AND u.disabled = 0`
+  )
+    .bind(token, Date.now())
+    .first<{ name: string; email: string; expires_at: number }>();
+  if (!row) throw new HttpError(404, 'this recovery link has expired or was already used');
+  return json({ name: row.name, email: row.email, expiresAt: row.expires_at });
+}
+
+/**
+ * Consumes an admin-issued one-time recovery link to reset a user's forgotten password
+ * and sign them in immediately.
+ */
+export async function recoverWithLink(req: Request, env: Env): Promise<Response> {
+  const body = await readJson<{ token?: string; newPassword?: string }>(req);
+  const token = str(body.token, 'token', 120);
+  const password = typeof body.newPassword === 'string' ? body.newPassword : '';
+  if (password.length < 8) throw new HttpError(400, 'password must be at least 8 characters');
+  const key = failureKey(`recover-link:${token}`, req);
+  await checkFailureLimit(env, key, MAX_FAILURES, 'too many recovery attempts; try again in 15 minutes');
+  const now = Date.now();
+  const claimed = await env.DB.prepare(
+    'UPDATE password_recovery_links SET used_at = ? WHERE token = ? AND used_at IS NULL AND expires_at > ? RETURNING user_id'
+  )
+    .bind(now, token, now)
+    .first<{ user_id: string }>();
+  if (!claimed) {
+    await recordFailure(env, key);
+    throw new HttpError(404, 'this recovery link has expired or was already used');
+  }
+  const target = await env.DB.prepare('SELECT id, email, name, role, avatar_at, disabled FROM users WHERE id = ?')
+    .bind(claimed.user_id)
+    .first<Omit<User, 'avatar'> & { avatar_at: number; disabled: number }>();
+  if (!target || target.disabled) throw new HttpError(403, 'this account is disabled');
+  await env.DB.batch([
+    env.DB.prepare('UPDATE users SET password_hash = ? WHERE id = ?').bind(await hashPassword(env, password), target.id),
+    env.DB.prepare('UPDATE password_recovery_links SET used_at = ? WHERE user_id = ? AND used_at IS NULL').bind(now, target.id),
+    env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(target.id),
+    env.DB.prepare('DELETE FROM login_failures WHERE email = ? OR email LIKE ?').bind(key, `${target.email.toLowerCase()}:%`),
+  ]);
+  const user: User = {
+    id: target.id,
+    email: target.email,
+    name: target.name,
+    role: target.role,
+    avatar: avatarUrl(target.id, target.avatar_at),
+  };
+  const res = await me(env, user);
+  res.headers.append('set-cookie', await startSession(env, user.id));
+  return res;
 }
 
 /**

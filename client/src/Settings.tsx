@@ -211,7 +211,7 @@ export function WorkspaceSettings({ workspace, me, opened, onClose, onChanged, o
           </Table.Tbody>
         </Table>
         </Table.ScrollContainer>
-        {isOwner && <WorkspaceBackup workspace={workspace} onChanged={() => { void load(); onChanged(); }} onError={onError} />}
+        {isOwner && <WorkspaceBackup workspace={workspace} onChanged={() => { void load(); onChanged(); }} onError={onError} onStartBackground={onClose} />}
         {isOwner && (
           <>
             <Divider />

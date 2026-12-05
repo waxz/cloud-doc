@@ -1,5 +1,5 @@
 import { sealPassword } from './secret.js';
-import { avatarUrl, getAppSetting, hashPassword, recoveryEnabled, requireAdmin, requireUser, type User, verifyPassword } from './auth.js';
+import { adminContactEmail, avatarUrl, getAppSetting, hashPassword, recoveryEnabled, requireAdmin, requireUser, type User, verifyPassword } from './auth.js';
 import { forgetRateLimits } from './ratelimit.js';
 import type { Env } from './env.js';
 import { HttpError, json, newId, noContent, randomToken, readJson, str } from './http.js';
@@ -544,6 +544,30 @@ export async function adminDeleteLink(env: Env, user: User | null, token: string
   return noContent();
 }
 
+/** Issues a single-use, time-limited password recovery link for an active user account. */
+export async function adminCreateRecoveryLink(req: Request, env: Env, user: User | null, uid: string): Promise<Response> {
+  const admin = requireAdmin(user);
+  const target = await env.DB.prepare('SELECT id, email, disabled FROM users WHERE id = ?').bind(uid).first<{ id: string; email: string; disabled: number }>();
+  if (!target) throw new HttpError(404, 'no such user');
+  if (target.disabled) throw new HttpError(409, 'cannot issue a recovery link for a disabled account');
+  let hours = 24;
+  if ((req.headers.get('content-type') ?? '').includes('application/json')) {
+    const b = await readJson<{ expiresInHours?: number }>(req);
+    if (Number.isFinite(b.expiresInHours) && Number(b.expiresInHours) > 0) {
+      hours = Math.min(168, Math.max(1, Math.round(Number(b.expiresInHours))));
+    }
+  }
+  const now = Date.now();
+  const expiresAt = now + hours * 3_600_000;
+  const token = randomToken(24);
+  await env.DB.prepare(
+    'INSERT INTO password_recovery_links (token, user_id, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?)'
+  )
+    .bind(token, target.id, admin.id, now, expiresAt)
+    .run();
+  return json({ token, email: target.email, expires_at: expiresAt }, 201);
+}
+
 // ---------- admin: shared storages ----------
 // The admin's own WebDAV storages, shared with chosen users. Each user gets a limit (bytes, or none) for
 // the workspaces they build on it; members of those workspaces use it without their own storage.
@@ -691,7 +715,7 @@ async function instanceSettings(env: Env) {
     return Number.isFinite(n) && n > 0 ? Math.floor(n) : null;
   };
   return {
-    adminEmail: await getAppSetting(env, 'admin_email'),
+    adminEmail: await adminContactEmail(env),
     recoveryEnabled: recoveryEnabled(env),
     /** Limits every NEW workspace starts with (existing ones keep theirs; change those in Workspace settings). */
     defaultStorageLimit: await num('default_storage_limit'),
@@ -750,7 +774,9 @@ export async function adminSetSettings(req: Request, env: Env, user: User | null
   if (b.adminEmail !== undefined) {
     const email = typeof b.adminEmail === 'string' ? b.adminEmail.trim() : '';
     if (email && (email.length > 200 || !/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(email))) throw new HttpError(400, 'that is not a valid email address');
-    await setting(env, 'admin_email', email || null);
+    await env.DB.prepare('INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value')
+      .bind('admin_email', email)
+      .run();
   }
   if ('defaultStorageLimit' in b) await setting(env, 'default_storage_limit', limitSetting(b.defaultStorageLimit, 'the storage limit'));
   if ('defaultMaxPages' in b) await setting(env, 'default_max_pages', limitSetting(b.defaultMaxPages, 'the page limit'));

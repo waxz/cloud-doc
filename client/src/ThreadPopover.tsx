@@ -27,7 +27,7 @@ export function ThreadPopover({ pageId, me, role, dark = false, onOpenPanel, onE
   const [comments, setComments] = useState<Comment[]>([]);
   const [members, setMembers] = useState<RegisteredMember[]>([]);
   const box = useRef<HTMLDivElement>(null);
-  const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
+  const [place, setPlace] = useState<{ left: number; top: number; width: number } | null>(null);
 
   const load = useCallback(() => api.comments(pageId).then(setComments, (e) => onError(errorText(e))), [pageId, onError]);
 
@@ -45,8 +45,10 @@ export function ThreadPopover({ pageId, me, role, dark = false, onOpenPanel, onE
   useEffect(() => {
     if (!anchor) return;
     void load();
-    api.commentMembers(pageId).then(setMembers, () => undefined);
+    const loadMembers = () => api.commentMembers(pageId).then(setMembers, () => undefined);
+    loadMembers();
     window.addEventListener('cloud-doc-comments-changed', load);
+    window.addEventListener('cloud-doc-members-changed', loadMembers);
     const close = (event: MouseEvent | KeyboardEvent) => {
       if (event instanceof KeyboardEvent) {
         if (event.key === 'Escape') setAnchor(null);
@@ -61,21 +63,24 @@ export function ThreadPopover({ pageId, me, role, dark = false, onOpenPanel, onE
     document.addEventListener('keydown', close);
     return () => {
       window.removeEventListener('cloud-doc-comments-changed', load);
+      window.removeEventListener('cloud-doc-members-changed', loadMembers);
       document.removeEventListener('mousedown', close);
       document.removeEventListener('keydown', close);
     };
   }, [anchor, pageId, load]);
 
-  // Beside the marker (to its left, over the page), kept inside the window.
+  // Margin cards expand in place in the right column; inline highlight clicks open right below the passage.
   useLayoutEffect(() => {
     if (!anchor || !box.current) return setPlace(null);
-    const width = Math.min(WIDTH, window.innerWidth - 16);
+    const width = anchor.below
+      ? Math.min(WIDTH, window.innerWidth - 16)
+      : Math.max(anchor.right - anchor.left, Math.min(WIDTH, window.innerWidth - anchor.left - 12));
     const height = box.current.offsetHeight;
-    const wantLeft = anchor.below ? anchor.left - width / 2 : anchor.left - width - 10;
+    const wantLeft = anchor.below ? anchor.left - width / 2 : anchor.left;
     const left = Math.max(8, Math.min(wantLeft, window.innerWidth - width - 8));
-    const wantTop = anchor.below ? anchor.bottom + 8 : anchor.top - 8;
+    const wantTop = anchor.below ? anchor.bottom + 8 : anchor.top;
     const top = Math.max(60, Math.min(wantTop, window.innerHeight - height - 12));
-    setPlace({ left, top });
+    setPlace({ left, top, width });
   }, [anchor, comments]);
 
   if (!anchor) return null;
@@ -98,7 +103,7 @@ export function ThreadPopover({ pageId, me, role, dark = false, onOpenPanel, onE
   };
 
   return (
-    <div ref={box} className="thread-popover" style={{ left: place?.left ?? -9999, top: place?.top ?? 0, width: WIDTH, maxWidth: 'calc(100vw - 16px)', visibility: place ? 'visible' : 'hidden' }} role="dialog" aria-label="Comment thread">
+    <div ref={box} className={`thread-popover${anchor.below ? '' : ' is-expanded-side'}`} style={{ left: place?.left ?? -9999, top: place?.top ?? 0, width: place?.width ?? WIDTH, maxWidth: 'calc(100vw - 16px)', visibility: place ? 'visible' : 'hidden' }} role="dialog" aria-label="Comment thread">
       <Group justify="space-between" mb={6} wrap="nowrap">
         <Button size="compact-xs" variant="light" leftSection={<IconLayoutSidebarRight size={14} />} onClick={() => { onOpenPanel(anchor.id); setAnchor(null); }}>
           Open all comments

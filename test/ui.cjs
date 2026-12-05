@@ -226,8 +226,12 @@ const opened = []; // pages, for a screenshot of each when something fails
   await alice.getByRole('tab', { name: 'Users' }).click();
   await alice.locator('.user-card').filter({ hasText: 'Alice' }).waitFor();
   await shot(alice, 'ui-admin-users');
-  // the contact email people see on the sign-in page
+  // the contact email defaults to the admin account email and can be customized on the sign-in page
+  const stranger = await ctx('stranger');
+  await stranger.goto(B);
+  await stranger.getByRole('link', { name: aliceEmail }).waitFor();
   await alice.getByRole('tab', { name: 'Settings' }).click();
+  assert.equal(await alice.getByLabel('Admin contact email').inputValue(), aliceEmail);
   await alice.getByLabel('Admin contact email').fill('help@example.org');
   await btn(alice, 'Save').click();
   await alice.getByText('It now shows on the sign-in page').waitFor();
@@ -236,7 +240,6 @@ const opened = []; // pages, for a screenshot of each when something fails
   console.log('✓ admin: registration link, users list, contact email');
 
   // --- admin setup landing page closes permanently after admin signup ---
-  const stranger = await ctx('stranger');
   await stranger.goto(`${B}/admin-register`);
   await stranger.getByRole('heading', { name: 'Admin setup is closed' }).waitFor();
   await btn(stranger, 'Go to Sign in').click();
@@ -244,6 +247,7 @@ const opened = []; // pages, for a screenshot of each when something fails
   // --- the sign-in page: the admin's email for forgotten passwords, and recovery mode when it is switched on ---
   const mail = stranger.getByRole('link', { name: 'help@example.org' });
   await mail.waitFor();
+  await stranger.getByText(/one-time recovery link/).waitFor();
   await shot(stranger, 'ui-signin');
   assert.match(await mail.getAttribute('href'), /^mailto:help@example\.org\?subject=/);
   if (!process.env.RECOVERY_SECRET) {
@@ -907,7 +911,7 @@ const opened = []; // pages, for a screenshot of each when something fails
   await alice.getByRole('option', { name: /Second space/ }).click();
   await copyDlg.getByRole('button', { name: 'Copy', exact: true }).click();
   await alice.locator('.ws-switch').getByText(/Second space/).waitFor({ timeout: 10000 });
-  await nav(alice).getByText('Transfer Note').waitFor();
+  await nav(alice).getByText('Transfer Note', { exact: true }).waitFor();
   await alice.waitForFunction(() => [...document.querySelectorAll('.bn-editor img')].some((i) => i.complete && i.naturalWidth > 0), null, { timeout: 15000 });
   const copiedImgSrc = await alice.locator('.bn-editor img').first().getAttribute('src');
   assert.notEqual(copiedImgSrc, srcImgSrc, 'cross-workspace copy rewrites embedded image URL to cloned file');
@@ -919,8 +923,8 @@ const opened = []; // pages, for a screenshot of each when something fails
   await alice.getByRole('option', { name: /Acme/ }).click();
   await moveDlg.getByRole('button', { name: 'Move', exact: true }).click();
   await alice.locator('.ws-switch').getByText(/Acme/).waitFor({ timeout: 10000 });
-  await nav(alice).getByText('Transfer Note').nth(1).waitFor();
-  assert.equal(await nav(alice).getByText('Transfer Note').count(), 2, 'moved copy joins original article in target workspace');
+  await nav(alice).getByText('Transfer Note', { exact: true }).nth(1).waitFor();
+  assert.equal(await nav(alice).getByText('Transfer Note', { exact: true }).count(), 2, 'moved copy joins original article in target workspace');
   await alice.waitForFunction(() => [...document.querySelectorAll('.bn-editor img')].some((i) => i.complete && i.naturalWidth > 0), null, { timeout: 15000 });
   console.log('✓ quick menu copies and moves articles and attached images across workspaces');
 
@@ -1029,6 +1033,20 @@ const opened = []; // pages, for a screenshot of each when something fails
     }, null, { timeout: 10000 });
     await reloadedCode.locator('select').selectOption('typescript');
     await reloadedCode.locator('span.shiki', { hasText: 'const' }).waitFor({ timeout: 5000 });
+    for (const lang of ['c', 'cpp', 'python', 'xml', 'yaml']) {
+      await reloadedCode.locator('select').selectOption(lang);
+      assert.equal(await reloadedCode.locator('select').inputValue(), lang, `code language option ${lang} selectable`);
+    }
+    await reloadedCode.locator('select').selectOption('cpp');
+    await reloadedCode.locator('pre code').click();
+    await alice.keyboard.press('End');
+    await alice.keyboard.press('Enter');
+    await alice.keyboard.type('#include <vector>');
+    await reloadedCode.locator('span.shiki', { hasText: '#include' }).waitFor({ timeout: 5000 });
+    await reloadedCode.getByRole('button', { name: 'Copy code' }).click();
+    await reloadedCode.locator('.code-copy-btn.is-copied').waitFor({ timeout: 5000 });
+    const copiedCode = await alice.evaluate(() => navigator.clipboard.readText());
+    assert.ok(copiedCode.includes('#include <vector>'), `code copy button writes code to clipboard; got ${copiedCode}`);
 
     // 5. Pasting HTML <table> containing <img> (e.g. GitHub README screenshot table) preserves images
     await alice.locator('.bn-editor').getByText('Toolbar check line').first().click();
@@ -1068,7 +1086,7 @@ const opened = []; // pages, for a screenshot of each when something fails
     assert.equal(jumpCheck, true, 'comment jump targets exact anchored occurrence rather than first string match');
 
     // 6. Table cells support LaTeX, images, and lists (bullet, numbered, checklist)
-    await alice.locator('.bn-editor').getByText('repeat token second').first().click();
+    await alice.locator('.bn-editor').getByText('repeat token second').first().click({ position: { x: 8, y: 10 } });
     await alice.keyboard.press('End');
     await alice.keyboard.press('Enter');
     await alice.keyboard.type('/table');
@@ -1100,8 +1118,114 @@ const opened = []; // pages, for a screenshot of each when something fails
     assert.equal(await cells.nth(2).locator('button.inline-checkbox').getAttribute('aria-checked'), 'true', 'checklist checkbox toggles inside table cell');
     await cells.nth(2).getByText('• First bullet').waitFor({ timeout: 5000 });
     await cells.nth(2).getByText('• Second bullet').waitFor({ timeout: 5000 });
+    await alice.locator('.bg-tasks').getByText('Background tasks').waitFor({ timeout: 5000 });
 
-    console.log('✓ edit toolbar z-index/tools, remote URL download, image comments, code block hover/link conversion, Markdown edit modal, HTML table image paste, table cell latex/image/list, and offset comment jump');
+    // 7. Right-margin brief comment card shows brief quotation & expands in place into full card
+    await alice.locator('.side-panel button[aria-label="Close panel"]').click();
+    await alice.locator('.bn-editor').getByText('repeat token second').first().scrollIntoViewIfNeeded();
+    await alice.locator('.comment-brief').first().waitFor({ timeout: 5000 });
+    await alice.locator('.comment-brief .comment-brief-quote').first().waitFor({ timeout: 5000 });
+    await alice.locator('.comment-brief').first().click();
+    await alice.locator('.thread-popover.is-expanded-side').waitFor({ timeout: 5000 });
+    await alice.locator('.thread-popover.is-expanded-side .dthread-actions').waitFor({ timeout: 5000 });
+    await shot(alice, 'ui-margin-expanded');
+    await alice.locator('.thread-popover.is-expanded-side').getByRole('button', { name: 'Open all comments' }).click();
+    await alice.locator('.side-panel .dthread', { hasText: 'Second occurrence note' }).waitFor({ timeout: 5000 });
+    assert.equal(await alice.locator('.side-panel .composer').count(), 0, 'Open all comments does not reopen a stale new-comment composer');
+
+    // 8. @mention another user via @ autocomplete, @ button in replies, and inline @ in comment edit
+    await alice.locator('.reader-panel-tab[aria-label="Open discussion view"]').click();
+    await alice.locator('.side-panel .composer .comment-editor .bn-editor').waitFor({ timeout: 5000 });
+    await alice.locator('.side-panel .composer .comment-editor .bn-editor').click();
+    await alice.keyboard.type('Please review @');
+    await alice.locator('.bn-suggestion-menu .bn-suggestion-menu-item', { hasText: `Bob (${bobEmail})` }).waitFor({ timeout: 5000 });
+    await alice.locator('.bn-suggestion-menu .bn-suggestion-menu-item', { hasText: `Bob (${bobEmail})` }).click();
+    await alice.waitForFunction((email) => document.querySelector('.side-panel .composer .comment-editor .bn-editor')?.textContent?.includes(`@Bob (${email})`), bobEmail, { timeout: 5000 });
+    await btn(alice, 'Post').click();
+    await alice.locator('.side-panel .dthread .comment-token-member', { hasText: `@Bob (${bobEmail})` }).first().waitFor({ timeout: 5000 });
+
+    await alice.locator('.side-panel .dthread .dthread-actions').getByRole('button', { name: 'Reply', exact: true }).first().click();
+    await alice.locator('.side-panel .thread-composer .bn-editor').waitFor({ timeout: 5000 });
+    await alice.locator('.side-panel .thread-composer').getByRole('button', { name: 'Mention someone' }).click();
+    await alice.locator('.mention-picker-item', { hasText: bobEmail }).first().click();
+    await alice.locator('.side-panel .thread-composer').getByRole('button', { name: 'Reply', exact: true }).click();
+    await alice.locator('.side-panel .dthread .dnode .comment-token-member', { hasText: `@Bob (${bobEmail})` }).first().waitFor({ timeout: 5000 });
+
+    await alice.locator('.side-panel .dthread .dnode').getByRole('button', { name: 'Comment actions' }).first().click();
+    await alice.getByRole('menuitem', { name: 'Edit' }).click();
+    await alice.locator('.side-panel .dthread .dnode textarea').click();
+    await alice.keyboard.type('cc @');
+    await alice.locator('.mention-inline-list .mention-picker-item', { hasText: bobEmail }).waitFor({ timeout: 5000 });
+    await alice.locator('.mention-inline-list .mention-picker-item', { hasText: bobEmail }).click();
+    await alice.locator('.side-panel .dthread .dnode').getByRole('button', { name: 'Save', exact: true }).click();
+    await alice.locator('.side-panel .dthread .dnode', { hasText: `cc @Bob (${bobEmail})` }).waitFor({ timeout: 5000 });
+
+    const bobNotifs = await bob.evaluate(async () => fetch('/api/notifications').then((r) => r.json()));
+    assert.ok(Array.isArray(bobNotifs) && bobNotifs.some((n) => String(n.body).includes(`Please review @Bob (${bobEmail})`)), 'Bob receives notification for @Bob discussion mention');
+
+    // Duplicate display name disambiguation: another "Bob" joins with a distinct email
+    const dupEmail = `bob-dup-${run}@example.com`;
+    const dupToken = await alice.evaluate(async (email) => {
+      const me = await fetch('/api/me').then((r) => r.json());
+      const res = await fetch('/api/admin/links', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email, workspaceId: me.workspaces[0].id, workspaceRole: 'member' }),
+      });
+      return (await res.json()).token;
+    }, dupEmail);
+    const dupCtx = await browser.newContext({ viewport: { width: 1280, height: 820 } });
+    const bobDup = await dupCtx.newPage();
+    bobDup.on('pageerror', (e) => errors.push(`bobDup: ${e.message}`));
+    await bobDup.goto(B);
+    await bobDup.evaluate(async ({ email, token }) => {
+      await fetch('/api/auth/signup', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email, name: 'Bob', password: 'correct horse battery', token }),
+      });
+    }, { email: dupEmail, token: dupToken });
+    await alice.bringToFront();
+    await alice.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await alice.locator('.side-panel .composer .comment-editor .bn-editor').click();
+    await alice.keyboard.type('Only for @Bob');
+    await alice.locator('.bn-suggestion-menu .bn-suggestion-menu-item', { hasText: `Bob (${bobEmail})` }).waitFor({ timeout: 5000 });
+    await alice.locator('.bn-suggestion-menu .bn-suggestion-menu-item', { hasText: `Bob (${dupEmail})` }).waitFor({ timeout: 5000 });
+    await alice.locator('.bn-suggestion-menu .bn-suggestion-menu-item', { hasText: `Bob (${dupEmail})` }).click();
+    await btn(alice, 'Post').click();
+    await alice.locator('.side-panel .dthread .comment-token-member', { hasText: `@Bob (${dupEmail})` }).first().waitFor({ timeout: 5000 });
+    const dupNotifs = await bobDup.evaluate(async () => fetch('/api/notifications').then((r) => r.json()));
+    const origBobNotifsAfter = await bob.evaluate(async () => fetch('/api/notifications').then((r) => r.json()));
+    assert.ok(dupNotifs.some((n) => String(n.body).includes(`Only for @Bob (${dupEmail})`)), 'duplicate-named target user receives targeted notification');
+    assert.equal(origBobNotifsAfter.some((n) => String(n.body).includes(`Only for @Bob (${dupEmail})`)), false, 'other user sharing the same name is not falsely notified');
+    await dupCtx.close();
+
+    // 9. Admin creates a one-time recovery link in Users management for a user who forgot their password
+    await userMenu(alice, 'Admin');
+    await alice.getByRole('tab', { name: 'Users' }).click();
+    await alice.locator('.user-card', { hasText: bobEmail }).click();
+    await btn(alice, 'Create recovery link').click();
+    await alice.locator('.recovery-link-url').waitFor({ timeout: 5000 });
+    const recoveryUrl = await alice.locator('.recovery-link-url').textContent();
+    assert.match(recoveryUrl, /\/recover\//);
+    await alice.keyboard.press('Escape');
+
+    const recoverCtx = await browser.newContext({ viewport: { width: 1280, height: 820 } });
+    const recoverPage = await recoverCtx.newPage();
+    recoverPage.on('pageerror', (e) => errors.push(`bobRecover: ${e.message}`));
+    await recoverPage.goto(recoveryUrl);
+    await recoverPage.getByRole('heading', { name: 'Reset your password' }).waitFor({ timeout: 5000 });
+    assert.equal(await recoverPage.getByLabel('Email').inputValue(), bobEmail);
+    await recoverPage.getByLabel(/^New password/).fill('recovered secret password');
+    await btn(recoverPage, 'Reset password and sign in').click();
+    await recoverPage.locator('.me-button', { hasText: 'Bob' }).waitFor({ timeout: 5000 });
+    // Single-use: a second unauthenticated visit to the same recovery URL fails
+    await recoverCtx.clearCookies();
+    await recoverPage.goto(recoveryUrl);
+    await recoverPage.getByText(/expired or was already used/).waitFor({ timeout: 5000 });
+    await recoverCtx.close();
+
+    console.log('✓ edit toolbar z-index/tools, remote URL download, image comments, code block hover/link conversion, Markdown edit modal, HTML table image paste, table cell latex/image/list, sidebar background tasks, margin brief card expand, offset comment jump, @mentions, and link password recovery');
   } finally {
     remoteSrv.close();
   }

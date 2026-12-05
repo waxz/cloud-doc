@@ -2,12 +2,14 @@ import {
   ActionIcon,
   AppShell,
   Avatar,
+  Badge,
   Burger,
   Button,
   Group,
   Loader,
   Menu,
   Modal,
+  Progress,
   ScrollArea,
   SegmentedControl,
   Stack,
@@ -20,6 +22,8 @@ import {
 } from '@mantine/core';
 import { useDisclosure, useMediaQuery } from '@mantine/hooks';
 import {
+  IconAlertCircle,
+  IconCheck,
   IconChevronDown,
   IconChevronRight,
   IconAffiliate,
@@ -49,6 +53,7 @@ import { PageTree } from './PageTree';
 import { href, navigate } from './route';
 import { colorFor, errorText, pollWhenVisible, readStoredWidth, saveStoredWidth, startWidthDrag, timeAgo } from './util';
 import { GraphPanel } from './GraphPanel';
+import { clearFinishedBackgroundTasks, dismissBackgroundTask, useBackgroundTasks } from './tasks';
 
 interface Props {
   me: Me;
@@ -644,6 +649,7 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
             </Button>
           )}
         </AppShell.Section>
+        <SidebarTasks />
         <AppShell.Section p="xs" className="nav-footer">
           <Menu position="top-start" width={240} withinPortal>
             <Menu.Target>
@@ -848,6 +854,61 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
       </Modal>
       <DeletePageDialog page={deleting?.page ?? null} preview={deleting?.preview ?? null} onCancel={() => setDeleting(null)} onConfirm={confirmDelete} />
     </AppShell>
+  );
+}
+
+function SidebarTasks() {
+  const tasks = useBackgroundTasks();
+  if (!tasks.length) return null;
+  const running = tasks.filter((t) => t.status === 'running').length;
+  const finished = tasks.length - running;
+  return (
+    <AppShell.Section px="xs" pb="xs" className="bg-tasks" aria-label="Background tasks">
+      <Group justify="space-between" mb={4} wrap="nowrap">
+        <Group gap={6} wrap="nowrap">
+          <Text size="xs" fw={650} tt="uppercase" c="dimmed" style={{ letterSpacing: '0.05em' }}>
+            Background tasks
+          </Text>
+          {running > 0 && <Badge size="xs" variant="light">{running}</Badge>}
+        </Group>
+        {finished > 0 && (
+          <Button size="compact-xs" variant="subtle" color="gray" onClick={clearFinishedBackgroundTasks}>
+            Clear
+          </Button>
+        )}
+      </Group>
+      <Stack gap={6}>
+        {tasks.map((task) => (
+          <div key={task.id} className={`bg-task-item is-${task.status}`}>
+            <Group justify="space-between" wrap="nowrap" gap={6}>
+              <Group gap={6} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
+                {task.status === 'running' ? (
+                  <Loader size={12} style={{ flex: 'none' }} />
+                ) : task.status === 'done' ? (
+                  <IconCheck size={13} color="var(--mantine-color-teal-6)" style={{ flex: 'none' }} />
+                ) : (
+                  <IconAlertCircle size={13} color="var(--mantine-color-red-6)" style={{ flex: 'none' }} />
+                )}
+                <Text size="xs" fw={600} truncate="end">{task.title}</Text>
+              </Group>
+              {task.status !== 'running' && (
+                <ActionIcon size="xs" variant="subtle" color="gray" aria-label={`Dismiss ${task.title}`} onClick={() => dismissBackgroundTask(task.id)}>
+                  <IconX size={12} />
+                </ActionIcon>
+              )}
+            </Group>
+            {task.detail && (
+              <Text size="xs" c={task.status === 'error' ? 'red' : 'dimmed'} className="bg-task-detail">
+                {task.detail}
+              </Text>
+            )}
+            {task.status === 'running' && (
+              <Progress size={4} mt={4} value={task.progress ?? 100} animated />
+            )}
+          </div>
+        ))}
+      </Stack>
+    </AppShell.Section>
   );
 }
 

@@ -130,10 +130,10 @@ export function AdminPanel({ me, opened, onClose, onChanged, onError }: Props) {
           )}
         </Tabs.Panel>
         <Tabs.Panel value="storage">
-          <StoragePanel onChanged={() => { load(); onChanged?.(); }} onError={onError} />
+          <StoragePanel onChanged={() => { load(); onChanged?.(); }} onError={onError} onStartBackground={onClose} />
         </Tabs.Panel>
         <Tabs.Panel value="usage">
-          <UsagePanel onError={onError} />
+          <UsagePanel onError={onError} onStartBackground={onClose} />
         </Tabs.Panel>
         <Tabs.Panel value="settings">
           <InstanceSettings onError={onError} />
@@ -309,6 +309,21 @@ function UserEditor({
   const [canCreate, setCanCreate] = useState(user ? !!user.can_create_workspaces : true);
   const [disabled, setDisabled] = useState(!!user?.disabled);
   const [busy, setBusy] = useState(false);
+  const [recoveryUrl, setRecoveryUrl] = useState('');
+  const [issuingLink, setIssuingLink] = useState(false);
+
+  const issueRecoveryLink = async () => {
+    if (!user) return;
+    setIssuingLink(true);
+    try {
+      const res = await api.adminCreateRecoveryLink(user.id);
+      setRecoveryUrl(new URL(href.recover(res.token), window.location.origin).href);
+    } catch (e) {
+      onError(errorText(e));
+    } finally {
+      setIssuingLink(false);
+    }
+  };
 
   const save = async () => {
     setBusy(true);
@@ -344,6 +359,39 @@ function UserEditor({
         onChange={(e) => setPassword(e.currentTarget.value)}
         autoComplete="new-password"
       />
+      {user && !disabled && (
+        <Card withBorder padding="xs" radius="md">
+          <Group justify="space-between" wrap="nowrap" gap="xs">
+            <div style={{ minWidth: 0 }}>
+              <Text size="xs" fw={600}>
+                Password recovery link
+              </Text>
+              <Text size="xs" c="dimmed">
+                One-time link so {user.name} can set a new password (expires in 24h).
+              </Text>
+            </div>
+            <Button size="compact-xs" variant="light" leftSection={<IconLink size={14} />} loading={issuingLink} onClick={issueRecoveryLink}>
+              Create recovery link
+            </Button>
+          </Group>
+          {recoveryUrl && (
+            <Group justify="space-between" wrap="nowrap" gap="xs" mt="xs">
+              <Text size="xs" ff="monospace" truncate="end" className="recovery-link-url" style={{ flex: 1, minWidth: 0 }}>
+                {recoveryUrl}
+              </Text>
+              <CopyButton value={recoveryUrl}>
+                {({ copied, copy }) => (
+                  <Tooltip label={copied ? 'Copied' : 'Copy recovery link'}>
+                    <ActionIcon variant="subtle" color={copied ? 'teal' : 'gray'} onClick={copy} aria-label="Copy recovery link">
+                      {copied ? <IconCheck size={16} /> : <IconCopy size={16} />}
+                    </ActionIcon>
+                  </Tooltip>
+                )}
+              </CopyButton>
+            </Group>
+          )}
+        </Card>
+      )}
       <div>
         <Text size="sm" fw={500} mb={4}>
           Role

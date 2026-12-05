@@ -976,7 +976,32 @@ function editableCodeBlockSpec() {
         rendered.dom.setAttribute('data-language', currentLang);
         select.disabled = !editor?.isEditable;
 
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'code-copy-btn';
+        copyBtn.setAttribute('aria-label', 'Copy code');
+        copyBtn.textContent = 'Copy';
+        let copyTimer: ReturnType<typeof setTimeout> | undefined;
+
         const onMouseDown = (event: Event) => event.stopPropagation();
+        const onCopyClick = (event: Event) => {
+          event.stopPropagation();
+          const codeText = rendered.contentDOM?.textContent ?? rendered.dom.querySelector('pre code')?.textContent ?? '';
+          const markCopied = () => {
+            copyBtn.textContent = 'Copied';
+            copyBtn.classList.add('is-copied');
+            clearTimeout(copyTimer);
+            copyTimer = setTimeout(() => {
+              copyBtn.textContent = 'Copy';
+              copyBtn.classList.remove('is-copied');
+            }, 1500);
+          };
+          if (navigator.clipboard?.writeText) {
+            navigator.clipboard.writeText(codeText).then(markCopied, () => markCopied());
+          } else {
+            markCopied();
+          }
+        };
         const onChange = () => {
           if (!editor?.isEditable) {
             select.value = resolveCodeLanguage(block?.props?.language);
@@ -988,6 +1013,8 @@ function editableCodeBlockSpec() {
         };
         wrap.addEventListener('mousedown', onMouseDown);
         select.addEventListener('mousedown', onMouseDown);
+        copyBtn.addEventListener('mousedown', onMouseDown);
+        copyBtn.addEventListener('click', onCopyClick);
         select.addEventListener('change', onChange);
 
         let editableObserver: MutationObserver | undefined;
@@ -1005,6 +1032,7 @@ function editableCodeBlockSpec() {
         }
 
         wrap.appendChild(select);
+        wrap.appendChild(copyBtn);
         const pre = rendered.dom.querySelector('pre');
         if (pre) rendered.dom.insertBefore(wrap, pre);
         else rendered.dom.insertBefore(wrap, rendered.dom.firstChild);
@@ -1024,9 +1052,12 @@ function editableCodeBlockSpec() {
             return true;
           },
           destroy: () => {
+            clearTimeout(copyTimer);
             editableObserver?.disconnect();
             wrap.removeEventListener('mousedown', onMouseDown);
             select.removeEventListener('mousedown', onMouseDown);
+            copyBtn.removeEventListener('mousedown', onMouseDown);
+            copyBtn.removeEventListener('click', onCopyClick);
             select.removeEventListener('change', onChange);
             baseDestroy?.();
           },

@@ -50,7 +50,7 @@ export function UserSettings({ opened, tab = 'profile', onClose, onChanged, onEr
             <McpAccess onError={onError} />
           </Tabs.Panel>
           <Tabs.Panel value="storage">
-            <StoragePanel settings={settings} onChanged={() => (load(), onChanged())} onError={onError} />
+            <StoragePanel settings={settings} onChanged={() => (load(), onChanged())} onError={onError} onStartBackground={onClose} />
           </Tabs.Panel>
         </Tabs>
       )}

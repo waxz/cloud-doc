@@ -80,6 +80,7 @@ export function PageView({ workspaceId, workspaceArticles, pageId, knownUpdatedA
     return () => window.removeEventListener('cloud-doc-favorites', sync);
   }, []);
   const [quoteRequest, setQuoteRequest] = useState<{ text: string; n: number; anchor?: QuoteAnchor; color?: string; shape?: string } | null>(null);
+  const clearQuoteRequest = useCallback(() => setQuoteRequest(null), []);
 
   /**
    * Opens a comment wherever it lives: the right panel, the card in view and, for a highlight,
@@ -96,6 +97,7 @@ export function PageView({ workspaceId, workspaceArticles, pageId, knownUpdatedA
   }, [editor, pageId, me, info?.role]);
 
   const goToComment = useCallback(async (id: string) => {
+    setQuoteRequest(null);
     const list = await api.comments(pageId).catch(() => []);
     const target = list.find((c) => c.id === id);
     const root = target && list.find((c) => c.id === target.thread_id);
@@ -149,6 +151,7 @@ export function PageView({ workspaceId, workspaceArticles, pageId, knownUpdatedA
     setInfo(null);
     setMissing(false);
     setTitle('');
+    setQuoteRequest(null);
     let cancelled = false;
     void readCachedPage(pageId).then((cached) => {
       if (cancelled || !cached?.info) return;
@@ -347,7 +350,7 @@ export function PageView({ workspaceId, workspaceArticles, pageId, knownUpdatedA
     panel === 'outline' ? (
       <OutlinePanel editor={editor} />
     ) : panel === 'highlights' || panel === 'discussion' ? (
-      <CommentsPanel key={panel} mode={panel} pageId={pageId} role={info.role} me={me} dark={dark} editor={editor} refreshKey={keys.comments} quoteRequest={quoteRequest} initialCommentId={initialCommentId} onError={onError} />
+      <CommentsPanel key={panel} mode={panel} pageId={pageId} role={info.role} me={me} dark={dark} editor={editor} refreshKey={keys.comments} quoteRequest={quoteRequest} onQuoteConsumed={clearQuoteRequest} initialCommentId={initialCommentId} onError={onError} />
     ) : panel === 'history' ? (
       <HistoryPanel pageId={pageId} role={info.role} dark={dark} refreshKey={keys.history} onError={onError} />
     ) : panel === 'files' ? (

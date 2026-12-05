@@ -3,6 +3,7 @@ import { IconCloudDownload, IconFile, IconFiles, IconFileTypePdf, IconMovie, Ico
 import { useCallback, useEffect, useState } from 'react';
 import { api, atLeast, type FileInfo, type Role, type User } from './api';
 import type { Editor } from './Editor';
+import { startBackgroundTask } from './tasks';
 import { blockTypeFor, deleteFileAsking, errorText, formatBytes, timeAgo } from './util';
 
 interface Props {
@@ -25,16 +26,28 @@ export function insertFile(editor: Editor, f: FileInfo, pageId: string, commenta
   else editor.replaceBlocks(editor.document, [block as any]);
 }
 
-/** Uploads files to a page and adds each to the document. */
+/** Uploads files to a page and adds each to the document, showing progress in the sidebar. */
 export async function uploadInto(pageId: string, editor: Editor | null, files: File[], onError: (m: string) => void, commentable = false) {
-  for (const file of files) {
-    try {
-      const f = await api.upload(pageId, file);
-      if (editor) insertFile(editor, f, pageId, commentable);
-    } catch (e) {
-      onError(`${file.name}: ${errorText(e)}`);
-    }
-  }
+  if (!files.length) return;
+  const label = files.length === 1 ? `Uploading ${files[0]!.name}` : `Uploading ${files.length} files`;
+  await startBackgroundTask(
+    label,
+    async ({ update }) => {
+      let done = 0;
+      for (const file of files) {
+        update({ detail: file.name, progress: Math.round((done / files.length) * 100) });
+        try {
+          const f = await api.upload(pageId, file);
+          if (editor) insertFile(editor, f, pageId, commentable);
+        } catch (e) {
+          onError(`${file.name}: ${errorText(e)}`);
+        }
+        done++;
+      }
+      return `Uploaded ${done} file${done === 1 ? '' : 's'}`;
+    },
+    { detail: files[0]?.name ?? 'Uploading…', progress: 0 }
+  ).catch(() => undefined);
 }
 
 /** The files this page uses: upload more, put one in the page, remove. All the workspace's files are in its Files list. */
@@ -57,7 +70,16 @@ export function FilesPanel({ pageId, role, me, editor, refreshKey, onError }: Pr
     if (!clean || remoteBusy) return;
     setRemoteBusy(true);
     try {
-      const f = await api.downloadRemoteFile(pageId, clean);
+      const f = await startBackgroundTask(
+        'Downloading remote file',
+        async ({ update }) => {
+          update({ detail: clean, progress: 35 });
+          const downloaded = await api.downloadRemoteFile(pageId, clean);
+          update({ detail: `Saved ${downloaded.name}`, progress: 100 });
+          return downloaded;
+        },
+        { detail: clean, progress: 15 }
+      );
       if (editor) insertFile(editor, f, pageId, canComment);
       setRemoteUrl('');
       setRemoteOpen(false);

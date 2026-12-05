@@ -1,6 +1,7 @@
 import { Alert, Badge, Button, Card, Checkbox, Divider, Group, Progress, Select, Stack, Text } from '@mantine/core';
 import { useEffect, useState } from 'react';
 import { api, type ScannedWorkspace, type Settings, type StorageScanResult, type Workspace } from './api';
+import { startBackgroundTask } from './tasks';
 import { errorText, runWorkspaceImport } from './util';
 
 /**
@@ -8,7 +9,7 @@ import { errorText, runWorkspaceImport } from './util';
  * move files/history between storages, write point-in-time backups, check/scan a storage for workspaces,
  * and restore one or all discovered workspaces cleanly within Free-plan step limits.
  */
-export function WorkspaceBackup({ workspace, onChanged, onError }: { workspace: Workspace; onChanged: () => void; onError: (m: string) => void }) {
+export function WorkspaceBackup({ workspace, onChanged, onError, onStartBackground }: { workspace: Workspace; onChanged: () => void; onError: (m: string) => void; onStartBackground?: () => void }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [moveTo, setMoveTo] = useState<string | null>(null);
   const [removeOld, setRemoveOld] = useState(false);
@@ -43,34 +44,40 @@ export function WorkspaceBackup({ workspace, onChanged, onError }: { workspace: 
   const restorable = (scanResult?.items ?? []).filter((i) => i.complete);
   const selectedItem = restorable.find((i) => `${i.kind}:${i.folder}` === selectedItemKey) ?? null;
 
-  const run = async (kind: NonNullable<typeof busy>, job: () => Promise<string>) => {
-    setBusy(kind);
-    setProgress(kind === 'scan' ? null : 0);
-    setNote('');
-    try {
-      setNote(await job());
-    } catch (e) {
-      onError(errorText(e));
-    } finally {
-      setBusy(null);
-      setProgress(null);
-    }
+  const runBackground = (
+    title: string,
+    job: (update: (patch: { detail?: string; progress?: number | null }) => void) => Promise<string>
+  ) => {
+    onStartBackground?.();
+    void startBackgroundTask(
+      title,
+      async ({ update }) => {
+        try {
+          return await job(update);
+        } catch (e) {
+          onError(errorText(e));
+          throw e;
+        }
+      },
+      { detail: 'Working…', progress: 0 }
+    ).catch(() => undefined);
   };
 
-  const syncLive = () => run('sync', async () => {
+  const syncLive = () => runBackground(`Syncing ${workspace.displayName || workspace.name}`, async (update) => {
     let offset = 0;
     let total = 0;
     for (;;) {
       const r = await api.syncStorageStep(workspace.id, offset);
       total = r.total;
       offset = r.nextOffset;
-      setProgress(total ? Math.round((offset / total) * 100) : 100);
+      const pct = total ? Math.round((offset / total) * 100) : 100;
+      update({ detail: `${offset}/${total} articles synced`, progress: pct });
       if (r.done) break;
     }
-    return `Synced live workspace metadata, ${total} article(s), and their comments/discussions to workspace storage.`;
+    return `Synced ${total} article(s) and workspace data to storage.`;
   });
 
-  const move = () => run('move', async () => {
+  const move = () => runBackground(`Moving files for ${workspace.displayName || workspace.name}`, async (update) => {
     let start = true;
     let total = 0;
     let movedAll = 0;
@@ -81,14 +88,14 @@ export function WorkspaceBackup({ workspace, onChanged, onError }: { workspace: 
       movedAll += r.moved;
       for (const f of r.failed) skip.push(f.id);
       total = Math.max(total, movedAll + r.remaining);
-      setProgress(total ? Math.round((movedAll / total) * 100) : 100);
+      update({ detail: `Moved ${movedAll} of ${total} items`, progress: total ? Math.round((movedAll / total) * 100) : 100 });
       if (r.done || (r.moved === 0 && r.failed.length === 0)) break;
     }
     onChanged();
-    return skip.length ? `Moved ${movedAll} items; ${skip.length} could not be moved and stay where they were.` : `Moved ${movedAll} items. New files now go to the new storage.`;
+    return skip.length ? `Moved ${movedAll} items; ${skip.length} could not be moved.` : `Moved ${movedAll} items to new storage.`;
   });
 
-  const backup = () => run('backup', async () => {
+  const backup = () => runBackground(`Backing up ${workspace.displayName || workspace.name}`, async (update) => {
     let r = await api.backupStep(workspace.id, { storageId: backupTo! });
     const totals = r.totals ?? {};
     const sum = Object.values(totals).reduce((a, b) => a + b, 0) || 1;
@@ -97,29 +104,42 @@ export function WorkspaceBackup({ workspace, onChanged, onError }: { workspace: 
     while (!r.done) {
       r = await api.backupStep(workspace.id, { storageId: backupTo!, folder: folderName, state });
       state = r.state as typeof state;
-      setProgress(Math.min(99, Math.round((Object.values(state.counts).reduce((a, b) => a + b, 0) / sum) * 100)));
+      const doneCount = Object.values(state.counts).reduce((a, b) => a + b, 0);
+      update({ detail: `Exported ${doneCount} items…`, progress: Math.min(99, Math.round((doneCount / sum) * 100)) });
     }
-    return `Backup saved to cloud-doc-backups/${folderName}${r.skipped?.length ? ` (${r.skipped.length} items could not be read and are not in it)` : ''}.`;
+    return `Backup saved to cloud-doc-backups/${folderName}${r.skipped?.length ? ` (${r.skipped.length} skipped)` : ''}.`;
   });
 
-  const checkAndScan = () => run('scan', async () => {
-    const res = await api.scanStorage(scanFrom!);
-    setScanResult(res);
-    const first = res.items.find((i) => i.complete);
-    setSelectedItemKey(first ? `${first.kind}:${first.folder}` : null);
-    if (!res.check.ok) return `Storage check failed: ${res.check.message}`;
-    return res.items.length
-      ? `${res.check.message}. Found ${res.items.length} workspace item(s) on this storage.`
-      : `${res.check.message}. No workspace snapshots or backups found yet.`;
-  });
+  const checkAndScan = async () => {
+    setBusy('scan');
+    setProgress(null);
+    setNote('');
+    try {
+      const res = await api.scanStorage(scanFrom!);
+      setScanResult(res);
+      const first = res.items.find((i) => i.complete);
+      setSelectedItemKey(first ? `${first.kind}:${first.folder}` : null);
+      setNote(
+        !res.check.ok
+          ? `Storage check failed: ${res.check.message}`
+          : res.items.length
+            ? `${res.check.message}. Found ${res.items.length} workspace item(s) on this storage.`
+            : `${res.check.message}. No workspace snapshots or backups found yet.`
+      );
+    } catch (e) {
+      onError(errorText(e));
+    } finally {
+      setBusy(null);
+    }
+  };
 
-  const restoreSelected = (item: ScannedWorkspace) => run('restore', async () => {
-    const res = await runWorkspaceImport(scanFrom!, restoreTarget ?? scanFrom!, item, restoreMembers, setProgress);
+  const restoreSelected = (item: ScannedWorkspace) => runBackground(`Restoring ${item.name || item.folder}`, async (update) => {
+    const res = await runWorkspaceImport(scanFrom!, restoreTarget ?? scanFrom!, item, restoreMembers, (pct) => update({ detail: 'Importing pages and files…', progress: pct }));
     onChanged();
-    return `Restored "${res.name}" (${item.kind === 'live' ? 'live storage mirror' : 'backup'})${res.failed ? `; ${res.failed} items could not be restored` : ''}.`;
+    return `Restored "${res.name}"${res.failed ? ` (${res.failed} items failed)` : ''}.`;
   });
 
-  const restoreAllFound = () => run('restore', async () => {
+  const restoreAllFound = () => runBackground(`Restoring ${restorable.length} workspace(s)`, async (update) => {
     const names: string[] = [];
     let failed = 0;
     for (let i = 0; i < restorable.length; i++) {
@@ -128,13 +148,13 @@ export function WorkspaceBackup({ workspace, onChanged, onError }: { workspace: 
         restoreTarget ?? scanFrom!,
         restorable[i]!,
         restoreMembers,
-        (pct) => setProgress(Math.round(((i + pct / 100) / restorable.length) * 100))
+        (pct) => update({ detail: `Restoring ${i + 1}/${restorable.length}: ${restorable[i]!.name || restorable[i]!.folder}`, progress: Math.round(((i + pct / 100) / restorable.length) * 100) })
       );
       names.push(res.name);
       failed += res.failed;
     }
     onChanged();
-    return `Restored ${names.length} workspace(s): ${names.join(', ')}${failed ? `; ${failed} items could not be restored` : ''}.`;
+    return `Restored ${names.length} workspace(s)${failed ? ` (${failed} items failed)` : ''}.`;
   });
 
   return (

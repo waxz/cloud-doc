@@ -1,14 +1,14 @@
 import { type BlockNoteEditor, insertOrUpdateBlockForSlashMenu } from '@blocknote/core';
 import { filterSuggestionItems } from '@blocknote/core/extensions';
-import { ActionIcon, Badge, Button, Collapse, Group, Menu, Paper, Popover, Select, Stack, Text, Textarea, TextInput } from '@mantine/core';
+import { ActionIcon, Badge, Button, Collapse, Group, Menu, Paper, Popover, Select, Stack, Text, Textarea, TextInput, Tooltip, UnstyledButton } from '@mantine/core';
 import { getDefaultReactSlashMenuItems, SuggestionMenuController, useCreateBlockNote } from '@blocknote/react';
 import { BlockNoteView } from '@blocknote/mantine';
-import { IconCheck, IconChevronDown, IconChevronRight, IconLink, IconMessageCircle, IconRotate, IconPalette, IconSearch, IconTrash, IconX } from '@tabler/icons-react';
+import { IconAt, IconCheck, IconChevronDown, IconChevronRight, IconLink, IconMessageCircle, IconRotate, IconPalette, IconSearch, IconTrash, IconX } from '@tabler/icons-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, atLeast, type Comment, type RegisteredMember, type Role, type User } from './api';
 import { COMMENT_COLORS, HIGHLIGHT_SHAPES, schema } from './blocks';
 import { EmojiButton, EmojiSuggestionMenu } from './EmojiPicker';
-import { blocksToMarkdown, matchesToken, RichText, type TokenFilter } from './richText';
+import { blocksToMarkdown, findMentionedMemberIds, formatMention, matchesToken, RichText, type TokenFilter } from './richText';
 import { colorFor, errorText, highlightPositions, timeAgo } from './util';
 
 const QUOTE_COLORS: Record<string, string> = {
@@ -23,10 +23,9 @@ const QUOTE_COLORS: Record<string, string> = {
 
 const editorText = (editor: BlockNoteEditor<any, any, any>) => blocksToMarkdown(editor.document as any);
 
-/** Only keep mention ids whose @name is still in the text. */
+/** Only keep mention ids still present in text, preferring @Name (email) over plain @Name. */
 function liveMentions(text: string, _ids: string[], members: RegisteredMember[]) {
-  const lower = text.toLocaleLowerCase();
-  return members.filter((m) => lower.includes(`@${m.name.toLocaleLowerCase()}`)).map((m) => m.id);
+  return findMentionedMemberIds(text, members);
 }
 
 /** Ctrl/Cmd+Enter submits. */
@@ -39,19 +38,80 @@ function submitOnShortcut(action: () => void, enabled: boolean) {
   };
 }
 
+const SUGGESTION_FLOATING_OPTIONS = { elementProps: { style: { zIndex: 420 } } };
+const suggestionPortal = () => (typeof document !== 'undefined' ? document.body : undefined);
+
 /** Typing @ lists the people who can be mentioned, right at the cursor. */
 function MentionMenu({ editor, members, meId }: { editor: BlockNoteEditor<any, any, any>; members: RegisteredMember[]; meId?: string }) {
   return (
     <SuggestionMenuController
       triggerCharacter="@"
+      portalElement={suggestionPortal()}
+      floatingUIOptions={SUGGESTION_FLOATING_OPTIONS}
       getItems={async (query) => {
-        const q = query.toLocaleLowerCase();
+        const q = query.trim().toLocaleLowerCase();
         return members
           .filter((m) => m.id !== meId && (!q || m.name.toLocaleLowerCase().includes(q) || m.email.toLocaleLowerCase().includes(q)))
           .slice(0, 8)
-          .map((m) => ({ title: m.name, subtext: m.email, onItemClick: () => editor.insertInlineContent(`@${m.name} `) }));
+          .map((m) => ({
+            title: `${m.name} (${m.email})`,
+            onItemClick: () => editor.insertInlineContent(`${formatMention(m)} `),
+          }));
       }}
     />
+  );
+}
+
+/** Shared row for member mention pickers and inline edit suggestions. */
+function MemberOptionRow({ member, onPick }: { member: RegisteredMember; onPick: (member: RegisteredMember) => void }) {
+  return (
+    <UnstyledButton className="mention-picker-item" onMouseDown={(e) => e.preventDefault()} onClick={() => onPick(member)}>
+      {member.avatar ? (
+        <img className="comment-avatar" src={member.avatar} alt="" aria-hidden />
+      ) : (
+        <span className="comment-avatar" style={{ background: colorFor(member.id) }} aria-hidden>{member.name.slice(0, 1).toUpperCase()}</span>
+      )}
+      <div style={{ minWidth: 0, flex: 1 }}>
+        <Text size="xs" fw={600} truncate="end">{member.name}</Text>
+        <Text size="xs" c="dimmed" truncate="end">{member.email}</Text>
+      </div>
+    </UnstyledButton>
+  );
+}
+
+/** Button that opens a workspace-member picker so users can insert @mentions with mouse or touch. */
+function MentionButton({ members, meId, onPick }: { members: RegisteredMember[]; meId?: string; onPick: (member: RegisteredMember) => void }) {
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState('');
+  const candidates = useMemo(() => members.filter((m) => m.id !== meId), [members, meId]);
+  const shown = useMemo(() => {
+    const query = q.trim().toLocaleLowerCase();
+    return (query ? candidates.filter((m) => m.name.toLocaleLowerCase().includes(query) || m.email.toLocaleLowerCase().includes(query)) : candidates).slice(0, 12);
+  }, [candidates, q]);
+  return (
+    <Popover opened={open} onChange={(v) => { setOpen(v); if (!v) setQ(''); }} position="bottom-start" withinPortal zIndex={420} shadow="md" width={240}>
+      <Popover.Target>
+        <Tooltip label="Mention someone (@)" openDelay={350}>
+          <ActionIcon variant="subtle" color="gray" size="sm" aria-label="Mention someone" onMouseDown={(e) => e.preventDefault()} onClick={() => setOpen((v) => !v)}>
+            <IconAt size={15} />
+          </ActionIcon>
+        </Tooltip>
+      </Popover.Target>
+      <Popover.Dropdown p={6} onClick={(e) => e.stopPropagation()}>
+        {candidates.length > 5 && (
+          <TextInput size="xs" placeholder="Filter members…" value={q} onChange={(e) => setQ(e.currentTarget.value)} mb={6} autoFocus />
+        )}
+        {shown.length > 0 ? (
+          <div className="mention-picker-list">
+            {shown.map((m) => (
+              <MemberOptionRow key={m.id} member={m} onPick={(picked) => { onPick(picked); setOpen(false); setQ(''); }} />
+            ))}
+          </div>
+        ) : (
+          <Text size="xs" c="dimmed" px={6} py={4}>{candidates.length === 0 ? 'No other workspace members yet.' : 'No matching members.'}</Text>
+        )}
+      </Popover.Dropdown>
+    </Popover>
   );
 }
 
@@ -59,6 +119,8 @@ function CommentSlashMenu({ editor }: { editor: BlockNoteEditor<any, any, any> }
   return (
     <SuggestionMenuController
       triggerCharacter="/"
+      portalElement={suggestionPortal()}
+      floatingUIOptions={SUGGESTION_FLOATING_OPTIONS}
       getItems={async (query) => filterSuggestionItems([
         ...getDefaultReactSlashMenuItems(editor),
         {
@@ -96,6 +158,7 @@ interface Props {
     color?: string;
     shape?: string;
   } | null;
+  onQuoteConsumed?: () => void;
   onError: (message: string) => void;
   initialCommentId?: string;
 }
@@ -103,7 +166,7 @@ interface Props {
 /** Comment links already acted on (kept across the panel being switched or reopened). */
 const handledLinks = new Set<string>();
 
-export function CommentsPanel({ mode, pageId, role, me, dark = false, editor, refreshKey, quoteRequest, initialCommentId, onError }: Props) {
+export function CommentsPanel({ mode, pageId, role, me, dark = false, editor, refreshKey, quoteRequest, onQuoteConsumed, initialCommentId, onError }: Props) {
   const [comments, setComments] = useState<Comment[]>([]);
   const [members, setMembers] = useState<RegisteredMember[]>([]);
   const [search, setSearch] = useState('');
@@ -118,7 +181,11 @@ export function CommentsPanel({ mode, pageId, role, me, dark = false, editor, re
     window.addEventListener('cloud-doc-highlight-positions', update);
     return () => window.removeEventListener('cloud-doc-highlight-positions', update);
   }, []);
-  const toggleToken = useCallback((next: TokenFilter) => setToken((cur) => (cur && cur.kind === next.kind && cur.value.toLocaleLowerCase() === next.value.toLocaleLowerCase() ? null : next)), []);
+  const toggleToken = useCallback((next: TokenFilter) => setToken((cur) => {
+    if (!cur || cur.kind !== next.kind || cur.value.toLocaleLowerCase() !== next.value.toLocaleLowerCase()) return next;
+    if (cur.kind === 'member' && next.kind === 'member' && cur.email?.toLocaleLowerCase() !== next.email?.toLocaleLowerCase()) return next;
+    return null;
+  }), []);
   const [focusedId, setFocusedId] = useState<string | null>(initialCommentId ?? null);
   // A card is scrolled into view when it is asked for, not every time the list reloads (that
   // used to drag the panel back to the focused card after any change elsewhere in it). Each ask
@@ -148,19 +215,33 @@ export function CommentsPanel({ mode, pageId, role, me, dark = false, editor, re
     window.addEventListener('cloud-doc-comments-changed', load);
     return () => window.removeEventListener('cloud-doc-comments-changed', load);
   }, [load]);
-  useEffect(() => {
-    api.commentMembers(pageId).then(setMembers, (e) => {
-      if (!(e instanceof ApiError && e.status === 403)) onError(errorText(e));
-    });
+  const loadMembers = useCallback(() => {
+    api.commentMembers(pageId).then(
+      (list) => setMembers([...new Map(list.map((m) => [m.id, m])).values()]),
+      (e) => {
+        if (!(e instanceof ApiError && e.status === 403)) onError(errorText(e));
+      },
+    );
   }, [pageId, onError]);
+  useEffect(() => { loadMembers(); }, [loadMembers, refreshKey]);
+  useEffect(() => {
+    const refreshOnFocus = () => { api.invalidateMembers(); loadMembers(); };
+    window.addEventListener('cloud-doc-members-changed', loadMembers);
+    window.addEventListener('focus', refreshOnFocus);
+    return () => {
+      window.removeEventListener('cloud-doc-members-changed', loadMembers);
+      window.removeEventListener('focus', refreshOnFocus);
+    };
+  }, [loadMembers]);
   useEffect(() => {
     if (!quoteRequest) return;
     setQuote(quoteRequest.text.slice(0, 2000));
     setQuoteAnchor(quoteRequest.anchor);
     setQuoteColor(quoteRequest.color);
     setQuoteShape(quoteRequest.shape);
+    onQuoteConsumed?.();
     setTimeout(() => { try { commentEditor.focus(); } catch { /* editor not mounted yet */ } }, 150);
-  }, [quoteRequest]);
+  }, [quoteRequest, onQuoteConsumed]);
   useEffect(() => {
     if (!initialCommentId) return;
     // The address keeps ?comment=… for as long as the page is open: act on it once, or every
@@ -193,7 +274,7 @@ export function CommentsPanel({ mode, pageId, role, me, dark = false, editor, re
         return { root, replies, last: Math.max(root.created_at, ...replies.map((r) => r.created_at)) };
       })
       .filter(({ root, replies }) => {
-        if (token && ![root, ...replies].some((comment) => matchesToken(comment, token))) return false;
+        if (token && ![root, ...replies].some((comment) => matchesToken(comment, token, members))) return false;
         return !query || [root, ...replies].some((comment) => `${comment.body} ${comment.author_name} ${comment.quote ?? ''}`.toLocaleLowerCase().includes(query));
       });
     // Highlights follow the page, top to bottom (a place not known yet goes last, oldest first); a discussion
@@ -206,13 +287,12 @@ export function CommentsPanel({ mode, pageId, role, me, dark = false, editor, re
       return a.root.created_at - b.root.created_at;
     };
     if (mode === 'discussion') {
-      const mine = me?.name ? `@${me.name.toLocaleLowerCase()}` : null;
       const shown = all
         .filter(({ root, replies }) => {
           if (dFilter === 'open') return !root.resolved_at;
           if (dFilter === 'resolved') return !!root.resolved_at;
           if (dFilter === 'mine') return root.author_id === me?.id || replies.some((r) => r.author_id === me?.id);
-          if (dFilter === 'mentions') return !!mine && [root, ...replies].some((c) => c.body.toLocaleLowerCase().includes(mine));
+          if (dFilter === 'mentions') return !!me && [root, ...replies].some((c) => findMentionedMemberIds(c.body, members).includes(me.id));
           return true;
         })
         .sort((a, b) => {
@@ -226,7 +306,7 @@ export function CommentsPanel({ mode, pageId, role, me, dark = false, editor, re
     const open = all.filter(({ root }) => !root.resolved_at).sort(order);
     const resolved = all.filter(({ root }) => root.resolved_at).sort(order);
     return { open, resolved, total: all.length, shown: all.length };
-  }, [comments, search, mode, token, positions, dFilter, dOrder, me]);
+  }, [comments, search, mode, token, positions, dFilter, dOrder, me, members]);
   const [showResolved, setShowResolved] = useState(false);
   // Asking for a resolved thread (a link, a click on its highlight) opens the resolved list.
   useEffect(() => {
@@ -259,7 +339,8 @@ export function CommentsPanel({ mode, pageId, role, me, dark = false, editor, re
     setPosting(true);
     try {
       await run(async () => {
-        await api.addComment(pageId, blocksToMarkdown(commentEditor.document as any) || draft.trim(), {
+        const body = blocksToMarkdown(commentEditor.document as any) || draft.trim();
+        await api.addComment(pageId, body, {
           ...(mode === 'highlights' && quote ? { quote } : {}),
           ...(quoteAnchor ? {
             ...(quoteAnchor.page !== undefined ? { quotePage: quoteAnchor.page } : {}),
@@ -270,9 +351,10 @@ export function CommentsPanel({ mode, pageId, role, me, dark = false, editor, re
           } : {}),
           ...(quoteColor ? { quoteColor } : {}),
           ...(quoteShape ? { quoteShape } : {}),
-          mentionIds: liveMentions(draft, [], members),
+          mentionIds: liveMentions(body, [], members),
         });
         commentEditor.replaceBlocks(commentEditor.document, [{ type: 'paragraph', content: '' }]);
+        setDraft('');
         setQuote('');
         setQuoteAnchor(undefined);
         setQuoteColor(undefined);
@@ -307,7 +389,7 @@ export function CommentsPanel({ mode, pageId, role, me, dark = false, editor, re
           {mode === 'highlights' && quote && (
             <Text size="xs" c="dimmed" className="composer-note-label">Shared note · anchored to this passage</Text>
           )}
-          <div className="comment-editor" onKeyDown={submitOnShortcut(post, !!draft.trim() && !posting)}>
+          <div className="comment-editor" onFocusCapture={() => { if (members.length <= 1) loadMembers(); }} onKeyDown={submitOnShortcut(post, !!draft.trim() && !posting)}>
             <BlockNoteView editor={commentEditor} theme={dark ? 'dark' : 'light'} formattingToolbar slashMenu={false} onChange={() => setDraft(editorText(commentEditor))}>
               <CommentSlashMenu editor={commentEditor} />
               <MentionMenu editor={commentEditor} members={members} meId={me?.id} />
@@ -315,7 +397,8 @@ export function CommentsPanel({ mode, pageId, role, me, dark = false, editor, re
             </BlockNoteView>
           </div>
           <Group justify="space-between" mt={6} wrap="nowrap" gap={6}>
-            <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
+            <Group gap={4} wrap="nowrap" style={{ minWidth: 0 }}>
+              <MentionButton members={members} meId={me?.id} onPick={(m) => { commentEditor.focus(); commentEditor.insertInlineContent(`${formatMention(m)} `); }} />
               <EmojiButton onPick={(emoji) => { commentEditor.focus(); commentEditor.insertInlineContent(emoji); }} />
               <Text size="xs" c="dimmed" truncate="end">Ctrl+Enter to send · @ mention · : emoji</Text>
             </Group>
@@ -343,7 +426,7 @@ export function CommentsPanel({ mode, pageId, role, me, dark = false, editor, re
       {token && (
         <Group gap={6}>
           <Badge variant="light" size="md" tt="none" rightSection={<ActionIcon size="xs" variant="transparent" aria-label="Clear filter" onClick={() => setToken(null)}><IconX size={12} /></ActionIcon>}>
-            {token.kind === 'member' ? '@' : '#'}{token.value}
+            {token.kind === 'member' ? `@${token.value}${token.email ? ` (${token.email})` : ''}` : `#${token.value}`}
           </Badge>
         </Group>
       )}
@@ -419,10 +502,11 @@ function ReplyComposer({ pageId, threadId, parentId, me, dark = false, run, memb
     sendingRef.current = true;
     setSending(true);
     try {
-      const succeeded = await run(() => api.addComment(pageId, blocksToMarkdown(editor.document as any) || text.trim(), {
+      const body = blocksToMarkdown(editor.document as any) || text.trim();
+      const succeeded = await run(() => api.addComment(pageId, body, {
         threadId,
         ...(parentId ? { parentId } : {}),
-        mentionIds: liveMentions(text, [], members),
+        mentionIds: liveMentions(body, [], members),
       }));
       if (succeeded) onDone();
     } finally {
@@ -440,7 +524,10 @@ function ReplyComposer({ pageId, threadId, parentId, me, dark = false, run, memb
         </BlockNoteView>
       </div>
       <Group justify="space-between" mt={6} wrap="nowrap">
-        <EmojiButton onPick={(emoji) => { editor.focus(); editor.insertInlineContent(emoji); }} />
+        <Group gap={4} wrap="nowrap">
+          <MentionButton members={members} meId={me?.id} onPick={(m) => { editor.focus(); editor.insertInlineContent(`${formatMention(m)} `); }} />
+          <EmojiButton onPick={(emoji) => { editor.focus(); editor.insertInlineContent(emoji); }} />
+        </Group>
         <Group gap={6}>
           <Button size="compact-xs" variant="subtle" color="gray" radius="xl" onClick={onDone}>Cancel</Button>
           <Button size="compact-xs" radius="xl" disabled={!text.trim() || sending} loading={sending} onClick={send}>Reply</Button>
@@ -483,11 +570,15 @@ export function Thread({ root, replies, focused, me, role, dark = false, run, pa
 }) {
   const [open, setOpen] = useState(true);
   const [composing, setComposing] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
   const canComment = !!me && atLeast(role, 'commenter');
   const accent = QUOTE_COLORS[root.quote_color ?? ''] ?? 'var(--line)';
   const copyLink = () => {
     const url = `${window.location.origin}${window.location.pathname}?comment=${encodeURIComponent(root.id)}`;
-    navigator.clipboard?.writeText(url).then(() => undefined, () => undefined);
+    navigator.clipboard?.writeText(url).then(() => {
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 1500);
+    }, () => undefined);
   };
   const canDeleteThread = !!me && (root.author_id === me.id || atLeast(role, 'admin'));
   // Who answers whom: a reply points at the comment it answers; one whose parent is unknown hangs from the first comment.
@@ -551,16 +642,31 @@ export function Thread({ root, replies, focused, me, role, dark = false, run, pa
           </Group>
         </Group>
       )}
-        {(root.body || !root.quote) && <CommentItem c={root} me={me} role={role} run={run} members={members} token={token} onToken={onToken} />}
-        {root.visibility === 'mentioned' && <Badge size="xs" variant="light" ml={30}>Private</Badge>}
+        {(root.body || !root.quote) ? (
+          <CommentItem c={root} me={me} role={role} run={run} members={members} token={token} onToken={onToken} />
+        ) : (
+          <Group gap={6} wrap="nowrap" mt={2}>
+            {root.author_avatar ? (
+              <img className="comment-avatar" src={root.author_avatar} alt="" aria-hidden />
+            ) : (
+              <span className="comment-avatar" style={{ background: colorFor(root.author_id ?? root.author_name) }} aria-hidden>{root.author_name.slice(0, 1).toUpperCase()}</span>
+            )}
+            <Text size="xs" c="dimmed" truncate="end">
+              <Text span fw={600} c="var(--mantine-color-text)">{root.author_name}</Text> · {timeAgo(root.created_at)} · Quick highlight
+            </Text>
+          </Group>
+        )}
+        {root.visibility === 'mentioned' && <Badge size="xs" variant="light" mt={4}>Private</Badge>}
         <DActions
           count={replies.length} open={open} onToggle={() => setOpen((v) => !v)}
           canReply={canComment && !root.resolved_at} composing={composing} onReply={() => { setComposing(true); setOpen(true); }}
           extra={<>
-            <button type="button" className="dbtn" onClick={copyLink}><IconLink size={14} /> Link</button>
+            <button type="button" className="dbtn" onClick={copyLink}>
+              {copiedLink ? <><IconCheck size={13} /> Copied</> : <><IconLink size={13} /> Link</>}
+            </button>
             {canComment && (
-              <button type="button" className="dbtn" onClick={() => run(() => api.resolveComment(root.id, !root.resolved_at))}>
-                {root.resolved_at ? <><IconRotate size={14} /> Reopen</> : <><IconCheck size={14} /> Resolve</>}
+              <button type="button" className="dbtn dbtn-resolve" onClick={() => run(() => api.resolveComment(root.id, !root.resolved_at))}>
+                {root.resolved_at ? <><IconRotate size={13} /> Reopen</> : <><IconCheck size={13} /> Resolve</>}
               </button>
             )}
             {root.resolved_at && <Badge size="xs" variant="light" color="gray">Resolved by {root.resolved_by_name}</Badge>}
@@ -587,8 +693,36 @@ function CommentItem({ c, me, role, run, members, token, onToken }: {
 }) {
   const [editing, setEditing] = useState(false);
   const [body, setBody] = useState(c.body);
+  const [atQuery, setAtQuery] = useState<{ start: number; end: number; q: string } | null>(null);
+  const editRef = useRef<HTMLTextAreaElement>(null);
   const mine = !!me && c.author_id === me.id;
   const canDelete = mine || (!!me && atLeast(role, 'admin'));
+  const editCandidates = useMemo(() => {
+    if (!atQuery) return [];
+    const q = atQuery.q.toLocaleLowerCase();
+    return members.filter((m) => m.id !== me?.id && (!q || m.name.toLocaleLowerCase().includes(q) || m.email.toLocaleLowerCase().includes(q))).slice(0, 8);
+  }, [atQuery, members, me?.id]);
+  const insertInEdit = (snippet: string, range?: { start: number; end: number }) => {
+    const el = editRef.current;
+    const start = range ? range.start : (el?.selectionStart ?? body.length);
+    const end = range ? range.end : (el?.selectionEnd ?? body.length);
+    const next = `${body.slice(0, start)}${snippet}${body.slice(end)}`;
+    setBody(next);
+    setAtQuery(null);
+    requestAnimationFrame(() => {
+      if (!el) return;
+      const pos = start + snippet.length;
+      el.focus();
+      el.setSelectionRange(pos, pos);
+    });
+  };
+  const updateEditBody = (next: string, caret: number | null) => {
+    setBody(next);
+    if (caret === null) { setAtQuery(null); return; }
+    const m = /(?:^|\s)@([^\s]*)$/.exec(next.slice(0, caret));
+    if (m) setAtQuery({ start: caret - m[1]!.length - 1, end: caret, q: m[1]! });
+    else setAtQuery(null);
+  };
   return (
     <div
       className="comment"
@@ -612,7 +746,33 @@ function CommentItem({ c, me, role, run, members, token, onToken }: {
           {canDelete && <Menu.Item color="red" onClick={() => { if (window.confirm(c.id === c.thread_id ? 'Delete this whole thread and its replies?' : 'Delete this comment and the replies to it?')) run(() => api.deleteComment(c.id)); }}>{c.id === c.thread_id ? 'Delete thread' : 'Delete'}</Menu.Item>}
         </Menu.Dropdown></Menu>}
       </Group>
-      {editing ? <><Textarea size="xs" autosize value={body} onChange={(e) => setBody(e.currentTarget.value)} /><Group justify="space-between" mt={4}><EmojiButton onPick={(emoji) => setBody((cur) => `${cur}${emoji}`)} /><Group gap={6}><Button size="compact-xs" disabled={!body.trim()} onClick={() => run(async () => { await api.editComment(c.id, body.trim()); setEditing(false); })}>Save</Button><Button size="compact-xs" variant="subtle" onClick={() => { setEditing(false); setBody(c.body); }}>Cancel</Button></Group></Group></> : (
+      {editing ? <>
+        <Textarea
+          ref={editRef}
+          size="xs"
+          autosize
+          value={body}
+          onChange={(e) => updateEditBody(e.currentTarget.value, e.currentTarget.selectionStart)}
+          onKeyUp={(e) => updateEditBody(e.currentTarget.value, e.currentTarget.selectionStart)}
+        />
+        {atQuery && editCandidates.length > 0 && (
+          <div className="mention-picker-list mention-inline-list" role="listbox" aria-label="Mention suggestions">
+            {editCandidates.map((m) => (
+              <MemberOptionRow key={m.id} member={m} onPick={(picked) => insertInEdit(`${formatMention(picked)} `, atQuery)} />
+            ))}
+          </div>
+        )}
+        <Group justify="space-between" mt={4}>
+          <Group gap={4} wrap="nowrap">
+            <MentionButton members={members} meId={me?.id} onPick={(m) => insertInEdit(`${formatMention(m)} `)} />
+            <EmojiButton onPick={(emoji) => insertInEdit(emoji)} />
+          </Group>
+          <Group gap={6}>
+            <Button size="compact-xs" disabled={!body.trim()} onClick={() => run(async () => { const trimmed = body.trim(); await api.editComment(c.id, trimmed, liveMentions(trimmed, [], members)); setEditing(false); setAtQuery(null); })}>Save</Button>
+            <Button size="compact-xs" variant="subtle" onClick={() => { setEditing(false); setBody(c.body); setAtQuery(null); }}>Cancel</Button>
+          </Group>
+        </Group>
+      </> : (
         c.body ? (
           <RichText text={c.body} members={members} onToken={onToken} active={token} />
         ) : (

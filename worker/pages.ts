@@ -832,16 +832,53 @@ export async function listComments(req: Request, env: Env, u: User | null, id: s
 /** Active members of the page's workspace, for mention matching. */
 async function pageMembers(env: Env, pageId: string) {
   const { results } = await env.DB.prepare(
-    `SELECT u.id, u.name FROM pages pg JOIN projects p ON p.id = pg.project_id
+    `SELECT u.id, u.name, u.email FROM pages pg JOIN projects p ON p.id = pg.project_id
      JOIN workspace_members wm ON wm.workspace_id = p.workspace_id JOIN users u ON u.id = wm.user_id
      WHERE pg.id = ? AND u.disabled = 0`
-  ).bind(pageId).all<{ id: string; name: string }>();
+  ).bind(pageId).all<{ id: string; name: string; email: string }>();
   return results;
 }
 
-function mentionedIn(body: string, members: { id: string; name: string }[]) {
-  const text = body.toLocaleLowerCase();
-  return members.filter((m) => text.includes(`@${m.name.toLocaleLowerCase()}`)).map((m) => m.id);
+const escapeMentionRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function mentionedIn(body: string, members: { id: string; name: string; email?: string }[]) {
+  const ids = new Set<string>();
+  let rest = body;
+  for (const m of members) {
+    if (!m.name || !m.email) continue;
+    const exact = new RegExp(`@${escapeMentionRe(m.name)}\\s+\\(${escapeMentionRe(m.email)}\\)`, 'giu');
+    const byEmail = new RegExp(`@${escapeMentionRe(m.email)}(?![\\p{L}\\p{N}._-])`, 'giu');
+    if (exact.test(rest) || byEmail.test(rest)) {
+      ids.add(m.id);
+      rest = rest.replace(exact, ' ').replace(byEmail, ' ');
+    }
+  }
+  for (const m of members) {
+    if (!m.name) continue;
+    if (new RegExp(`@${escapeMentionRe(m.name)}(?![\\p{L}\\p{N}_])`, 'iu').test(rest)) ids.add(m.id);
+  }
+  return [...ids];
+}
+
+async function notifyCommentMentions(env: Env, pageId: string, commentId: string, workspaceId: string, authorId: string, body: string, rawMentionIds?: unknown) {
+  const requestedIds = (Array.isArray(rawMentionIds) ? rawMentionIds : []).filter((x): x is string => typeof x === 'string' && x !== authorId);
+  const members = await env.DB.prepare(
+    `SELECT u.id, u.name, u.email FROM workspace_members wm JOIN users u ON u.id = wm.user_id
+     WHERE wm.workspace_id = ? AND u.disabled = 0`
+  ).bind(workspaceId).all<{ id: string; name: string; email: string }>();
+  const mentionedFromText = mentionedIn(body, members.results).filter((id) => id !== authorId);
+  const mentioned = [...new Set([...requestedIds, ...mentionedFromText])];
+  if (!mentioned.length) return;
+  const memberIds = new Set(members.results.map((m) => m.id));
+  const { results: existing } = await env.DB.prepare('SELECT user_id FROM notifications WHERE comment_id = ?').bind(commentId).all<{ user_id: string }>();
+  const already = new Set(existing.map((r) => r.user_id));
+  const now = Date.now();
+  const inserts = mentioned
+    .filter((mentionedId) => memberIds.has(mentionedId) && !already.has(mentionedId))
+    .map((mentionedId) => env.DB.prepare(
+      'INSERT INTO notifications (id, user_id, comment_id, page_id, read_at, created_at) VALUES (?, ?, ?, ?, NULL, ?)'
+    ).bind(newId(), mentionedId, commentId, pageId, now));
+  if (inserts.length) await env.DB.batch(inserts);
 }
 
 function canSeeThread(
@@ -948,27 +985,7 @@ export async function addComment(req: Request, env: Env, u: User | null, id: str
     const extra = Array.isArray(b.mentionIds) ? b.mentionIds.filter((x): x is string => typeof x === 'string') : [];
     await syncThreadVisibility(env, id, threadId, [...extra, ...visibleTo]);
   }
-  {
-    // An @name typed in the text notifies too, even when the client sent no list of ids.
-    const requestedIds = (Array.isArray(b.mentionIds) ? b.mentionIds : []).filter((x): x is string => typeof x === 'string' && x !== user.id);
-    const members = await env.DB.prepare(
-      `SELECT u.id, u.name FROM workspace_members wm JOIN users u ON u.id = wm.user_id
-       WHERE wm.workspace_id = ? AND u.disabled = 0`
-    ).bind(commentWorkspace).all<{ id: string; name: string }>();
-    const mentionedFromText = members.results
-      .filter((member) => body.toLocaleLowerCase().includes(`@${member.name.toLocaleLowerCase()}`))
-      .map((member) => member.id);
-    const mentioned = [...new Set([...requestedIds, ...mentionedFromText])];
-    // `members` already lists who is in the workspace, so no per-person lookup is needed.
-    const memberIds = new Set(members.results.map((m) => m.id));
-    const now = Date.now();
-    const inserts = mentioned
-      .filter((mentionedId) => memberIds.has(mentionedId))
-      .map((mentionedId) => env.DB.prepare(
-        'INSERT INTO notifications (id, user_id, comment_id, page_id, read_at, created_at) VALUES (?, ?, ?, ?, NULL, ?)'
-      ).bind(newId(), mentionedId, commentId, id, now));
-    if (inserts.length) await env.DB.batch(inserts);
-  }
+  await notifyCommentMentions(env, id, commentId, commentWorkspace, user.id, body, b.mentionIds);
   await tellRoom(env, id, '/notify', { type: 'comments', from: req.headers.get('x-tab-id') });
   await syncPageCommentsToStorage(env, id).catch(() => undefined);
   return json(row ? { ...(row as Record<string, unknown>), author_avatar: user.avatar } : row, 201);
@@ -985,7 +1002,7 @@ export async function listCommentMembers(req: Request, env: Env, u: User | null,
      JOIN users u ON u.id = wm.user_id
      WHERE pg.id = ? AND u.disabled = 0 ORDER BY u.name`
   ).bind(id).all<{ id: string; name: string; email: string; avatar_at: number }>();
-  return json(results.map(({ avatar_at, ...m }) => ({ ...m, avatar: avatarUrl(m.id, avatar_at) })));
+  return json(results.map(({ avatar_at, ...m }) => ({ ...m, avatar: avatarUrl(m.id, avatar_at) })), 200, { 'cache-control': 'no-store' });
 }
 
 /** Mentions, messages and to-dos in one response, so the sidebar's poll is one request. */
@@ -1120,9 +1137,14 @@ export async function updateComment(req: Request, env: Env, u: User | null, cid:
   const b = await readJson<{ body?: string; resolved?: boolean; visibility?: unknown; mentionIds?: unknown; quoteColor?: unknown; quoteShape?: unknown; quoteStart?: number; quoteEnd?: number; quote?: string }>(req);
   if (b.body !== undefined) {
     if (c.author_id !== user.id) throw new HttpError(403, 'you can only edit your own comments');
-    await env.DB.prepare('UPDATE comments SET body = ?, edited_at = ? WHERE id = ?').bind(str(b.body, 'comment', 5000), Date.now(), cid).run();
+    const nextBody = str(b.body, 'comment', 5000);
+    await env.DB.prepare('UPDATE comments SET body = ?, edited_at = ? WHERE id = ?').bind(nextBody, Date.now(), cid).run();
     const root = await env.DB.prepare('SELECT visibility FROM comments WHERE id = ?').bind(c.thread_id).first<{ visibility: string }>();
     if (root?.visibility === 'mentioned') await syncThreadVisibility(env, c.page_id, c.thread_id);
+    const wsRow = await env.DB.prepare('SELECT p.workspace_id FROM pages pg JOIN projects p ON p.id = pg.project_id WHERE pg.id = ?')
+      .bind(c.page_id)
+      .first<{ workspace_id: string }>();
+    if (wsRow) await notifyCommentMentions(env, c.page_id, cid, wsRow.workspace_id, user.id, nextBody, b.mentionIds);
   }
   if (b.resolved !== undefined) {
     await env.DB.prepare('UPDATE comments SET resolved_at = ?, resolved_by_name = ? WHERE id = ?')

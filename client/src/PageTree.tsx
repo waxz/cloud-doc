@@ -12,6 +12,7 @@ import {
 } from '@tabler/icons-react';
 import { useEffect, useMemo, useState } from 'react';
 import { api, atLeast, type Page, type Project, type Workspace } from './api';
+import { startBackgroundTask } from './tasks';
 import { errorText } from './util';
 
 type Zone = 'before' | 'inside' | 'after';
@@ -410,23 +411,25 @@ function TransferPageDialog({
     targetPid === page.project_id &&
     (targetParent || null) === (page.parent_id ?? null);
 
-  const submit = async () => {
+  const submit = () => {
     if (!page || !targetPid) return;
-    setBusy(true);
-    setError('');
-    try {
-      await onSubmit({
-        workspaceId: targetWid,
-        projectId: targetPid,
-        parentId: targetParent || null,
-        includeSubpages: mode === 'copy' ? includeSubpages : true,
-      });
-      onClose();
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy(false);
-    }
+    const label = page.title || 'Untitled';
+    const payload = {
+      workspaceId: targetWid,
+      projectId: targetPid,
+      parentId: targetParent || null,
+      includeSubpages: mode === 'copy' ? includeSubpages : true,
+    };
+    onClose();
+    void startBackgroundTask(
+      `${mode === 'move' ? 'Moving' : 'Copying'} “${label}”`,
+      async ({ update }) => {
+        update({ detail: 'Transferring article and attachments…', progress: 35 });
+        await onSubmit(payload);
+        return `${mode === 'move' ? 'Moved' : 'Copied'} “${label}”`;
+      },
+      { detail: 'Starting transfer…', progress: 15 }
+    ).catch(() => undefined);
   };
 
   return (

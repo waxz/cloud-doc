@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { api, type Me } from './api';
 import { errorText } from './util';
 
-type Mode = { kind: 'signin' } | { kind: 'setup' } | { kind: 'admin-closed' } | { kind: 'register'; token: string };
+type Mode = { kind: 'signin' } | { kind: 'setup' } | { kind: 'admin-closed' } | { kind: 'register'; token: string } | { kind: 'recover'; token: string };
 
 interface Props {
   mode: Mode;
@@ -36,9 +36,11 @@ export function AuthScreen({ mode, adminEmail, recovery, storageEncryption, open
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [joins, setJoins] = useState('');
-  const [linkState, setLinkState] = useState<'loading' | 'ok' | string>(mode.kind === 'register' ? 'loading' : 'ok');
+  const [linkState, setLinkState] = useState<'loading' | 'ok' | string>(mode.kind === 'register' || mode.kind === 'recover' ? 'loading' : 'ok');
+  const token = mode.kind === 'register' || mode.kind === 'recover' ? mode.token : undefined;
+  const resettingByLink = mode.kind === 'recover';
+  const resetting = recovering || resettingByLink;
   const creating = mode.kind === 'setup' || mode.kind === 'register' || joining;
-  const token = mode.kind === 'register' ? mode.token : undefined;
   const setupNeedsSecret = mode.kind === 'setup' && Boolean(recovery);
 
   useEffect(() => {
@@ -46,7 +48,24 @@ export function AuthScreen({ mode, adminEmail, recovery, storageEncryption, open
   }, [mode.kind]);
 
   useEffect(() => {
-    if (!token) return;
+    setLockedEmail(false);
+    setJoins('');
+    if (!token) {
+      setLinkState('ok');
+      return;
+    }
+    setLinkState('loading');
+    if (mode.kind === 'recover') {
+      api.recoveryLink(token).then(
+        (info) => {
+          setEmail(info.email);
+          setLockedEmail(true);
+          setLinkState('ok');
+        },
+        (e) => setLinkState(errorText(e))
+      );
+      return;
+    }
     api.registration(token).then(
       (info) => {
         if (info.email) (setEmail(info.email), setLockedEmail(true));
@@ -55,7 +74,7 @@ export function AuthScreen({ mode, adminEmail, recovery, storageEncryption, open
       },
       (e) => setLinkState(errorText(e))
     );
-  }, [token]);
+  }, [token, mode.kind]);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -65,9 +84,11 @@ export function AuthScreen({ mode, adminEmail, recovery, storageEncryption, open
       onAuthed(
         recovering
           ? await api.recover(secret, email, password)
-          : creating
-            ? await api.signup(email, name, password, token, setupNeedsSecret ? secret : undefined)
-            : await api.login(email, password)
+          : resettingByLink && token
+            ? await api.recoverWithLink(token, password)
+            : creating
+              ? await api.signup(email, name, password, token, setupNeedsSecret ? secret : undefined)
+              : await api.login(email, password)
       );
     } catch (err) {
       setError(errorText(err));
@@ -132,9 +153,9 @@ export function AuthScreen({ mode, adminEmail, recovery, storageEncryption, open
         />
         {creating && <TextInput label="Name" autoComplete="name" value={name} onChange={(e) => setName(e.currentTarget.value)} required />}
         <PasswordInput
-          label={recovering ? 'New password' : 'Password'}
-          autoComplete={creating || recovering ? 'new-password' : 'current-password'}
-          description={creating || recovering ? 'At least 8 characters' : undefined}
+          label={resetting ? 'New password' : 'Password'}
+          autoComplete={creating || resetting ? 'new-password' : 'current-password'}
+          description={creating || resetting ? 'At least 8 characters' : undefined}
           value={password}
           onChange={(e) => setPassword(e.currentTarget.value)}
           required
@@ -145,7 +166,7 @@ export function AuthScreen({ mode, adminEmail, recovery, storageEncryption, open
           </Text>
         )}
         <Button type="submit" loading={busy} fullWidth mt="xs">
-          {recovering ? 'Reset password and sign in' : creating ? 'Create account' : 'Sign in'}
+          {resetting ? 'Reset password and sign in' : creating ? 'Create account' : 'Sign in'}
         </Button>
         {mode.kind === 'setup' && error && onGoSignIn && (
           <Text size="xs" ta="center">
@@ -179,14 +200,14 @@ export function AuthScreen({ mode, adminEmail, recovery, storageEncryption, open
                 )}
               </Text>
               <Text size="xs" c="dimmed" ta="center">
-                Forgot your password?{' '}
+                Forgot your password? Ask an admin for a one-time recovery link or reset —{' '}
                 {adminEmail ? (
                   <>
-                    Email the admin at{' '}
-                    <Anchor size="xs" href={`mailto:${adminEmail}?subject=${encodeURIComponent('Cloud Doc: please reset my password')}`}>{adminEmail}</Anchor>.
+                    email{' '}
+                    <Anchor size="xs" href={`mailto:${adminEmail}?subject=${encodeURIComponent('Cloud Doc: please send me a password recovery link')}`}>{adminEmail}</Anchor>.
                   </>
                 ) : (
-                  'Ask the admin to reset it.'
+                  'contact your workspace admin.'
                 )}
               </Text>
               {recovery && (
@@ -199,9 +220,9 @@ export function AuthScreen({ mode, adminEmail, recovery, storageEncryption, open
             </Stack>
           </>
         )}
-        {recovering && (
+        {(recovering || resettingByLink) && (
           <Text size="sm" ta="center">
-            <Anchor component="button" type="button" onClick={() => setRecovering(false)}>
+            <Anchor component="button" type="button" onClick={() => (resettingByLink ? onGoSignIn?.() : setRecovering(false))}>
               Back to sign in
             </Anchor>
           </Text>
@@ -319,25 +340,27 @@ export function AuthScreen({ mode, adminEmail, recovery, storageEncryption, open
     );
   }
 
-  const heading = recovering ? 'Admin recovery' : joining ? 'Join the playground' : mode.kind === 'register' ? 'Create your account' : 'Sign in';
+  const heading = recovering ? 'Admin recovery' : resettingByLink ? 'Reset your password' : joining ? 'Join the playground' : mode.kind === 'register' ? 'Create your account' : 'Sign in';
   const subtitle = recovering
     ? 'Enter the recovery secret set for this Worker in the Cloudflare dashboard, and choose a new password for the admin account.'
-    : joins
-      ? `${joins}.`
-      : note
-        ? note
-        : mode.kind === 'register'
-          ? 'Finish setting up your Cloud Doc account.'
-          : joining
-            ? 'Create a playground account to explore this workspace.'
-            : 'Collaborative docs with files & history in your own storage.';
+    : resettingByLink
+      ? 'This one-time recovery link resets your password and signs you in.'
+      : joins
+        ? `${joins}.`
+        : note
+          ? note
+          : mode.kind === 'register'
+            ? 'Finish setting up your Cloud Doc account.'
+            : joining
+              ? 'Create a playground account to explore this workspace.'
+              : 'Collaborative docs with files & history in your own storage.';
 
   return (
     <div className="auth">
       <Paper withBorder radius="lg" p={{ base: 'md', sm: 'xl' }} w={420} maw="100%" className="auth-card">
         <Stack gap={6} mb="lg" align="center">
           <div className="brand-mark">
-            {recovering ? <IconKey size={22} stroke={1.7} /> : <IconFileText size={22} stroke={1.7} />}
+            {resetting ? <IconKey size={22} stroke={1.7} /> : <IconFileText size={22} stroke={1.7} />}
           </div>
           <Text size="xs" fw={700} tt="uppercase" c="dimmed" lts={0.8}>
             Cloud Doc
@@ -350,12 +373,19 @@ export function AuthScreen({ mode, adminEmail, recovery, storageEncryption, open
         {linkState === 'loading' ? (
           <Group justify="center" py="md" gap="xs">
             <Loader size="sm" />
-            <Text size="sm" c="dimmed">Checking registration link…</Text>
+            <Text size="sm" c="dimmed">{resettingByLink ? 'Checking recovery link…' : 'Checking registration link…'}</Text>
           </Group>
         ) : linkState !== 'ok' ? (
-          <Alert color="red" variant="light" title="Can't use this link">
-            {linkState}. Ask your admin for a new one.
-          </Alert>
+          <Stack gap="sm">
+            <Alert color="red" variant="light" title="Can't use this link">
+              {linkState}. Ask your admin for a new one.
+            </Alert>
+            {onGoSignIn && (
+              <Button variant="default" fullWidth onClick={onGoSignIn}>
+                Go to Sign in
+              </Button>
+            )}
+          </Stack>
         ) : (
           formFields
         )}

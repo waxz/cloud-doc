@@ -5,6 +5,7 @@ export type Route =
   | { name: 'workspace'; wid: string; pageId?: string; commentId?: string }
   | { name: 'share'; token: string; pageId?: string }
   | { name: 'register'; token: string }
+  | { name: 'recover'; token: string }
   | { name: 'admin-register' };
 
 export function parse(path: string): Route {
@@ -14,6 +15,8 @@ export function parse(path: string): Route {
   if (m) return { name: 'share', token: m[1]!, pageId: m[2] };
   m = /^\/register\/([\w-]+)\/?$/.exec(path);
   if (m) return { name: 'register', token: m[1]! };
+  m = /^\/recover\/([\w-]+)\/?$/.exec(path);
+  if (m) return { name: 'recover', token: m[1]! };
   if (/^\/admin-register\/?$/.test(path)) return { name: 'admin-register' };
   return { name: 'home' };
 }
@@ -23,6 +26,7 @@ export const href = {
     pageId ? `/w/${wid}/p/${pageId}${commentId ? `?comment=${encodeURIComponent(commentId)}` : ''}` : `/w/${wid}`,
   share: (token: string, pageId?: string) => (pageId ? `/s/${token}/${pageId}` : `/s/${token}`),
   register: (token: string) => `/register/${token}`,
+  recover: (token: string) => `/recover/${token}`,
   adminRegister: () => '/admin-register',
 };
 

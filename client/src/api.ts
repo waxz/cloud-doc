@@ -473,12 +473,15 @@ const afterWrite = <T>(prefix: string, promise: Promise<T>) =>
     forget(prefix);
     // Everything showing comments (the page's highlights, the panels, an open thread) reloads from one shared request.
     if (prefix === 'comments:' && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('cloud-doc-comments-changed'));
+    if (prefix === 'members:' && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('cloud-doc-members-changed'));
   });
 
 export const api = {
   me: () => call<Me>('GET', '/api/me'),
   authStatus: () => call<{ setup: boolean; adminEmail: string; recovery: boolean; storageEncryption: boolean; openSignup: boolean }>('GET', '/api/auth/status'),
   recover: (secret: string, email: string, newPassword: string) => afterWrite('', call<Me>('POST', '/api/auth/recover', { secret, email, newPassword })),
+  recoverWithLink: (token: string, newPassword: string) =>
+    afterWrite('', call<Me>('POST', '/api/auth/recover-link', { token, newPassword })),
   adminSettings: () => call<InstanceSettings>('GET', '/api/admin/settings'),
   setAdminSettings: (
     patch: Partial<{
@@ -500,6 +503,7 @@ export const api = {
   setWorkspaceLimits: (wid: string, limits: { storageLimit?: number | null; maxPages?: number | null; maxComments?: number | null }) =>
     call<{ storageLimit: number | null; maxPages: number | null; maxComments: number | null }>('PUT', `/api/workspaces/${wid}/limits`, limits),
   registration: (token: string) => call<{ email: string | null; workspace: string | null; storage: string | null }>('GET', `/api/register/${enc(token)}`),
+  recoveryLink: (token: string) => call<{ name: string; email: string; expiresAt: number }>('GET', `/api/recover/${enc(token)}`),
   signup: (email: string, name: string, password: string, token?: string, secret?: string) =>
     afterWrite('', call<Me>('POST', '/api/auth/signup', { email, name, password, token, ...(secret ? { secret } : {}) })),
   // Shared reads are per page and kept briefly: never carry them from one account to the next.
@@ -516,10 +520,10 @@ export const api = {
   availableMembers: (wid: string, q = '') =>
     call<RegisteredMember[]>('GET', `/api/workspaces/${wid}/available-members?q=${enc(q)}`),
   addMember: (wid: string, email: string, role: string) =>
-    call<{ added?: boolean; invited?: boolean }>('POST', `/api/workspaces/${wid}/members`, { email, role }),
-  setMemberRole: (wid: string, uid: string, role: string) => call<void>('PATCH', `/api/workspaces/${wid}/members/${uid}`, { role }),
-  removeMember: (wid: string, uid: string) => call<void>('DELETE', `/api/workspaces/${wid}/members/${uid}`),
-  removeInvite: (wid: string, email: string) => call<void>('DELETE', `/api/workspaces/${wid}/invites/${enc(email)}`),
+    afterWrite('members:', call<{ added?: boolean; invited?: boolean }>('POST', `/api/workspaces/${wid}/members`, { email, role })),
+  setMemberRole: (wid: string, uid: string, role: string) => afterWrite('members:', call<void>('PATCH', `/api/workspaces/${wid}/members/${uid}`, { role })),
+  removeMember: (wid: string, uid: string) => afterWrite('members:', call<void>('DELETE', `/api/workspaces/${wid}/members/${uid}`)),
+  removeInvite: (wid: string, email: string) => afterWrite('members:', call<void>('DELETE', `/api/workspaces/${wid}/invites/${enc(email)}`)),
   workspaceStorages: (wid: string) => call<WorkspaceStorageInfo>('GET', `/api/workspaces/${wid}/storages`),
   setWorkspaceStorages: (wid: string, storageIds: string[]) =>
     call<void>('PUT', `/api/workspaces/${wid}/storages`, { storageIds }),
@@ -578,8 +582,9 @@ export const api = {
   restoreVersion: (id: string, vid: string) => call<void>('POST', `/api/pages/${id}/versions/${vid}/restore`),
 
   invalidateComments: () => forget('comments:'),
+  invalidateMembers: () => forget('members:'),
   comments: (id: string) => cachedGet(`comments:${id}`, 2000, () => call<Comment[]>('GET', `/api/pages/${id}/comments`)),
-  commentMembers: (id: string) => cachedGet(`members:${id}`, 60_000, () => call<RegisteredMember[]>('GET', `/api/pages/${id}/comment-members`)),
+  commentMembers: (id: string) => cachedGet(`members:${id}`, 5000, () => call<RegisteredMember[]>('GET', `/api/pages/${id}/comment-members`)),
   addComment: (id: string, body: string, opts: {
     quote?: string;
     quotePage?: number;
@@ -595,7 +600,8 @@ export const api = {
     visibility?: 'public' | 'mentioned';
   } = {}) =>
     afterWrite('comments:', call<Comment>('POST', `/api/pages/${id}/comments`, { body, ...opts })),
-  editComment: (cid: string, body: string) => afterWrite('comments:', call<void>('PATCH', `/api/comments/${cid}`, { body })),
+  editComment: (cid: string, body: string, mentionIds?: string[]) =>
+    afterWrite('comments:', call<void>('PATCH', `/api/comments/${cid}`, { body, ...(mentionIds ? { mentionIds } : {}) })),
   /** Where highlights now sit after an edit, many in one request (the server answers quietly, with no live notice). */
   updateAnchors: (pageId: string, anchors: { id: string; start: number; end: number; quote?: string }[]) =>
     call<void>('PATCH', `/api/pages/${pageId}/anchors`, { anchors }),
@@ -620,7 +626,8 @@ export const api = {
   openShare: (token: string) => call<OpenedShare>('GET', `/api/share/${token}`),
 
   settings: () => call<Settings>('GET', '/api/settings'),
-  updateProfile: (patch: { name?: string; currentPassword?: string; newPassword?: string; avatar?: string }) => call<void>('PATCH', '/api/settings/profile', patch),
+  updateProfile: (patch: { name?: string; currentPassword?: string; newPassword?: string; avatar?: string }) =>
+    afterWrite('members:', call<void>('PATCH', '/api/settings/profile', patch)),
   storages: (uid: string) => call<Storage[]>('GET', `/api/users/${uid}/storages`),
   createStorage: (uid: string, s: StorageInput) => call<Storage>('POST', `/api/users/${uid}/storages`, s),
   updateStorage: (sid: string, s: StorageInput) => call<Storage>('PATCH', `/api/storages/${sid}`, s),
@@ -646,8 +653,10 @@ export const api = {
   adminOffloadCold: (minIdleDays = 30) => call<ColdOffloadResult>('POST', '/api/admin/maintenance/offload-cold', { minIdleDays }),
   adminUsers: () => call<AdminUser[]>('GET', '/api/admin/users'),
   adminCreateUser: (u: { email: string; name: string; password: string } & UserPatch) => call<{ id: string }>('POST', '/api/admin/users', u),
-  adminUpdateUser: (uid: string, patch: UserPatch) => call<void>('PATCH', `/api/admin/users/${uid}`, patch),
-  adminDeleteUser: (uid: string) => call<void>('DELETE', `/api/admin/users/${uid}`),
+  adminUpdateUser: (uid: string, patch: UserPatch) => afterWrite('members:', call<void>('PATCH', `/api/admin/users/${uid}`, patch)),
+  adminDeleteUser: (uid: string) => afterWrite('members:', call<void>('DELETE', `/api/admin/users/${uid}`)),
+  adminCreateRecoveryLink: (uid: string, expiresInHours = 24) =>
+    call<{ token: string; email: string; expires_at: number }>('POST', `/api/admin/users/${uid}/recovery-link`, { expiresInHours }),
   adminSharedStorages: () => call<SharedStorage[]>('GET', '/api/admin/shared-storages'),
   adminCreateSharedStorage: (s: StorageInput) => call<SharedStorage>('POST', '/api/admin/shared-storages', s),
   adminUpdateSharedStorage: (sid: string, s: StorageInput) => call<Storage>('PATCH', `/api/admin/shared-storages/${sid}`, s),

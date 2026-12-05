@@ -48,6 +48,7 @@ function pruneColdD1Statements(env: Env, now: number): D1PreparedStatement[] {
     env.DB.prepare('DELETE FROM login_failures WHERE window_start < ?').bind(now - 15 * 60_000),
     env.DB.prepare('DELETE FROM notifications WHERE read_at IS NOT NULL AND read_at < ?').bind(monthAgo),
     env.DB.prepare('DELETE FROM registration_links WHERE (used_at IS NOT NULL AND used_at < ?) OR (expires_at IS NOT NULL AND expires_at < ?)').bind(monthAgo, monthAgo),
+    env.DB.prepare('DELETE FROM password_recovery_links WHERE (used_at IS NOT NULL AND used_at < ?) OR expires_at < ?').bind(monthAgo, monthAgo),
   ];
 }
 
@@ -171,7 +172,7 @@ export async function adminStats(env: Env, user: User | null): Promise<Response>
          (SELECT COUNT(*) FROM page_versions) AS versions_count,
          (SELECT COALESCE(SUM(size), 0) FROM page_versions) AS versions_object_bytes,
          (SELECT COUNT(*) FROM sessions) + (SELECT COUNT(*) FROM notifications) + (SELECT COUNT(*) FROM usage_hourly)
-           + (SELECT COUNT(*) FROM login_failures) + (SELECT COUNT(*) FROM registration_links) AS ephemeral_rows`
+           + (SELECT COUNT(*) FROM login_failures) + (SELECT COUNT(*) FROM registration_links) + (SELECT COUNT(*) FROM password_recovery_links) AS ephemeral_rows`
     ).first<{
       pages_count: number;
       pages_d1_bytes: number;

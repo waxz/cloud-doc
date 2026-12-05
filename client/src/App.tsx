@@ -56,7 +56,7 @@ export function App() {
   }, [me, setup, route.name]);
   // Registration pages opened while signed in: nothing to do there.
   useEffect(() => {
-    if (me && (route.name === 'register' || route.name === 'admin-register')) navigate('/', true);
+    if (me && (route.name === 'register' || route.name === 'recover' || route.name === 'admin-register')) navigate('/', true);
   }, [me, route.name]);
 
   // Home (or a workspace you're not in): go to your first workspace, if any.
@@ -137,7 +137,9 @@ export function App() {
         ? ({ kind: 'admin-closed' } as const)
         : route.name === 'register'
           ? ({ kind: 'register', token: route.token } as const)
-          : ({ kind: 'signin' } as const);
+          : route.name === 'recover'
+            ? ({ kind: 'recover', token: route.token } as const)
+            : ({ kind: 'signin' } as const);
     return (
       <>
         {banner}
@@ -156,7 +158,7 @@ export function App() {
             setSetup(false);
             setMe(m);
             setSigningIn(false);
-            if (route.name === 'register' || route.name === 'admin-register') navigate('/', true);
+            if (route.name === 'register' || route.name === 'recover' || route.name === 'admin-register') navigate('/', true);
           }}
         />
       </>

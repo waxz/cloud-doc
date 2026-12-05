@@ -10,18 +10,19 @@ export const CODE_LANGUAGES: Record<string, { name: string; aliases?: string[] }
   tsx: { name: 'TSX' },
   jsx: { name: 'JSX' },
   python: { name: 'Python', aliases: ['py'] },
-  bash: { name: 'Bash', aliases: ['sh', 'shell', 'zsh'] },
-  json: { name: 'JSON', aliases: ['jsonc'] },
-  html: { name: 'HTML', aliases: ['xml', 'svg'] },
-  css: { name: 'CSS', aliases: ['scss'] },
-  sql: { name: 'SQL' },
+  c: { name: 'C' },
+  cpp: { name: 'C++', aliases: ['cxx', 'cc', 'hpp', 'hh'] },
+  java: { name: 'Java' },
   go: { name: 'Go', aliases: ['golang'] },
   rust: { name: 'Rust', aliases: ['rs'] },
+  bash: { name: 'Bash', aliases: ['sh', 'shell', 'zsh'] },
+  json: { name: 'JSON', aliases: ['jsonc'] },
   yaml: { name: 'YAML', aliases: ['yml'] },
+  xml: { name: 'XML', aliases: ['xhtml', 'plist', 'svg'] },
+  html: { name: 'HTML', aliases: ['htm'] },
+  css: { name: 'CSS', aliases: ['scss'] },
+  sql: { name: 'SQL' },
   markdown: { name: 'Markdown', aliases: ['md'] },
-  c: { name: 'C' },
-  cpp: { name: 'C++', aliases: ['cxx', 'cc'] },
-  java: { name: 'Java' },
 };
 
 /** Resolves aliases (e.g. "ts" -> "typescript") and safely falls back to "text" if empty. */
@@ -57,9 +58,11 @@ const KEYWORDS: Record<string, Set<string>> = {
     'var', 'void', 'while', 'with', 'yield', 'as', 'satisfies', 'readonly', 'keyof',
   ]),
   py: new Set([
-    'and', 'as', 'assert', 'async', 'await', 'break', 'class', 'continue', 'def', 'del', 'elif', 'else', 'except',
-    'False', 'finally', 'for', 'from', 'global', 'if', 'import', 'in', 'is', 'lambda', 'None', 'nonlocal', 'not',
-    'or', 'pass', 'raise', 'return', 'True', 'try', 'while', 'with', 'yield', 'self',
+    'and', 'as', 'assert', 'async', 'await', 'break', 'case', 'class', 'continue', 'def', 'del', 'elif', 'else',
+    'except', 'False', 'finally', 'for', 'from', 'global', 'if', 'import', 'in', 'is', 'lambda', 'match', 'None',
+    'nonlocal', 'not', 'or', 'pass', 'raise', 'return', 'True', 'try', 'while', 'with', 'yield', 'self', 'cls',
+    'print', 'len', 'range', 'enumerate', 'zip', 'dict', 'list', 'set', 'tuple', 'str', 'int', 'float', 'bool',
+    'bytes', 'isinstance', 'Exception',
   ]),
   sh: new Set([
     'if', 'then', 'else', 'elif', 'fi', 'case', 'esac', 'for', 'select', 'while', 'until', 'do', 'done', 'in',
@@ -81,12 +84,18 @@ const KEYWORDS: Record<string, Set<string>> = {
     'static', 'struct', 'super', 'trait', 'true', 'type', 'unsafe', 'use', 'where', 'while',
   ]),
   c: new Set([
-    'auto', 'break', 'case', 'char', 'const', 'continue', 'default', 'do', 'double', 'else', 'enum', 'extern',
-    'float', 'for', 'goto', 'if', 'inline', 'int', 'long', 'register', 'return', 'short', 'signed', 'sizeof',
-    'static', 'struct', 'switch', 'typedef', 'union', 'unsigned', 'void', 'volatile', 'while', 'class', 'namespace',
-    'template', 'typename', 'public', 'private', 'protected', 'virtual', 'override', 'final', 'true', 'false', 'nullptr',
-    'import', 'extends', 'implements', 'throws', 'try', 'catch', 'finally', 'new', 'this', 'super', 'boolean',
+    'auto', 'break', 'case', 'char', 'const', 'constexpr', 'consteval', 'constinit', 'continue', 'decltype', 'default',
+    'delete', 'do', 'double', 'else', 'enum', 'explicit', 'export', 'extern', 'final', 'float', 'for', 'friend', 'goto',
+    'if', 'inline', 'int', 'long', 'mutable', 'namespace', 'new', 'noexcept', 'nullptr', 'NULL', 'operator', 'override',
+    'private', 'protected', 'public', 'register', 'return', 'short', 'signed', 'sizeof', 'static', 'static_cast',
+    'dynamic_cast', 'reinterpret_cast', 'const_cast', 'struct', 'switch', 'template', 'this', 'throw', 'true', 'false',
+    'try', 'catch', 'finally', 'typedef', 'typeid', 'typename', 'union', 'unsigned', 'using', 'virtual', 'void',
+    'volatile', 'while', 'bool', 'size_t', 'ssize_t', 'uint8_t', 'uint16_t', 'uint32_t', 'uint64_t',
+    'int8_t', 'int16_t', 'int32_t', 'int64_t', 'std', 'string', 'vector', 'map', 'unordered_map', 'set',
+    'unique_ptr', 'shared_ptr', 'optional', 'cout', 'cin', 'endl', 'printf', 'fprintf', 'malloc', 'free',
+    'import', 'extends', 'implements', 'throws', 'super', 'boolean', 'class',
   ]),
+  yaml: new Set(['true', 'false', 'yes', 'no', 'on', 'off', 'null', '~']),
 };
 
 function langFamily(lang: string): string {
@@ -97,7 +106,9 @@ function langFamily(lang: string): string {
   if (l === 'sql') return 'sql';
   if (['go', 'golang'].includes(l)) return 'go';
   if (['rust', 'rs'].includes(l)) return 'rust';
-  if (['c', 'cpp', 'cxx', 'cc', 'java'].includes(l)) return 'c';
+  if (['c', 'cpp', 'cxx', 'cc', 'hpp', 'hh', 'java'].includes(l)) return 'c';
+  if (['xml', 'xhtml', 'plist', 'svg', 'html', 'htm'].includes(l)) return 'html';
+  if (['yaml', 'yml'].includes(l)) return 'yaml';
   return l;
 }
 
@@ -106,12 +117,18 @@ interface HighlightToken {
   htmlStyle?: Record<string, string>;
 }
 
+interface TokenState {
+  inBlockComment: boolean;
+  inTripleQuote: '"""' | "'''" | null;
+  inTag: boolean;
+}
+
 function makeToken(content: string, kind: TokenKind): HighlightToken {
   const colors = PALETTE[kind];
   return colors ? { content, htmlStyle: { '--shiki-light': colors.light, '--shiki-dark': colors.dark } } : { content, htmlStyle: {} };
 }
 
-function tokenizeLine(line: string, lang: string, state: { inBlockComment: boolean }): HighlightToken[] {
+function tokenizeLine(line: string, lang: string, state: TokenState): HighlightToken[] {
   const out: HighlightToken[] = [];
   const fam = langFamily(lang);
   const kw = KEYWORDS[fam];
@@ -127,6 +144,18 @@ function tokenizeLine(line: string, lang: string, state: { inBlockComment: boole
       out.push(makeToken(line.slice(i, end + 2), 'com'));
       i = end + 2;
       state.inBlockComment = false;
+      continue;
+    }
+
+    if (state.inTripleQuote) {
+      const end = line.indexOf(state.inTripleQuote, i);
+      if (end === -1) {
+        out.push(makeToken(line.slice(i), 'str'));
+        break;
+      }
+      out.push(makeToken(line.slice(i, end + 3), 'str'));
+      i = end + 3;
+      state.inTripleQuote = null;
       continue;
     }
 
@@ -164,6 +193,63 @@ function tokenizeLine(line: string, lang: string, state: { inBlockComment: boole
       break;
     }
 
+    // C/C++ preprocessor directives (`#include <vector>`, `#define FOO 1`)
+    if (fam === 'c' && line[i] === '#' && /^\s*$/.test(line.slice(0, i))) {
+      const dir = /^#\s*[A-Za-z_]+/.exec(rest);
+      if (dir) {
+        out.push(makeToken(dir[0], 'kw'));
+        i += dir[0].length;
+        const afterDir = line.slice(i);
+        const sysInc = /^(\s*)(<[^>]+>)/.exec(afterDir);
+        if (dir[0].includes('include') && sysInc) {
+          if (sysInc[1]) out.push(makeToken(sysInc[1], 'plain'));
+          out.push(makeToken(sysInc[2]!, 'str'));
+          i += sysInc[0].length;
+        }
+        continue;
+      }
+    }
+
+    // Python triple-quoted strings (""" / ''') and prefixed strings (f"...", r"...", b"...", u"...")
+    if (fam === 'py') {
+      const triple = /^(?:[fFrRbBuU]{1,2})?("""|''')/.exec(rest);
+      if (triple) {
+        const delim = triple[1] as '"""' | "'''";
+        const close = line.indexOf(delim, i + triple[0].length);
+        if (close === -1) {
+          out.push(makeToken(rest, 'str'));
+          state.inTripleQuote = delim;
+          break;
+        }
+        out.push(makeToken(line.slice(i, close + 3), 'str'));
+        i = close + 3;
+        continue;
+      }
+      const prefStr = /^[fFrRbBuU]{1,2}(?=["'])/.exec(rest);
+      if (prefStr) {
+        const q = line[i + prefStr[0].length]!;
+        let j = i + prefStr[0].length + 1;
+        while (j < line.length) {
+          if (line[j] === '\\') j += 2;
+          else if (line[j] === q) {
+            j++;
+            break;
+          } else j++;
+        }
+        out.push(makeToken(line.slice(i, j), 'str'));
+        i = j;
+        continue;
+      }
+      if (line[i] === '@') {
+        const dec = /^@[A-Za-z_][\w.]*/.exec(rest);
+        if (dec) {
+          out.push(makeToken(dec[0], 'fn'));
+          i += dec[0].length;
+          continue;
+        }
+      }
+    }
+
     if (fam === 'markdown' && i === 0 && /^#{1,6}\s/.test(rest)) {
       out.push(makeToken(rest, 'kw'));
       break;
@@ -185,22 +271,78 @@ function tokenizeLine(line: string, lang: string, state: { inBlockComment: boole
       continue;
     }
 
-    // HTML / XML tags
-    if (fam === 'html' && q === '<') {
-      const tagMatch = /^<\/?[A-Za-z][\w:-]*/.exec(rest);
-      if (tagMatch) {
-        out.push(makeToken(tagMatch[0], 'kw'));
-        i += tagMatch[0].length;
+    // HTML / XML declarations, tags, closing `/>` / `>`, and attributes
+    if (fam === 'html') {
+      if (rest.startsWith('<![CDATA[')) {
+        const end = line.indexOf(']]>', i + 9);
+        const chunk = end === -1 ? rest : line.slice(i, end + 3);
+        out.push(makeToken(chunk, 'str'));
+        i += chunk.length;
+        continue;
+      }
+      if (q === '<') {
+        const decl = /^<\?[A-Za-z][\w:-]*|^<![A-Za-z-]+/.exec(rest);
+        if (decl) {
+          out.push(makeToken(decl[0], 'op'));
+          i += decl[0].length;
+          state.inTag = true;
+          continue;
+        }
+        const tagMatch = /^<\/?[A-Za-z][\w:-]*/.exec(rest);
+        if (tagMatch) {
+          out.push(makeToken(tagMatch[0], 'kw'));
+          i += tagMatch[0].length;
+          state.inTag = !tagMatch[0].startsWith('</');
+          continue;
+        }
+      }
+      if (state.inTag) {
+        const closeTag = /^(?:\?>|\/>|>)/.exec(rest);
+        if (closeTag) {
+          out.push(makeToken(closeTag[0], 'kw'));
+          i += closeTag[0].length;
+          state.inTag = false;
+          continue;
+        }
+        const attr = /^[A-Za-z_:][\w:.-]*(?=\s*=)/.exec(rest);
+        if (attr) {
+          out.push(makeToken(attr[0], 'type'));
+          i += attr[0].length;
+          continue;
+        }
+      } else if (rest.startsWith('>') || rest.startsWith('/>')) {
+        const closeChunk = rest.startsWith('/>') ? '/>' : '>';
+        out.push(makeToken(closeChunk, 'kw'));
+        i += closeChunk.length;
         continue;
       }
     }
 
-    // YAML keys (`key:`) or JSON keys (`"key":` handled above; fallback property)
-    if (fam === 'yaml' && i === 0) {
-      const yamlKey = /^[A-Za-z0-9_.-]+(?=\s*:)/.exec(rest);
-      if (yamlKey) {
-        out.push(makeToken(yamlKey[0], 'type'));
-        i += yamlKey[0].length;
+    // YAML structure: `---`/`...`, list `- `, indented or top-level `key:`, `&anchor`/`*alias`
+    if (fam === 'yaml') {
+      if (i === 0 && /^(?:---|\.\.\.)(?:\s|$)/.test(rest)) {
+        const sep = rest.slice(0, 3);
+        out.push(makeToken(sep, 'op'));
+        i += 3;
+        continue;
+      }
+      if (/^\s*$/.test(line.slice(0, i)) && /^-\s/.test(rest)) {
+        out.push(makeToken('-', 'op'));
+        i += 1;
+        continue;
+      }
+      if (/^[\s-]*$/.test(line.slice(0, i))) {
+        const yamlKey = /^[A-Za-z0-9_.-]+(?=\s*:)/.exec(rest);
+        if (yamlKey) {
+          out.push(makeToken(yamlKey[0], 'type'));
+          i += yamlKey[0].length;
+          continue;
+        }
+      }
+      const anchor = /^[&*][A-Za-z0-9_-]+/.exec(rest);
+      if (anchor) {
+        out.push(makeToken(anchor[0], 'fn'));
+        i += anchor[0].length;
         continue;
       }
     }
@@ -220,7 +362,7 @@ function tokenizeLine(line: string, lang: string, state: { inBlockComment: boole
       const after = line[i + word.length] ?? '';
       let kind: TokenKind = 'plain';
       if (fam === 'json' && (word === 'true' || word === 'false' || word === 'null')) kind = 'kw';
-      else if (fam === 'sql' && kw?.has(word.toLowerCase())) kind = 'kw';
+      else if ((fam === 'sql' || fam === 'yaml') && kw?.has(word.toLowerCase())) kind = 'kw';
       else if (kw?.has(word)) kind = 'kw';
       else if (fam === 'css' && after === ':') kind = 'type';
       else if (after === '(') kind = 'fn';
@@ -231,7 +373,7 @@ function tokenizeLine(line: string, lang: string, state: { inBlockComment: boole
     }
 
     // Consume non-special punctuation / whitespace as a single plain token to keep decoration count small.
-    const plainMatch = /^[^A-Za-z0-9_$"'`#/<>-]+|^[#/<>-]/.exec(rest);
+    const plainMatch = /^[^A-Za-z0-9_$"'`#/<>&*-]+|^[#/<>&*-]/.exec(rest);
     const chunk = plainMatch?.[0] ?? line[i]!;
     out.push(makeToken(chunk, 'plain'));
     i += chunk.length;
@@ -249,7 +391,7 @@ export async function createCodeHighlighter(): Promise<any> {
     getLoadedLanguages: () => ALL_LANG_IDS,
     loadLanguage: async () => undefined,
     codeToTokens: (code: string, opts: { lang: string }) => {
-      const state = { inBlockComment: false };
+      const state: TokenState = { inBlockComment: false, inTripleQuote: null, inTag: false };
       const tokens = code.split('\n').map((line) => tokenizeLine(line, opts.lang || 'text', state));
       return { tokens };
     },

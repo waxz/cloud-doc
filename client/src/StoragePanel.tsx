@@ -15,10 +15,12 @@ export function StoragePanel({
   settings: initialSettings,
   onChanged,
   onError,
+  onStartBackground,
 }: {
   settings?: Settings;
   onChanged?: () => void;
   onError: (message: string) => void;
+  onStartBackground?: () => void;
 }) {
   const [loaded, setLoaded] = useState<Settings | null>(initialSettings ?? null);
   const [sharedScans, setSharedScans] = useState<Record<string, StorageScanResult | 'loading'>>({});
@@ -123,6 +125,7 @@ export function StoragePanel({
                 onRestored={reload}
                 onError={onError}
                 onClose={() => setToolScan(null)}
+                onStartBackground={onStartBackground}
               />
             )}
           </Stack>
@@ -163,6 +166,7 @@ export function StoragePanel({
                   onRestored={reload}
                   onError={onError}
                   onClose={() => setSharedScans((prev) => { const n = { ...prev }; delete n[s.id]; return n; })}
+                  onStartBackground={onStartBackground}
                 />
               )}
             </Card>

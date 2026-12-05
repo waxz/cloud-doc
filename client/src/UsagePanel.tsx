@@ -2,13 +2,14 @@ import { Alert, Badge, Button, Card, Group, Loader, Progress, Select, SimpleGrid
 import { IconArchive } from '@tabler/icons-react';
 import { useCallback, useEffect, useState } from 'react';
 import { type AdminStats, api, type UserUsage } from './api';
+import { startBackgroundTask } from './tasks';
 import { errorText, formatBytes, timeAgo } from './util';
 
 const HOUR = 3_600_000;
 const num = (n: number) => n.toLocaleString();
 
 /** Admin: what each user stores, D1/Durable Object footprint, cold-storage offloading, and request rate. */
-export function UsagePanel({ onError }: { onError: (message: string) => void }) {
+export function UsagePanel({ onError, onStartBackground }: { onError: (message: string) => void; onStartBackground?: () => void }) {
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [idleDays, setIdleDays] = useState('30');
   const [offloading, setOffloading] = useState(false);
@@ -41,32 +42,38 @@ export function UsagePanel({ onError }: { onError: (message: string) => void }) 
   const d1Pct = stats.d1.limitBytes ? Math.min(100, (stats.d1.bytes / stats.d1.limitBytes) * 100) : 0;
   const doPct = stats.durableObjects.limitBytes ? Math.min(100, (stats.durableObjects.warmBytes / stats.durableObjects.limitBytes) * 100) : 0;
 
-  const runColdOffload = async () => {
-    setOffloading(true);
-    setOffloadNote('');
-    try {
-      let offloadedPages = 0;
-      let freedBytes = 0;
-      let prunedRows = 0;
-      let remaining = 0;
-      const days = Number(idleDays);
-      for (let i = 0; i < 20; i++) {
-        const res = await api.adminOffloadCold(days);
-        offloadedPages += res.offloadedPages;
-        freedBytes += res.freedBytes;
-        if (i === 0) prunedRows = res.prunedRows;
-        remaining = res.remainingWarm;
-        if (res.offloadedPages === 0 || remaining === 0) break;
-      }
-      setOffloadNote(
-        `Offloaded ${offloadedPages} cold DO page(s) to storage (${formatBytes(freedBytes)} freed from DO SQLite) and pruned ${num(prunedRows)} expired D1 row(s).`
-      );
-      await load();
-    } catch (e) {
-      onError(errorText(e));
-    } finally {
-      setOffloading(false);
-    }
+  const runColdOffload = () => {
+    const days = Number(idleDays);
+    onStartBackground?.();
+    void startBackgroundTask(
+      'Offloading cold pages',
+      async ({ update }) => {
+        try {
+          let offloadedPages = 0;
+          let freedBytes = 0;
+          let prunedRows = 0;
+          let remaining = 0;
+          for (let i = 0; i < 20; i++) {
+            const res = await api.adminOffloadCold(days);
+            offloadedPages += res.offloadedPages;
+            freedBytes += res.freedBytes;
+            if (i === 0) prunedRows = res.prunedRows;
+            remaining = res.remainingWarm;
+            update({
+              detail: `Offloaded ${offloadedPages} page(s) · ${formatBytes(freedBytes)} freed`,
+              progress: res.offloadedPages === 0 || remaining === 0 ? 100 : Math.min(95, (i + 1) * 5),
+            });
+            if (res.offloadedPages === 0 || remaining === 0) break;
+          }
+          await load();
+          return `Offloaded ${offloadedPages} cold page(s) (${formatBytes(freedBytes)}), pruned ${num(prunedRows)} D1 row(s).`;
+        } catch (e) {
+          onError(errorText(e));
+          throw e;
+        }
+      },
+      { detail: 'Scanning idle Durable Objects…', progress: 10 }
+    ).catch(() => undefined);
   };
 
   return (

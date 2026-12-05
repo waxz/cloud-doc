@@ -118,6 +118,18 @@ const openLink = await alice.ok('POST', '/api/admin/links', {});
 await anon.expect(409, 'POST', '/api/auth/signup', { email: alice.email, name: 'X', password: 'correct horse battery', token: openLink.token });
 await carol.signup('Carol', openLink.token);
 assert.ok((await alice.ok('GET', '/api/admin/links')).some((l) => l.token === openLink.token && l.used_by_name === 'Carol'));
+// admin-issued one-time recovery link for an existing user
+await bob.expect(403, 'POST', `/api/admin/users/${bob.id}/recovery-link`, {});
+const recLink = await alice.ok('POST', `/api/admin/users/${bob.id}/recovery-link`, { expiresInHours: 24 });
+assert.equal((await anon.ok('GET', `/api/recover/${recLink.token}`)).email, bob.email);
+await anon.expect(400, 'POST', '/api/auth/recover-link', { token: recLink.token, newPassword: 'short' });
+const bobRecovered = new Client('bob-recovered');
+await bobRecovered.ok('POST', '/api/auth/recover-link', { token: recLink.token, newPassword: 'new secret password' });
+await anon.expect(404, 'GET', `/api/recover/${recLink.token}`);
+await anon.expect(404, 'POST', '/api/auth/recover-link', { token: recLink.token, newPassword: 'another password' });
+await anon.expect(401, 'POST', '/api/auth/login', { email: bob.email, password: 'correct horse battery' });
+await alice.ok('PATCH', `/api/admin/users/${bob.id}`, { password: 'correct horse battery' });
+await bob.ok('POST', '/api/auth/login', { email: bob.email, password: 'correct horse battery' });
 // non-admins can't reach admin endpoints
 await bob.expect(403, 'GET', '/api/admin/users');
 await bob.expect(403, 'POST', '/api/admin/links', {});
@@ -1469,7 +1481,7 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
 
 // --- admin contact email, and recovery mode ---
 {
-  assert.equal((await anon.ok('GET', '/api/auth/status')).adminEmail, '', 'no contact email until the admin sets one');
+  assert.equal((await anon.ok('GET', '/api/auth/status')).adminEmail, alice.email, 'defaults to the admin email until overridden or cleared');
   await bob.expect(403, 'GET', '/api/admin/settings');
   await bob.expect(403, 'PUT', '/api/admin/settings', { adminEmail: 'x@example.com' });
   await alice.expect(400, 'PUT', '/api/admin/settings', { adminEmail: 'not an email' });

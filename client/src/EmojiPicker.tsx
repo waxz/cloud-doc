@@ -320,6 +320,8 @@ export function EmojiSuggestionMenu({ editor }: { editor: BlockNoteEditor<any, a
   return (
     <SuggestionMenuController
       triggerCharacter=":"
+      portalElement={typeof document !== 'undefined' ? document.body : undefined}
+      floatingUIOptions={{ elementProps: { style: { zIndex: 420 } } }}
       getItems={async (query) => {
         const q = query.trim().toLowerCase();
         if (!q) return [];

@@ -2,6 +2,7 @@ import { ActionIcon, Alert, Badge, Button, Card, Group, Menu, PasswordInput, Pro
 import { IconCheck, IconDots, IconPencil, IconPlugConnected, IconPlus, IconRefresh, IconStar, IconTrash, IconX } from '@tabler/icons-react';
 import { useState } from 'react';
 import { api, type ScannedWorkspace, type Storage, type StorageInput, type StorageKind, type StorageScanResult } from './api';
+import { startBackgroundTask } from './tasks';
 import { errorText, runWorkspaceImport } from './util';
 
 interface Props {
@@ -27,6 +28,7 @@ export function StorageScanBox({
   onRestored,
   onError,
   onClose,
+  onStartBackground,
 }: {
   storageId: string;
   scan: StorageScanResult;
@@ -34,6 +36,7 @@ export function StorageScanBox({
   onRestored: () => void;
   onError: (m: string) => void;
   onClose: () => void;
+  onStartBackground?: () => void;
 }) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [progress, setProgress] = useState<number | null>(null);
@@ -46,47 +49,62 @@ export function StorageScanBox({
   const [namesByKey, setNamesByKey] = useState<Record<string, string>>({});
   const restorable = scan.items.filter((i) => i.complete);
 
-  const restoreOne = async (item: ScannedWorkspace) => {
+  const restoreOne = (item: ScannedWorkspace) => {
     const key = `${item.kind}:${item.folder}`;
-    setBusyId(key);
-    setProgress(0);
-    setNote('');
-    try {
-      const customName = namesByKey[key]?.trim();
-      const res = await runWorkspaceImport(storageId, targetId || storageId, item, false, setProgress, customName ? { name: customName } : {});
-      setNote(`Restored "${res.name}"${res.failed ? ` (${res.failed} items could not be restored)` : ''}.`);
-      onRestored();
-    } catch (e) {
-      onError(errorText(e));
-    } finally {
-      setBusyId(null);
-      setProgress(null);
-    }
+    const customName = namesByKey[key]?.trim();
+    const label = customName || item.name || item.folder;
+    onStartBackground?.();
+    void startBackgroundTask(
+      `Restoring ${label}`,
+      async ({ update }) => {
+        try {
+          const res = await runWorkspaceImport(
+            storageId,
+            targetId || storageId,
+            item,
+            false,
+            (pct) => update({ detail: 'Importing pages and files…', progress: pct }),
+            customName ? { name: customName } : {}
+          );
+          onRestored();
+          return `Restored "${res.name}"${res.failed ? ` (${res.failed} failed)` : ''}.`;
+        } catch (e) {
+          onError(errorText(e));
+          throw e;
+        }
+      },
+      { detail: 'Starting restore…', progress: 0 }
+    ).catch(() => undefined);
   };
 
-  const restoreAll = async () => {
+  const restoreAll = () => {
     if (!restorable.length) return;
-    setBusyId('all');
-    setProgress(0);
-    setNote('');
-    try {
-      const names: string[] = [];
-      let failed = 0;
-      for (let i = 0; i < restorable.length; i++) {
-        const res = await runWorkspaceImport(storageId, targetId || storageId, restorable[i]!, false, (pct) =>
-          setProgress(Math.round(((i + pct / 100) / restorable.length) * 100))
-        );
-        names.push(res.name);
-        failed += res.failed;
-      }
-      setNote(`Restored ${names.length} workspace(s): ${names.join(', ')}${failed ? ` (${failed} items failed)` : ''}.`);
-      onRestored();
-    } catch (e) {
-      onError(errorText(e));
-    } finally {
-      setBusyId(null);
-      setProgress(null);
-    }
+    onStartBackground?.();
+    void startBackgroundTask(
+      `Restoring ${restorable.length} workspace(s)`,
+      async ({ update }) => {
+        try {
+          const names: string[] = [];
+          let failed = 0;
+          for (let i = 0; i < restorable.length; i++) {
+            const res = await runWorkspaceImport(storageId, targetId || storageId, restorable[i]!, false, (pct) =>
+              update({
+                detail: `Restoring ${i + 1}/${restorable.length}: ${restorable[i]!.name || restorable[i]!.folder}`,
+                progress: Math.round(((i + pct / 100) / restorable.length) * 100),
+              })
+            );
+            names.push(res.name);
+            failed += res.failed;
+          }
+          onRestored();
+          return `Restored ${names.length} workspace(s)${failed ? ` (${failed} items failed)` : ''}.`;
+        } catch (e) {
+          onError(errorText(e));
+          throw e;
+        }
+      },
+      { detail: 'Starting restore…', progress: 0 }
+    ).catch(() => undefined);
   };
 
   return (

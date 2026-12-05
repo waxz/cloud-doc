@@ -3,7 +3,10 @@ import type { ReactNode } from 'react';
 import type { RegisteredMember } from './api';
 import { navigate } from './route';
 
-export type TokenFilter = { kind: 'member' | 'tag'; value: string };
+export type TokenFilter = { kind: 'member'; value: string; email?: string } | { kind: 'tag'; value: string };
+
+/** Unambiguous mention token inserted by pickers and menus. */
+export const formatMention = (member: Pick<RegisteredMember, 'name' | 'email'>) => `@${member.name} (${member.email})`;
 
 // ---------- editor blocks -> markdown text (what a comment stores) ----------
 
@@ -98,11 +101,43 @@ export function blocksToMarkdown(blocks: Block[]): string {
 
 const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+/** Resolves which member ids are @mentioned in text, matching @Name (email) or @email before plain @Name. */
+export function findMentionedMemberIds(text: string, members: Pick<RegisteredMember, 'id' | 'name' | 'email'>[]): string[] {
+  const ids = new Set<string>();
+  let rest = text;
+  for (const m of members) {
+    if (!m.name || !m.email) continue;
+    const exact = new RegExp(`@${escapeRe(m.name)}\\s+\\(${escapeRe(m.email)}\\)`, 'giu');
+    const byEmail = new RegExp(`@${escapeRe(m.email)}(?![\\p{L}\\p{N}._-])`, 'giu');
+    if (exact.test(rest) || byEmail.test(rest)) {
+      ids.add(m.id);
+      rest = rest.replace(exact, ' ').replace(byEmail, ' ');
+    }
+  }
+  for (const m of members) {
+    if (!m.name) continue;
+    if (new RegExp(`@${escapeRe(m.name)}(?![\\p{L}\\p{N}_])`, 'iu').test(rest)) ids.add(m.id);
+  }
+  return [...ids];
+}
+
 /** Does the comment mention this member or use this #tag? */
-export function matchesToken(comment: { body: string; author_name: string }, token: TokenFilter): boolean {
-  const body = comment.body.toLocaleLowerCase();
-  if (token.kind === 'member') return body.includes(`@${token.value.toLocaleLowerCase()}`) || comment.author_name.toLocaleLowerCase() === token.value.toLocaleLowerCase();
-  return new RegExp(`#${escapeRe(token.value.toLocaleLowerCase())}(?![\\p{L}\\p{N}_-])`, 'u').test(body);
+export function matchesToken(comment: { body: string; author_name: string }, token: TokenFilter, members: RegisteredMember[] = []): boolean {
+  const body = comment.body;
+  if (token.kind === 'member') {
+    if (token.email) {
+      const target = members.find((m) => m.email.toLocaleLowerCase() === token.email!.toLocaleLowerCase());
+      if (target) {
+        return findMentionedMemberIds(body, members).includes(target.id)
+          || (!members.some((m) => m.id !== target.id && m.name.toLocaleLowerCase() === target.name.toLocaleLowerCase())
+            && comment.author_name.toLocaleLowerCase() === target.name.toLocaleLowerCase());
+      }
+      if (new RegExp(`@${escapeRe(token.value)}\\s+\\(${escapeRe(token.email)}\\)`, 'iu').test(body)) return true;
+    }
+    return new RegExp(`@${escapeRe(token.value)}(?![\\p{L}\\p{N}_])`, 'iu').test(body)
+      || comment.author_name.toLocaleLowerCase() === token.value.toLocaleLowerCase();
+  }
+  return new RegExp(`#${escapeRe(token.value)}(?![\\p{L}\\p{N}_-])`, 'iu').test(body);
 }
 
 interface Ctx {
@@ -167,7 +202,17 @@ function Link({ href, children }: { href: string; children: ReactNode }) {
 }
 
 function inline(text: string, ctx: Ctx, base = 0): ReactNode[] {
-  const names = ctx.members.map((m) => m.name).filter(Boolean).sort((a, b) => b.length - a.length).map(escapeRe);
+  const uniqueMembers = [...ctx.members].sort((a, b) => b.name.length - a.name.length || b.email.length - a.email.length);
+  const memberPatterns: string[] = [];
+  for (const m of uniqueMembers) {
+    if (m.name && m.email) memberPatterns.push(`@${escapeRe(m.name)}\\s+\\(${escapeRe(m.email)}\\)`);
+  }
+  for (const m of uniqueMembers) {
+    if (m.email) memberPatterns.push(`@${escapeRe(m.email)}(?![\\p{L}\\p{N}._-])`);
+  }
+  for (const m of uniqueMembers) {
+    if (m.name) memberPatterns.push(`@${escapeRe(m.name)}(?![\\p{L}\\p{N}_])`);
+  }
   const parts = [
     '`([^`\\n]+)`',                                   // 1 code
     '\\$(?!\\s)([^$\\n]*?[^\\s$])\\$(?!\\d)',          // 2 inline math
@@ -179,7 +224,7 @@ function inline(text: string, ctx: Ctx, base = 0): ReactNode[] {
     '\\*(?![\\s*])(.*?[^\\s*])\\*(?![\\w*])',        // 5 italic
     '\\[([^\\]\\n]+)\\]\\(([^)\\s]+)\\)',              // 6 text, 7 url
     '(https?:\\/\\/[^\\s<>]*[^\\s<>.,;:!?)\\]\'"])',   // 8 bare url
-    names.length ? `(@(?:${names.join('|')})(?![\\p{L}\\p{N}_]))` : '((?!))', // 9 member
+    memberPatterns.length ? `(${memberPatterns.join('|')})` : '((?!))', // 9 member
     '(#[\\p{L}\\p{N}_-]+)',                           // 10 tag
     '!\\[([^\\]\\n]*)\\]\\(([^)\\s]+)\\)',               // 11 alt, 12 url
   ];
@@ -211,8 +256,11 @@ function inline(text: string, ctx: Ctx, base = 0): ReactNode[] {
     else if (m[6] !== undefined) out.push(<Link key={key} href={m[7]!}>{inline(m[6], { ...ctx, noLinks: true }, key * 100)}</Link>);
     else if (m[8] !== undefined) out.push(ctx.noLinks ? m[8] : <Link key={key} href={m[8]}>{m[8]}</Link>);
     else if (m[9]) {
-      const value = m[9].slice(1);
-      const token: TokenFilter = { kind: 'member', value: ctx.members.find((x) => x.name.toLocaleLowerCase() === value.toLocaleLowerCase())?.name ?? value };
+      const ids = findMentionedMemberIds(m[9], ctx.members);
+      const matched = ids.length === 1 ? ctx.members.find((x) => x.id === ids[0]) : undefined;
+      const token: TokenFilter = matched
+        ? { kind: 'member', value: matched.name, email: matched.email }
+        : { kind: 'member', value: m[9].slice(1) };
       out.push(tokenButton(key, m[9], token, ctx));
     } else if (m[10]) out.push(tokenButton(key, m[10], { kind: 'tag', value: m[10].slice(1) }, ctx));
   }
@@ -221,7 +269,9 @@ function inline(text: string, ctx: Ctx, base = 0): ReactNode[] {
 }
 
 function tokenButton(key: number, label: string, token: TokenFilter, ctx: Ctx) {
-  const on = ctx.active?.kind === token.kind && ctx.active.value.toLocaleLowerCase() === token.value.toLocaleLowerCase();
+  const on = ctx.active?.kind === token.kind
+    && ctx.active.value.toLocaleLowerCase() === token.value.toLocaleLowerCase()
+    && (token.kind !== 'member' || (ctx.active as Extract<TokenFilter, { kind: 'member' }>).email?.toLocaleLowerCase() === token.email?.toLocaleLowerCase());
   return (
     <span
       key={key}

@@ -56,7 +56,8 @@ import { href, navigate } from './route';
 import { IconArticle, IconLayoutColumns, IconTextSize } from '@tabler/icons-react';
 import { COMMENT_COLORS, HIGHLIGHT_SHAPES, PageContext, type HighlightShape, schema, type Schema } from './blocks';
 import { createCodeHighlighter } from './codeHighlight';
-import { errorText, formatBytes, highlightPositions, pollWhenVisible, takeFind } from './util';
+import { startBackgroundTask } from './tasks';
+import { errorText, formatBytes, highlightPositions, pollWhenVisible, takeFind, timeAgo } from './util';
 
 export interface Person {
   accountId?: string;
@@ -1341,7 +1342,7 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, knownUpdate
       }
       if (hideAll) entries.length = 0;
       entries.sort((x, y) => x.top - y.top);
-      const CARD = 48;
+      const CARD = 74;
       let nextFree = -Infinity;
       const wanted = new Set<string>();
       for (const entry of entries) {
@@ -1354,7 +1355,7 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, knownUpdate
         let top = entry.top + entry.height / 2 - (cardMode ? CARD / 2 : 11);
         if (cardMode) {
           top = Math.max(top, nextFree);
-          nextFree = top + CARD + 6;
+          nextFree = top + CARD + 8;
           if (top > viewport) continue;
         }
         wanted.add(key);
@@ -1376,23 +1377,38 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, knownUpdate
         el.classList.toggle('is-active', active);
         if (cardMode) {
           el.className = `comment-brief${active ? ' is-active' : ''}`;
-          el.style.cssText = `left:${left}px;top:${top}px;width:${Math.min(room, 340)}px;height:${CARD}px;--brief-color:${COMMENT_COLORS.find((item) => item.value === root?.quote_color)?.color ?? '#facc15'}`;
-          const label = `${written[0]!.author_name.split(' ')[0] ?? ''}\u0000${briefText(written[0]!.body)}\u0000${written.length}`;
+          el.style.cssText = `left:${left}px;top:${top}px;width:${Math.min(room, 340)}px;min-height:${CARD}px;--brief-color:${COMMENT_COLORS.find((item) => item.value === root?.quote_color)?.color ?? '#facc15'}`;
+          const quoteSnippet = (root?.quote ?? '').replace(/\s+/g, ' ').trim();
+          const authorName = written[0]!.author_name;
+          const bodySnippet = briefText(written[0]!.body);
+          const timeLabel = timeAgo(written[0]!.created_at);
+          const label = `${quoteSnippet}\u0000${authorName}\u0000${bodySnippet}\u0000${timeLabel}\u0000${written.length}`;
           if (el.dataset.label !== label) {
             el.dataset.label = label;
+            const parts: HTMLElement[] = [];
+            if (quoteSnippet) {
+              const qEl = document.createElement('span');
+              qEl.className = 'comment-brief-quote';
+              qEl.textContent = `“${quoteSnippet}”`;
+              parts.push(qEl);
+            }
+            const head = document.createElement('span');
+            head.className = 'comment-brief-head';
+            const who = document.createElement('b');
+            who.textContent = authorName;
+            const time = document.createElement('span');
+            time.className = 'comment-brief-time';
+            time.textContent = timeLabel;
             const count = document.createElement('em');
             count.textContent = String(written.length);
-            const who = document.createElement('b');
-            who.textContent = written[0]!.author_name.split(' ')[0] ?? '';
+            head.replaceChildren(who, time, count);
+            parts.push(head);
             const said = document.createElement('span');
-            said.textContent = ` ${briefText(written[0]!.body)}`;
-            const line = document.createElement('span');
-            line.className = 'comment-brief-text';
-            line.appendChild(count);
-            line.appendChild(who);
-            line.appendChild(said);
-            el.replaceChildren(line);
-            el.setAttribute('aria-label', `Comment by ${written[0]!.author_name}: ${briefText(written[0]!.body)}`);
+            said.className = 'comment-brief-body';
+            said.textContent = bodySnippet;
+            parts.push(said);
+            el.replaceChildren(...parts);
+            el.setAttribute('aria-label', `${quoteSnippet ? `"${quoteSnippet}" — ` : ''}Comment by ${authorName}: ${bodySnippet}`);
           }
         } else {
           el.className = `comment-bubble${active ? ' is-active' : ''}`;
@@ -2976,7 +2992,16 @@ function SaveRemoteFileButton({ pageId, onError }: { pageId: string; onError: (m
         if (busy) return;
         setBusy(true);
         try {
-          const saved = await api.downloadRemoteFile(pageId, url, props.name || undefined);
+          const saved = await startBackgroundTask(
+            'Saving remote file to storage',
+            async ({ update }) => {
+              update({ detail: url, progress: 35 });
+              const f = await api.downloadRemoteFile(pageId, url, props.name || undefined);
+              update({ detail: `Saved ${f.name}`, progress: 100 });
+              return f;
+            },
+            { detail: url, progress: 15 }
+          );
           editor.updateBlock(block, { props: { url: saved.url, name: saved.name } } as any);
         } catch (e) {
           onError(errorText(e));
