@@ -43,6 +43,18 @@ npm run deploy:pages   # builds pages/dist/ (_worker.js + _routes.json) and depl
 
 In Cloudflare Pages Git builds, set the build command to `npm run build:pages` and the build output directory to `pages/dist` (with root directory `/` and a `WORKER` → `cloud-doc` Service Binding, or root directory `pages`). See [`pages/wrangler.toml`](../pages/wrangler.toml) if you prefer direct D1/DO/R2 bindings on Pages instead of the `WORKER` Service Binding.
 
+`build output directory` is not editable for some reason in the initial deploy in dashboard. We can change `Build command`.
+```
+Build command:
+npm run build:pages && cp -r pages/dist ./
+Build output:
+dist
+Root directory:
+Build comments:
+Enabled
+```
+
+
 ## First steps after deploying
 
 1. Open the Worker's URL: after initialization, `/` automatically opens `/admin-register` with the initialization checklist (`STORAGE_KEY`, `RECOVERY_SECRET`) and **create the first account** form. Once registered, that account becomes the instance admin and `/admin-register` closes permanently.
