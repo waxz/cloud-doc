@@ -29,6 +29,20 @@ npx wrangler secret put STORAGE_KEY
 
 In the Cloudflare dashboard, create a Worker from this repository and set the **deploy command** to `npm run deploy`. With the plain `npx wrangler deploy` the app works too, but the key isn't created: add it with `wrangler secret put STORAGE_KEY` before people save storages.
 
+### 4. As Cloudflare Pages
+
+The repository keeps two separate Wrangler configs so both deployment targets stay independent:
+
+- Root [`wrangler.toml`](../wrangler.toml): deploys the **`cloud-doc`** Worker (`npm run deploy`), which owns the `cloud-doc` D1 database, optional R2 bucket, `STORAGE_KEY` secret, and `PageRoom` Durable Object.
+- [`pages/wrangler.toml`](../pages/wrangler.toml): deploys the **`cloud-doc-pages`** Pages project (`npm run deploy:pages`), configured with `pages_build_output_dir = "dist"` and a `WORKER` Service Binding pointing to `cloud-doc`.
+
+```bash
+npm run deploy         # deploy the cloud-doc Worker (first time creates D1, PageRoom DO, and STORAGE_KEY)
+npm run deploy:pages   # builds pages/dist/ (_worker.js + _routes.json) and deploys via pages/wrangler.toml
+```
+
+In Cloudflare Pages Git builds, set the build command to `npm run build:pages` and the build output directory to `pages/dist` (with root directory `/` and a `WORKER` → `cloud-doc` Service Binding, or root directory `pages`). See [`pages/wrangler.toml`](../pages/wrangler.toml) if you prefer direct D1/DO/R2 bindings on Pages instead of the `WORKER` Service Binding.
+
 ## First steps after deploying
 
 1. Open the Worker's URL: after initialization, `/` automatically opens `/admin-register` with the initialization checklist (`STORAGE_KEY`, `RECOVERY_SECRET`) and **create the first account** form. Once registered, that account becomes the instance admin and `/admin-register` closes permanently.

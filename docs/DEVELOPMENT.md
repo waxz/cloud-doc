@@ -4,7 +4,9 @@
 
 ```bash
 npm install
-npm run dev
+npm run dev                     # Cloudflare Worker + assets on http://localhost:8787
+npm run dev:pages               # Standalone Cloudflare Pages (isolated .wrangler/pages-state) on http://127.0.0.1:8788
+npm run dev:pages -- --attach   # Attach Pages to an already-running `npm run dev` Worker via WORKER service binding
 ```
 
 opens the app on `http://localhost:8787`. Wrangler builds the client first and rebuilds when `client/` changes. `npm run dev` also creates a random `STORAGE_KEY` in `.dev.vars` (kept out of git) if there isn't one.
@@ -57,6 +59,7 @@ The results go to `docs/screenshots/`.
 | Path | What it is |
 | --- | --- |
 | `worker/index.ts` | Router and live-sync entry (sets the role for the page's room), response headers |
+| `worker/pages-entry.ts` | Cloudflare Pages (`_worker.js`) entry script routing API/sync/MCP vs `env.ASSETS` |
 | `worker/migrate.ts` | Applies bundled D1 migrations on first use |
 | `worker/auth.ts` | Accounts, first-account setup, registration links, password hashing, sessions |
 | `worker/settings.ts` | Profile, storages, admin (users, shared storages and allocations, registration links) |
@@ -68,7 +71,8 @@ The results go to `docs/screenshots/`.
 | `worker/secret.ts` | Optional encryption of saved storage passwords |
 | `worker/usage.ts` | Per-user request counting for *Admin → Usage* |
 | `worker/page-room.ts` | `PageRoom` Durable Object: sync, read-only roles, save, snapshots, restore |
-| `scripts/` | `ensure-storage-key.mjs` (creates `STORAGE_KEY`), `screenshots.mjs` |
+| `scripts/` | `ensure-storage-key.mjs` (creates `STORAGE_KEY`), `build-pages.mjs`, `dev-pages.mjs` & `deploy-pages.mjs` (Cloudflare Pages bundle, dev & deploy), `screenshots.mjs` |
+| `pages/` | `pages/wrangler.toml` (Pages config with `WORKER` service binding) and built `pages/dist/` output |
 | `migrations/` | D1 schema (also listed in `worker/migrate.ts`) |
 | `client/src/` | React app: shell, page tree, editor (PDF block, toolbar), page view, comments, files, history, share, settings, admin |
 | `client/public/_headers` | Security headers for the static app |

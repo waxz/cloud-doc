@@ -1,9 +1,15 @@
 import { getServerByName } from 'partyserver';
 import type { Env } from './env.js';
+import { HttpError } from './http.js';
 import { storageById, storageClient } from './storage.js';
 
 /** The live-editing room (Durable Object) of a page. */
-export const room = (env: Env, pageId: string) => getServerByName(env.PageRoom, pageId);
+export const room = (env: Env, pageId: string) => {
+  if (!env.PageRoom) {
+    throw new HttpError(503, 'PageRoom Durable Object binding is not configured');
+  }
+  return getServerByName(env.PageRoom, pageId);
+};
 
 /** Sends an internal request to a page's room (see PageRoom.onRequest). */
 export async function tellRoom(env: Env, pageId: string, path: string, body: unknown): Promise<Response> {

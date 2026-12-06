@@ -3,6 +3,7 @@ import { YServer } from 'y-partyserver';
 import * as Y from 'yjs';
 import { type Role, atLeast } from './access.js';
 import type { Env } from './env.js';
+import { withD1RetryEnv } from './d1.js';
 import { useStorageKey } from './secret.js';
 import { HttpError, json, newId, readJson, str } from './http.js';
 import { storageClient, checkQuota, checkWorkspaceQuota, historyKey, maxPageBytes, pageDocKey, resolveStorage, storageById, workspaceOfPage, workspacePrimaryStorage, pastStorageLimit } from './storage.js';
@@ -73,6 +74,10 @@ interface Meter {
 export class PageRoom extends YServer<Env> {
   static options = { hibernate: true };
   static callbackOptions = { debounceWait: 2000, debounceMaxWait: 10_000, timeout: 10_000 };
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, withD1RetryEnv(env));
+  }
 
   private exec(query: string, ...args: unknown[]) {
     return this.ctx.storage.sql.exec(query, ...args);

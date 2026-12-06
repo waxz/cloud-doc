@@ -218,9 +218,16 @@ npm install
 npm run deploy
 ```
 
+**Cloudflare Pages** (optional, using [`pages/wrangler.toml`](pages/wrangler.toml) alongside the Worker [`wrangler.toml`](wrangler.toml)):
+
+```bash
+npm run deploy          # deploys the cloud-doc Worker (D1, PageRoom DO, STORAGE_KEY)
+npm run deploy:pages    # builds pages/dist/ and deploys Pages bound via WORKER service binding
+```
+
 Optional, but worth doing once: set a `RECOVERY_SECRET` (16+ characters) in the Cloudflare dashboard so initial admin registration checks it and a forgotten admin password can be recovered from the sign-in page ([how](docs/DEPLOY.md#recovery-mode-a-forgotten-admin-password)).
 
-Run it locally with `npm run dev` ([developer guide](docs/DEVELOPMENT.md)).
+Run it locally as a Worker with `npm run dev`, or as Cloudflare Pages with `npm run dev:pages` (standalone) / `npm run dev:pages -- --attach` (shared live state with `npm run dev`) ([developer guide](docs/DEVELOPMENT.md)).
 
 ## How it works
 

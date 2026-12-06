@@ -2,6 +2,7 @@ node_modules
 .wrangler
 .dev.vars
 dist
+pages/dist
 
 # files the UI test writes
 failed-*.png

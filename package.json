@@ -7,8 +7,11 @@
   "scripts": {
     "predev": "node scripts/ensure-storage-key.mjs --local",
     "dev": "wrangler dev",
+    "dev:pages": "node scripts/dev-pages.mjs",
     "build": "vite build",
+    "build:pages": "vite build && node scripts/build-pages.mjs --skip-client",
     "deploy": "wrangler deploy",
+    "deploy:pages": "node scripts/deploy-pages.mjs",
     "typecheck": "tsc --noEmit",
     "test:api": "node test/api.mjs",
     "test:ui": "node test/ui.cjs",

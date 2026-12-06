@@ -3,6 +3,7 @@ import { atLeast, requirePage } from './access.js';
 import { authStatus, currentUser, getMe, login, logout, recover, recoverWithLink, recoveryLinkInfo, registrationInfo, signup, type User } from './auth.js';
 import type { Env } from './env.js';
 import { HttpError, json } from './http.js';
+import { withD1RetryEnv } from './d1.js';
 import { ensureSchema } from './migrate.js';
 import * as backup from './backup.js';
 import * as files from './files.js';
@@ -168,6 +169,7 @@ async function sync(req: Request, env: Env, user: User | null): Promise<Response
   // Only this site's pages may open a live connection (the session cookie is Lax, which already
   // keeps it off cross-site sockets; this is the second lock).
   if (!sameSiteOrigin(req, new URL(req.url))) return new Response('forbidden', { status: 403 });
+  if (!env.PageRoom) return json({ error: 'PageRoom Durable Object binding is not configured' }, 503);
   const res = await routePartykitRequest(req, env as unknown as Record<string, unknown>, {
     onBeforeConnect: async (r, lobby) => {
       try {
@@ -189,6 +191,7 @@ async function sync(req: Request, env: Env, user: User | null): Promise<Response
 
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    env = withD1RetryEnv(env);
     const url = new URL(req.url);
     const p = url.pathname;
     // Clients never get to set these; only onBeforeConnect does.
@@ -203,6 +206,7 @@ export default {
     let res: Response;
     try {
       useStorageKey(env.STORAGE_KEY);
+      if (!env.DB) throw new HttpError(503, 'DB D1 database binding is not configured');
       await ensureSchema(env.DB);
       if (p === '/mcp') {
         const auth = await mcp.resolveMcpToken(req, env);

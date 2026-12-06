@@ -1,0 +1,29 @@
+name = "cloud-doc"
+pages_build_output_dir = "dist"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+
+# Forwards /api/*, /parties/*, and /mcp to the `cloud-doc` Worker (deployed from
+# the root `wrangler.toml`) so Pages and Workers share the same PageRoom Durable
+# Objects, D1 database, R2 bucket, and secrets with zero duplicate bindings.
+[[services]]
+binding = "WORKER"
+service = "cloud-doc"
+
+# Alternative: bind D1, PageRoom DO, and R2 directly on Pages instead of `WORKER`
+# (remove `[[services]]` above if using direct bindings):
+# [[durable_objects.bindings]]
+# name = "PageRoom"
+# class_name = "PageRoom"
+# script_name = "cloud-doc"
+#
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "cloud-doc"
+#
+# [[r2_buckets]]
+# binding = "R2"
+# bucket_name = "cloud-doc"
+#
+# [vars]
+# PASSWORD_ITERATIONS = "50000"
