@@ -18,6 +18,31 @@ Real-time editing · Medium-style highlights and margin discussion · Workspace 
 
 <br>
 
+
+## How it works
+![](./docs/screenshots/diagram.jpg)
+
+```
+ browser ──HTTP──▶ Worker ── checks access ──▶ D1   (accounts, permissions, comments, search)
+    │                 └──────────────────────▶ the workspace's WebDAV storage (files, history)
+    │                 (every /api request first passes a per-person rate limit)
+    ├─guests (no account)──▶ one HTTP snapshot of the page: no live connection
+    └─WebSocket─▶ Worker ── role ──▶ PageRoom Durable Object (one per page)
+                                       ├─ Yjs sync + presence (read-only for viewers)
+                                       ├─ saves the page to its own SQLite storage
+                                       ├─ one editor or readers only: cursors off, edits batched; two editors: live
+                                       ├─ title + text → D1 search, file usage (at most once a minute)
+                                       └─ snapshots → the workspace's storage
+```
+
+| Piece | Built with |
+| --- | --- |
+| Editor and UI | [BlockNote](https://www.blocknotejs.org/) with Yjs collaboration · [Mantine](https://mantine.dev/) · [Tabler icons](https://tabler.io/icons) |
+| Live sync | One Durable Object per page ([`y-partyserver`](https://github.com/cloudflare/partykit/tree/main/packages/y-partyserver)), hibernating WebSockets |
+| Page content | The page's Yjs document, in its Durable Object's SQLite storage |
+| Accounts, workspaces, permissions, comments, share links, search | D1 (search uses FTS5) |
+| Files and page history | The workspace's R2 storage and webdav storage|
+
 ## Why Cloud Doc
 
 <table>
@@ -229,28 +254,6 @@ Optional, but worth doing once: set a `RECOVERY_SECRET` (16+ characters) in the 
 
 Run it locally as a Worker with `npm run dev`, or as Cloudflare Pages with `npm run dev:pages` (standalone) / `npm run dev:pages -- --attach` (shared live state with `npm run dev`) ([developer guide](docs/DEVELOPMENT.md)).
 
-## How it works
-
-```
- browser ──HTTP──▶ Worker ── checks access ──▶ D1   (accounts, permissions, comments, search)
-    │                 └──────────────────────▶ the workspace's WebDAV storage (files, history)
-    │                 (every /api request first passes a per-person rate limit)
-    ├─guests (no account)──▶ one HTTP snapshot of the page: no live connection
-    └─WebSocket─▶ Worker ── role ──▶ PageRoom Durable Object (one per page)
-                                       ├─ Yjs sync + presence (read-only for viewers)
-                                       ├─ saves the page to its own SQLite storage
-                                       ├─ one editor or readers only: cursors off, edits batched; two editors: live
-                                       ├─ title + text → D1 search, file usage (at most once a minute)
-                                       └─ snapshots → the workspace's storage
-```
-
-| Piece | Built with |
-| --- | --- |
-| Editor and UI | [BlockNote](https://www.blocknotejs.org/) with Yjs collaboration · [Mantine](https://mantine.dev/) · [Tabler icons](https://tabler.io/icons) |
-| Live sync | One Durable Object per page ([`y-partyserver`](https://github.com/cloudflare/partykit/tree/main/packages/y-partyserver)), hibernating WebSockets |
-| Page content | The page's Yjs document, in its Durable Object's SQLite storage |
-| Accounts, workspaces, permissions, comments, share links, search | D1 (search uses FTS5) |
-| Files and page history | The workspace's WebDAV storage |
 
 ## Roadmap
 
