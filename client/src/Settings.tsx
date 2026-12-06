@@ -1,5 +1,6 @@
-import { ActionIcon, Avatar, Badge, Button, Divider, Group, Modal, MultiSelect, Select, Stack, Switch, Table, Text, TextInput } from '@mantine/core';
+import { ActionIcon, Avatar, Badge, Button, Divider, Group, Modal, MultiSelect, SegmentedControl, Select, Stack, Switch, Table, Text, TextInput } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
+import { IconShare } from '@tabler/icons-react';
 import { useCallback, useEffect, useState } from 'react';
 import {
   api,
@@ -12,11 +13,15 @@ import {
   type Role,
   type User,
   type Workspace,
+  type WorkspaceStyle,
   type WorkspaceStorageInfo,
 } from './api';
+import { ShareDialog } from './ShareDialog';
 import { colorFor, errorText } from './util';
 import { WorkspaceBackup } from './WorkspaceBackup';
 import { WorkspaceUsage } from './WorkspaceUsage';
+
+const DEFAULT_STYLE: WorkspaceStyle = { font: 'serif', margin: 'medium', banner: 'none', background: 'default' };
 
 interface WorkspaceProps {
   workspace: Workspace;
@@ -38,6 +43,8 @@ export function WorkspaceSettings({ workspace, me, opened, onClose, onChanged, o
   const [role, setRole] = useState('member');
   const [note, setNote] = useState('');
   const [workspaceStorages, setWorkspaceStorages] = useState<WorkspaceStorageInfo | null>(null);
+  const [style, setStyle] = useState<WorkspaceStyle>(() => ({ ...DEFAULT_STYLE, ...(workspace.style ?? {}) }));
+  const [wsShareOpen, setWsShareOpen] = useState(false);
   const isAdmin = workspace.role !== 'member';
   const isOwner = workspace.role === 'owner';
   const deleteWorkspace = async () => {
@@ -69,12 +76,27 @@ export function WorkspaceSettings({ workspace, me, opened, onClose, onChanged, o
   useEffect(() => {
     if (opened) {
       setName(workspace.name);
+      setStyle({ ...DEFAULT_STYLE, ...(workspace.style ?? {}) });
       setNote('');
       setMemberSearch('');
       setEmail('');
       load();
     }
-  }, [opened, workspace.name, load]);
+    // Reset and load only when modal opens or active workspace changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [opened, workspace.id, load]);
+
+  const saveStyle = async (patch: Partial<WorkspaceStyle>) => {
+    const next = { ...style, ...patch };
+    setStyle(next);
+    try {
+      await api.updateWorkspace(workspace.id, { style: patch });
+      onChanged();
+    } catch (e) {
+      setStyle(style);
+      onError(errorText(e));
+    }
+  };
 
   useEffect(() => {
     if (!opened || !isAdmin) return;
@@ -211,6 +233,90 @@ export function WorkspaceSettings({ workspace, me, opened, onClose, onChanged, o
           </Table.Tbody>
         </Table>
         </Table.ScrollContainer>
+        {isAdmin && (
+          <>
+            <Divider label="Appearance & sharing" labelPosition="left" />
+            <Group grow align="flex-start">
+              <div>
+                <Text size="xs" fw={500} mb={4}>
+                  Font
+                </Text>
+                <SegmentedControl
+                  fullWidth
+                  size="xs"
+                  aria-label="Workspace font"
+                  value={style.font}
+                  onChange={(v) => void saveStyle({ font: v as WorkspaceStyle['font'] })}
+                  data={[
+                    { value: 'sans', label: 'Sans' },
+                    { value: 'serif', label: 'Serif' },
+                    { value: 'mono', label: 'Mono' },
+                  ]}
+                />
+              </div>
+              <div>
+                <Text size="xs" fw={500} mb={4}>
+                  Margin
+                </Text>
+                <SegmentedControl
+                  fullWidth
+                  size="xs"
+                  aria-label="Workspace margin"
+                  value={style.margin}
+                  onChange={(v) => void saveStyle({ margin: v as WorkspaceStyle['margin'] })}
+                  data={[
+                    { value: 'narrow', label: 'Narrow' },
+                    { value: 'medium', label: 'Medium' },
+                    { value: 'wide', label: 'Wide' },
+                  ]}
+                />
+              </div>
+            </Group>
+            <Group grow align="flex-end">
+              <Select
+                size="xs"
+                label="Banner"
+                value={style.banner}
+                onChange={(v) => v && void saveStyle({ banner: v as WorkspaceStyle['banner'] })}
+                data={[
+                  { value: 'none', label: 'None' },
+                  { value: 'tint', label: 'Accent tint' },
+                  { value: 'mist', label: 'Blue mist' },
+                  { value: 'sunset', label: 'Warm sunset' },
+                  { value: 'forest', label: 'Forest' },
+                  { value: 'slate', label: 'Slate' },
+                ]}
+                allowDeselect={false}
+              />
+              <div>
+                <Text size="xs" fw={500} mb={4}>
+                  Background
+                </Text>
+                <SegmentedControl
+                  fullWidth
+                  size="xs"
+                  aria-label="Workspace background"
+                  value={style.background}
+                  onChange={(v) => void saveStyle({ background: v as WorkspaceStyle['background'] })}
+                  data={[
+                    { value: 'default', label: 'Default' },
+                    { value: 'warm', label: 'Warm' },
+                    { value: 'paper', label: 'Paper' },
+                    { value: 'cool', label: 'Cool' },
+                  ]}
+                />
+              </div>
+            </Group>
+            <Group justify="space-between">
+              <Text size="xs" c="dimmed">
+                Publish the whole workspace or customize permissions per document.
+              </Text>
+              <Button size="compact-sm" variant="light" leftSection={<IconShare size={14} />} onClick={() => setWsShareOpen(true)}>
+                Share workspace
+              </Button>
+            </Group>
+          </>
+        )}
         {isOwner && <WorkspaceBackup workspace={workspace} onChanged={() => { void load(); onChanged(); }} onError={onError} onStartBackground={onClose} />}
         {isOwner && (
           <>
@@ -221,6 +327,16 @@ export function WorkspaceSettings({ workspace, me, opened, onClose, onChanged, o
           </>
         )}
       </Stack>
+      {isAdmin && (
+        <ShareDialog
+          scope={{ kind: 'workspace', id: workspace.id, name: workspace.displayName }}
+          workspaceId={workspace.id}
+          opened={wsShareOpen}
+          canShareEdit
+          onClose={() => setWsShareOpen(false)}
+          onError={onError}
+        />
+      )}
     </Modal>
   );
 }
@@ -246,6 +362,7 @@ export function ProjectSettings({ project, workspaceId, opened, onClose, onChang
   const [defaultRole, setDefaultRole] = useState('editor');
   const [readOnly, setReadOnly] = useState(false);
   const [members, setMembers] = useState<ProjectMember[]>([]);
+  const [projShareOpen, setProjShareOpen] = useState(false);
 
   useEffect(() => {
     if (!opened) return;
@@ -284,26 +401,31 @@ export function ProjectSettings({ project, workspaceId, opened, onClose, onChang
           onChange={(e) => setReadOnly(e.currentTarget.checked)}
         />
         <Group justify="space-between">
-          {project ? (
-            <Button
-              variant="subtle"
-              color="red"
-              onClick={async () => {
-                if (!confirm(`Delete "${project.name}" with all its pages, files and history?`)) return;
-                try {
-                  await api.deleteProject(project.id);
-                  onChanged();
-                  onClose();
-                } catch (e) {
-                  onError(errorText(e));
-                }
-              }}
-            >
-              Delete project
-            </Button>
-          ) : (
-            <span />
-          )}
+          <Group gap="xs">
+            {project ? (
+              <Button
+                variant="subtle"
+                color="red"
+                onClick={async () => {
+                  if (!confirm(`Delete "${project.name}" with all its pages, files and history?`)) return;
+                  try {
+                    await api.deleteProject(project.id);
+                    onChanged();
+                    onClose();
+                  } catch (e) {
+                    onError(errorText(e));
+                  }
+                }}
+              >
+                Delete project
+              </Button>
+            ) : null}
+            {project && (
+              <Button variant="light" leftSection={<IconShare size={14} />} onClick={() => setProjShareOpen(true)}>
+                Share project
+              </Button>
+            )}
+          </Group>
           <Button disabled={!name.trim()} onClick={save}>
             {project ? 'Save' : 'Create'}
           </Button>
@@ -354,6 +476,16 @@ export function ProjectSettings({ project, workspaceId, opened, onClose, onChang
           </>
         )}
       </Stack>
+      {project && (
+        <ShareDialog
+          scope={{ kind: 'project', id: project.id, name: project.name }}
+          workspaceId={workspaceId}
+          opened={projShareOpen}
+          canShareEdit
+          onClose={() => setProjShareOpen(false)}
+          onError={onError}
+        />
+      )}
     </Modal>
   );
 }

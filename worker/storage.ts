@@ -1,5 +1,5 @@
 import type { Env } from './env.js';
-import { openPassword } from './secret.js';
+import { openPassword, useStorageKey } from './secret.js';
 import { HttpError } from './http.js';
 import { getAppSetting } from './auth.js';
 import { R2BindingBackend, R2S3Backend, type StorageBackend } from './r2.js';
@@ -34,8 +34,18 @@ export const pageCommentsKey = (workspaceId: string, pageId: string) => `${ROOT}
 const historyFolder = (workspaceId: string, pageId: string) => `${ROOT}/${workspaceId}/${pageId}/history/`;
 export const workspaceFolder = (workspaceId: string) => `${ROOT}/${workspaceId}/`;
 
-/** Folders known to exist, per storage, for this isolate. */
+/** Folders known to exist, per storage, for this isolate (bounded FIFO + in-flight dedupe). */
 const madeDirs = new Set<string>();
+const inFlightDirs = new Map<string, Promise<void>>();
+const MAX_MADE_DIRS = 2000;
+
+function rememberDir(cacheKey: string) {
+  madeDirs.add(cacheKey);
+  if (madeDirs.size > MAX_MADE_DIRS) {
+    const oldest = madeDirs.values().next().value;
+    if (oldest !== undefined) madeDirs.delete(oldest);
+  }
+}
 
 /** Clears cached WebDAV parent directory entries after a storage URL/folder changes. */
 export function forgetStorageDirs(storageId: string): void {
@@ -43,29 +53,96 @@ export function forgetStorageDirs(storageId: string): void {
   for (const key of madeDirs) if (key.startsWith(prefix)) madeDirs.delete(key);
 }
 
+function decodeXmlEntities(s: string): string {
+  return s
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;|&#39;/g, "'")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)));
+}
+
+export async function readTextBounded(body: ReadableStream<Uint8Array> | null, maxBytes: number, failOnExceed = false): Promise<string> {
+  if (!body) return '';
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value?.byteLength) continue;
+      const room = maxBytes - total;
+      if (room <= 0 || (failOnExceed && value.byteLength > room)) {
+        await reader.cancel().catch(() => undefined);
+        if (failOnExceed) throw new HttpError(413, 'response exceeds maximum size');
+        break;
+      }
+      if (value.byteLength > room) {
+        chunks.push(value.subarray(0, room));
+        total += room;
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    out.set(c, off);
+    off += c.byteLength;
+  }
+  return new TextDecoder().decode(out);
+}
+
 export class WebDav implements StorageBackend {
-  constructor(private readonly s: Pick<StorageRow, 'id' | 'url' | 'username' | 'password'>) {}
+  constructor(
+    private readonly s: Pick<StorageRow, 'id' | 'url' | 'username' | 'password'>,
+    private readonly plainPassword = false
+  ) {}
 
   private url(key: string): string {
-    const path = key
-      .split('/')
-      .map((seg, i, all) => (seg === '' && i === all.length - 1 ? '' : encodeURIComponent(seg)))
+    const segments = key.split('/');
+    const path = segments
+      .map((seg, i, all) => {
+        if (seg === '.' || seg === '..') throw new HttpError(400, 'invalid storage key');
+        return seg === '' && i === all.length - 1 ? '' : encodeURIComponent(seg);
+      })
       .join('/');
     return `${this.s.url.replace(/\/+$/, '')}/${path}`;
   }
 
   private async headers(extra: Record<string, string> = {}): Promise<Record<string, string>> {
     if (!this.s.username) return extra;
-    const pair = new TextEncoder().encode(`${this.s.username}:${await openPassword(this.s.password)}`);
+    const pwd = this.plainPassword ? this.s.password : await openPassword(this.s.password);
+    const pair = new TextEncoder().encode(`${this.s.username}:${pwd}`);
     return { authorization: `Basic ${btoa(String.fromCharCode(...pair))}`, ...extra };
   }
 
   private async request(method: string, key: string, init: RequestInit & { headers?: Record<string, string> } = {}) {
+    let res: Response;
     try {
-      return await fetch(this.url(key), { ...init, method, headers: await this.headers(init.headers) });
-    } catch (err) {
-      throw new HttpError(502, `storage "${this.s.url}" is unreachable: ${(err as Error).message}`);
+      res = await fetch(this.url(key), {
+        ...init,
+        method,
+        redirect: 'manual',
+        signal: init.signal ?? AbortSignal.timeout(30_000),
+        headers: await this.headers(init.headers),
+      });
+    } catch {
+      throw new HttpError(502, 'storage backend is unreachable');
     }
+    if (res.status >= 300 && res.status < 400) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new HttpError(502, 'storage backend redirect rejected');
+    }
+    return res;
   }
 
   /** Creates the parent folders of `key` (generic WebDAV servers need them to exist). */
@@ -73,13 +150,22 @@ export class WebDav implements StorageBackend {
     const parts = key.split('/').slice(0, -1);
     for (let i = 1; i <= parts.length; i++) {
       const dir = `${parts.slice(0, i).join('/')}/`;
-      if (madeDirs.has(`${this.s.id}:${dir}`)) continue;
-      const res = await this.request('MKCOL', dir);
-      // 201 created, 405 already exists; anything else is a real problem.
-      if (!res.ok && res.status !== 405) {
-        throw new HttpError(502, `storage refused to create a folder (${res.status})`);
+      const cacheKey = `${this.s.id}:${dir}`;
+      if (madeDirs.has(cacheKey)) continue;
+      let pending = inFlightDirs.get(cacheKey);
+      if (!pending) {
+        pending = (async () => {
+          const res = await this.request('MKCOL', dir);
+          await res.body?.cancel().catch(() => undefined);
+          // 201 created, 405 already exists; anything else is a real problem.
+          if (!res.ok && res.status !== 405) {
+            throw new HttpError(502, `storage refused to create a folder (${res.status})`);
+          }
+          rememberDir(cacheKey);
+        })().finally(() => inFlightDirs.delete(cacheKey));
+        inFlightDirs.set(cacheKey, pending);
       }
-      madeDirs.add(`${this.s.id}:${dir}`);
+      await pending;
     }
   }
 
@@ -88,12 +174,14 @@ export class WebDav implements StorageBackend {
     const headers = { 'content-type': contentType, ...(length ? { 'content-length': length } : {}) };
     let res = await this.request('PUT', key, { body, headers });
     if (res.status === 404 || res.status === 409) {
+      await res.body?.cancel().catch(() => undefined);
       forgetStorageDirs(this.s.id);
       if (!(body instanceof ReadableStream)) {
         await this.ensureParents(key);
         res = await this.request('PUT', key, { body, headers });
       }
     }
+    await res.body?.cancel().catch(() => undefined);
     if (!res.ok) throw new HttpError(502, `storage upload failed (${res.status})`);
   }
 
@@ -104,18 +192,22 @@ export class WebDav implements StorageBackend {
   /** Deletes a file or folder; missing is fine. */
   async delete(key: string): Promise<void> {
     const res = await this.request('DELETE', key);
+    await res.body?.cancel().catch(() => undefined);
     if (!res.ok && res.status !== 404) throw new HttpError(502, `storage delete failed (${res.status})`);
   }
 
   /** HTTP status of a PROPFIND on `key` (0 = unreachable is thrown as 502 by request). */
   async propfind(key = ''): Promise<number> {
-    return (await this.request('PROPFIND', key, { headers: { depth: '0' } })).status;
+    const res = await this.request('PROPFIND', key, { headers: { depth: '0' } });
+    await res.body?.cancel().catch(() => undefined);
+    return res.status;
   }
 
   /** Creates `segments` one level at a time below this storage's URL; folders that exist are fine. */
   async makeFolders(segments: string[]): Promise<void> {
     for (let i = 1; i <= segments.length; i++) {
       const res = await this.request('MKCOL', `${segments.slice(0, i).join('/')}/`);
+      await res.body?.cancel().catch(() => undefined);
       if (!res.ok && res.status !== 405) throw new HttpError(502, `the server refused to create the folder "${segments.slice(0, i).join('/')}" (${res.status})`);
     }
   }
@@ -123,20 +215,30 @@ export class WebDav implements StorageBackend {
   /** Names of the folders directly inside `key` (empty when it doesn't exist). */
   async listFolders(key: string): Promise<string[]> {
     const res = await this.request('PROPFIND', key, { headers: { depth: '1' } });
-    if (res.status === 404) return [];
-    if (res.status !== 207) throw new HttpError(502, `storage could not list its folders (${res.status})`);
-    const xml = (await res.text()).slice(0, 2_000_000);
+    if (res.status === 404) {
+      await res.body?.cancel().catch(() => undefined);
+      return [];
+    }
+    if (res.status !== 207) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new HttpError(502, `storage could not list its folders (${res.status})`);
+    }
+    const xml = await readTextBounded(res.body, 2_000_000);
+    const collectionPathname = new URL(this.url(key.endsWith('/') || key === '' ? key : `${key}/`)).pathname.replace(/\/+$/, '');
     const names: string[] = [];
-    for (const m of xml.matchAll(/<(?:\w+:)?href>([^<]+)<\/(?:\w+:)?href>/gi)) {
-      let path = m[1]!;
+    for (const m of xml.matchAll(/<(?:[\w.-]+:)?href(?:\s[^>]*)?>([^<]+)<\/(?:[\w.-]+:)?href>/gi)) {
+      let path = decodeXmlEntities(m[1]!);
       try {
+        if (/^https?:\/\//i.test(path)) path = new URL(path).pathname;
         path = decodeURIComponent(path);
       } catch {
         continue;
       }
       if (!path.endsWith('/')) continue; // a file, not a folder
-      const name = path.replace(/\/+$/, '').split('/').pop() ?? '';
-      if (name && name !== key.replace(/\/+$/, '').split('/').pop()) names.push(name);
+      const cleanEntry = path.replace(/\/+$/, '');
+      if (cleanEntry === collectionPathname) continue;
+      const name = cleanEntry.split('/').pop() ?? '';
+      if (name) names.push(name);
     }
     return [...new Set(names)];
   }
@@ -145,6 +247,7 @@ export class WebDav implements StorageBackend {
   async check(): Promise<{ ok: boolean; message: string }> {
     const res = await this.request('PROPFIND', '', { headers: { depth: '0' } }).catch((e: Error) => e);
     if (res instanceof Error) return { ok: false, message: res.message };
+    await res.body?.cancel().catch(() => undefined);
     if (res.status === 207 || res.ok) return { ok: true, message: 'Connected' };
     if (res.status === 401 || res.status === 403) return { ok: false, message: 'Wrong username or password' };
     if (res.status === 404) return { ok: false, message: 'Folder not found' };
@@ -154,17 +257,19 @@ export class WebDav implements StorageBackend {
 
 export function storageClient(
   env: Env,
-  s: Pick<StorageRow, 'id' | 'kind' | 'url' | 'username' | 'password' | 'root_path'>
+  s: Pick<StorageRow, 'id' | 'kind' | 'url' | 'username' | 'password' | 'root_path'>,
+  plainPassword = false
 ): StorageBackend {
+  useStorageKey(env.STORAGE_KEY);
   if (s.kind === 'r2_binding') {
     if (!env.R2) throw new HttpError(500, 'R2 Worker binding (`R2`) is not configured in wrangler.toml');
     return new R2BindingBackend(env.R2, s.root_path ?? '');
   }
   if (s.kind === 'r2_s3') {
     const { baseUrl, path } = splitUrl(s.url, s.root_path ?? '');
-    return new R2S3Backend(baseUrl, path, s.username, s.password);
+    return new R2S3Backend(baseUrl, path, s.username, s.password, plainPassword);
   }
-  return new WebDav(s);
+  return new WebDav(s, plainPassword);
 }
 
 export async function storageById(env: Env, id: string | null): Promise<StorageRow | null> {
@@ -281,6 +386,17 @@ export async function checkQuota(env: Env, storage: StorageRow, writerId: string
   }
 }
 
+export async function pastSharedGrantLimit(env: Env, storage: StorageRow, writerId: string, workspaceId: string): Promise<boolean> {
+  const funder = await fundingUser(env, storage, writerId, workspaceId);
+  if (!funder) return false;
+  const grant = await env.DB.prepare('SELECT limit_bytes FROM storage_grants WHERE storage_id = ? AND user_id = ?')
+    .bind(storage.id, funder)
+    .first<{ limit_bytes: number | null }>();
+  if (!grant) return true;
+  if (grant.limit_bytes == null) return false;
+  return (await sharedUsage(env, storage.id, funder)) > grant.limit_bytes;
+}
+
 /** The storage to write to, or a clear error telling the user to set one up. */
 export async function requireStorage(env: Env, userId: string, workspaceId: string): Promise<StorageRow> {
   const s = await resolveStorage(env, userId, workspaceId);
@@ -376,25 +492,26 @@ export async function probeStorage(
   env: Env,
   s: Pick<StorageRow, 'id' | 'kind' | 'url' | 'username' | 'password' | 'root_path'>,
   rootPath: string,
-  create: boolean
+  create: boolean,
+  plainPassword = false
 ): Promise<ProbeResult> {
   if (s.kind === 'r2_binding' || s.kind === 'r2_s3') {
     try {
-      return await storageClient(env, { ...s, root_path: rootPath }).check();
+      return await storageClient(env, { ...s, root_path: rootPath }, plainPassword).check();
     } catch (err) {
       return { ok: false, message: err instanceof Error ? err.message : String(err) };
     }
   }
   const parts = rootPath.split('/').filter(Boolean);
   const { baseUrl } = splitUrl(s.url, rootPath);
-  const server = new WebDav({ ...s, url: baseUrl });
+  const server = new WebDav({ ...s, url: baseUrl }, plainPassword);
   try {
     const status = await server.propfind('');
     if (status === 401 || status === 403) return { ok: false, message: 'Wrong username or password' };
     if (status === 404) return { ok: false, message: parts.length ? 'Server URL not found: check the address' : 'Folder not found' };
     if (status !== 207 && !(status >= 200 && status < 300)) return { ok: false, message: `Unexpected answer from the server (${status})` };
     if (!parts.length) return { ok: true, message: 'Connected' };
-    const folder = await new WebDav(s).propfind('');
+    const folder = await new WebDav(s, plainPassword).propfind('');
     if (folder === 207 || (folder >= 200 && folder < 300)) return { ok: true, message: 'Connected' };
     if (folder !== 404) return { ok: false, message: `Unexpected answer for the folder (${folder})` };
     if (!create) return { ok: false, missing: true, message: `The folder "${parts.join('/')}" doesn't exist yet` };
@@ -489,8 +606,10 @@ export async function pastStorageLimit(env: Env, wid: string, kind: 'file' | 've
 export async function checkPageLimit(env: Env, wid: string, adding = 1): Promise<void> {
   const { maxPages } = await workspaceLimits(env, wid);
   if (maxPages == null) return;
-  const { pages } = await workspaceUsage(env, wid);
-  if (pages + adding > maxPages) throw new HttpError(403, `this workspace is limited to ${maxPages} pages`);
+  const row = await env.DB.prepare('SELECT COUNT(*) AS n FROM pages p JOIN projects pr ON pr.id = p.project_id WHERE pr.workspace_id = ?1')
+    .bind(wid)
+    .first<{ n: number }>();
+  if ((row?.n ?? 0) + adding > maxPages) throw new HttpError(403, `this workspace is limited to ${maxPages} pages`);
 }
 
 /** After creating a page: is it beyond the page limit, counting pages in the order they were inserted? (See pastStorageLimit.) */
@@ -510,8 +629,12 @@ export async function pastPageLimit(env: Env, wid: string, id: string): Promise<
 export async function checkCommentLimit(env: Env, wid: string, adding = 1): Promise<void> {
   const { maxComments } = await workspaceLimits(env, wid);
   if (maxComments == null) return;
-  const { comments } = await workspaceUsage(env, wid);
-  if (comments + adding > maxComments) throw new HttpError(403, `this workspace is limited to ${maxComments} comments`);
+  const row = await env.DB.prepare(
+    'SELECT COUNT(*) AS n FROM comments c JOIN pages p ON p.id = c.page_id JOIN projects pr ON pr.id = p.project_id WHERE pr.workspace_id = ?1'
+  )
+    .bind(wid)
+    .first<{ n: number }>();
+  if ((row?.n ?? 0) + adding > maxComments) throw new HttpError(403, `this workspace is limited to ${maxComments} comments`);
 }
 
 /** After adding a comment: is it beyond the comment limit, counting comments in the order they were inserted? (See pastStorageLimit.) */

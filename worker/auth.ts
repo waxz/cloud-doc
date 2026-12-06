@@ -1,6 +1,7 @@
 import type { Env } from './env.js';
 import { cookie, getCookie, HttpError, json, newId, randomToken, readJson, sha256Hex, str } from './http.js';
 import { clientIp, signupAllowed } from './ratelimit.js';
+import { parseWorkspaceStyle } from './workspaces.js';
 
 export interface User {
   id: string;
@@ -89,20 +90,21 @@ async function me(env: Env, user: User): Promise<Response> {
     .bind(user.id)
     .first<{ can_create_workspaces: number }>();
   const { results } = await env.DB.prepare(
-    `SELECT w.id, w.name, m.role,
+    `SELECT w.id, w.name, w.style_json, m.role,
             (SELECT u.name FROM workspace_members om JOIN users u ON u.id = om.user_id
              WHERE om.workspace_id = w.id AND om.role = 'owner' LIMIT 1) AS owner_name
      FROM workspace_members m JOIN workspaces w ON w.id = m.workspace_id
      WHERE m.user_id = ? ORDER BY w.created_at`
   )
     .bind(user.id)
-    .all<{ id: string; name: string; role: 'owner' | 'admin' | 'member'; owner_name: string | null }>();
+    .all<{ id: string; name: string; style_json: string; role: 'owner' | 'admin' | 'member'; owner_name: string | null }>();
   const workspaces = results.map((w) => ({
     id: w.id,
     name: w.name,
     displayName: `${w.owner_name ?? 'User'}'s ${w.name}`,
     ownerName: w.owner_name ?? '',
     role: w.role,
+    style: parseWorkspaceStyle(w.style_json),
   }));
   return json({ user, canCreateWorkspaces: !!flags?.can_create_workspaces, workspaces });
 }

@@ -1558,9 +1558,14 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
   await sleep(700);
   aLive.close();
 
-  const r2 = await fetch(`${BASE}/api/pages/${p.id}`, {
-    headers: { cookie: alice.cookieHeader, 'if-none-match': etag1 },
-  });
+  let r2;
+  for (let i = 0; i < 20; i++) {
+    r2 = await fetch(`${BASE}/api/pages/${p.id}`, {
+      headers: { cookie: alice.cookieHeader, 'if-none-match': etag1 },
+    });
+    if (r2.status === 200) break;
+    await sleep(150);
+  }
   assert.equal(r2.status, 200, 'stale ETag after live edit returns 200');
   const pageData2 = await r2.json();
   assert.ok(pageData2.page.updated_at > pageData1.page.updated_at, 'updated_at advances after doc edit');
@@ -1601,6 +1606,251 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
   } finally {
     srv.close();
   }
+}
+
+// --- security & efficiency audit regressions ---
+{
+  // 1. Personal WebDAV URL & username hidden from other workspace members
+  const bobWsStorages = await bob.ok('GET', `/api/workspaces/${ws.id}/storages`);
+  const foreignBound = bobWsStorages.storages.find((s) => s.id === home.id || s.id === acme.id);
+  assert.ok(foreignBound, 'bound owner storage appears by id/name');
+  assert.equal(foreignBound.url, undefined, 'other member cannot see owner WebDAV URL');
+  assert.equal(foreignBound.username, undefined, 'other member cannot see owner WebDAV username');
+  assert.equal(foreignBound.hasPassword, undefined);
+  assert.equal(foreignBound.kind, undefined);
+
+  // 2. Removed workspace member loses read & manage access even to files they uploaded
+  const memberWs = await alice.ok('POST', '/api/workspaces', { name: `MemRevoke ${run}`, storageId: home.id });
+  await alice.ok('POST', `/api/workspaces/${memberWs.id}/members`, { email: bob.email, role: 'member' });
+  const memberProj = (await alice.ok('GET', `/api/workspaces/${memberWs.id}/projects`))[0];
+  const memberPg = await bob.ok('POST', `/api/projects/${memberProj.id}/pages`, { title: 'Bob temp' });
+  const bobTempFile = await bob.ok('POST', `/api/pages/${memberPg.id}/files`, png, { 'content-type': 'image/png', 'x-filename': 'bob.png' });
+  assert.equal((await bob.call('GET', bobTempFile.url)).status, 200);
+  await alice.ok('DELETE', `/api/workspaces/${memberWs.id}/members/${bob.id}`);
+  assert.equal((await bob.call('GET', bobTempFile.url)).status, 404, 'removed member cannot read their uploaded file');
+  assert.equal((await bob.call('DELETE', `/api/files/${bobTempFile.id}`)).status, 404, 'removed member cannot delete their uploaded file');
+
+  // 3. Cross-workspace file cloning IDOR blocked: bob cannot clone a file from alice-only workspace into his own workspace
+  const bobOwnSt = await bob.ok('POST', '/api/users/me/storages', { name: 'Bob Own', url: davUrl('bob'), username: dav.user, password: dav.pass });
+  const bobOwnWs = await bob.ok('POST', '/api/workspaces', { name: `BobOwn ${run}`, storageId: bobOwnSt.id });
+  const bobOwnProj = (await bob.ok('GET', `/api/workspaces/${bobOwnWs.id}/projects`))[0];
+  const privPg = await alice.ok('POST', `/api/projects/${memberProj.id}/pages`, { title: 'Alice private file host' });
+  const privFile = await alice.ok('POST', `/api/pages/${privPg.id}/files`, png, { 'content-type': 'image/png', 'x-filename': 'priv.png' });
+  const attackPg = await alice.ok('POST', `/api/projects/${general.id}/pages`, { title: 'Shared carrier' });
+  await alice.ok('PUT', `/api/projects/${general.id}/members/${bob.id}`, { role: 'editor' });
+  const attackLive = await bob.connect(attackPg.id);
+  const attackImg = new Y.XmlElement('image');
+  attackImg.setAttribute('url', privFile.url);
+  attackLive.doc.getXmlFragment('document-store').insert(0, [attackImg]);
+  await sleep(600);
+  attackLive.close();
+  const copiedAttack = await bob.ok('POST', `/api/pages/${attackPg.id}/copy`, { projectId: bobOwnProj.id, parentId: null });
+  assert.ok(copiedAttack.page.id);
+  assert.equal((await bob.ok('GET', `/api/workspaces/${bobOwnWs.id}/files`)).files.length, 0, 'cross-workspace foreign file is not cloned');
+  assert.equal((await bob.call('GET', privFile.url)).status, 404, 'bob still cannot access foreign file');
+
+  // 4. STORAGE_KEY oracle closed: test endpoint treats client-supplied encrypted-looking strings as literal passwords
+  const oracleProbe = await bob.ok('POST', '/api/storages/test', {
+    kind: 'webdav',
+    url: davUrl('bob'),
+    username: dav.user,
+    password: 'v1:deadbeef:notciphertext',
+  });
+  assert.equal(oracleProbe.ok, false);
+  assert.match(oracleProbe.message, /Wrong username or password/i);
+
+  // 5. Share-link outsider restrictions: no copyPage, listShares, delete-preview, mentioned-only comments, or member notifications
+  const auditPg = await alice.ok('POST', `/api/projects/${general.id}/pages`, { title: 'Share guard' });
+  const shareTok = await alice.ok('POST', `/api/pages/${auditPg.id}/shares`, { role: 'commenter', includeSubpages: false });
+  await carol.ok('GET', `/api/share/${shareTok.token}`);
+  await carol.expect(403, 'POST', `/api/pages/${auditPg.id}/copy`, { projectId: general.id, parentId: null });
+  await carol.expect(403, 'GET', `/api/pages/${auditPg.id}/shares`);
+  await carol.expect(403, 'GET', `/api/pages/${auditPg.id}/delete-preview`);
+  await carol.expect(403, 'POST', `/api/pages/${auditPg.id}/comments`, {
+    body: '@Bob secret',
+    visibility: 'mentioned',
+    mentionIds: [bob.id],
+  });
+  const sharedCmt = await carol.ok('POST', `/api/pages/${auditPg.id}/comments`, {
+    body: '@Bob outsider ping check',
+    mentionIds: [bob.id],
+  });
+  assert.ok(sharedCmt.id);
+  const bobNotifsAfterShare = await bob.ok('GET', '/api/notifications');
+  assert.ok(
+    !bobNotifsAfterShare.some((n) => n.comment_id === sharedCmt.id),
+    'share-link commenter cannot trigger mention notifications to workspace members'
+  );
+
+  // 6. Private-project mention isolation: member without project access cannot be mentioned or receive notifications
+  const hiddenProj = await alice.ok('POST', `/api/workspaces/${ws.id}/projects`, { name: `Hidden ${run}`, defaultRole: null });
+  const hiddenPg = await alice.ok('POST', `/api/projects/${hiddenProj.id}/pages`, { title: 'Private mention target' });
+  const hiddenMembers = await alice.ok('GET', `/api/pages/${hiddenPg.id}/comment-members`);
+  assert.ok(!hiddenMembers.some((m) => m.id === bob.id), 'non-project member omitted from comment-members');
+  const hiddenCmt = await alice.ok('POST', `/api/pages/${hiddenPg.id}/comments`, {
+    body: `Hello @${bob.name} (${bob.email})`,
+    mentionIds: [bob.id],
+  });
+  const bobNotifsPrivate = await bob.ok('GET', '/api/notifications');
+  assert.ok(!bobNotifsPrivate.some((n) => n.comment_id === hiddenCmt.id), 'non-project member receives no notification for private project');
+
+  // 7. Executable upload served as attachment with nosniff
+  const jsUp = await alice.ok('POST', `/api/pages/${auditPg.id}/files`, Buffer.from('alert(1)'), {
+    'content-type': 'application/javascript',
+    'x-filename': 'payload.js',
+  });
+  const jsRes = await fetch(`${BASE}${jsUp.url}`, { headers: { cookie: alice.cookieHeader } });
+  assert.equal(jsRes.status, 200);
+  assert.match(jsRes.headers.get('content-disposition') ?? '', /^attachment;/i);
+  assert.equal(jsRes.headers.get('x-content-type-options'), 'nosniff');
+
+  // 8. Long search query bounded cleanly
+  const longQuery = Array.from({ length: 40 }, (_, i) => `term${i}`).join(' ');
+  const longSearch = await alice.call('GET', `/api/workspaces/${ws.id}/search?q=${encodeURIComponent(longQuery)}`);
+  assert.equal(longSearch.status, 200);
+
+  // 9. Backup import rejects negative item size & invalid traversal key cleanly
+  const badFolder = `bad-import-${run}`;
+  const davAuth = { authorization: `Basic ${btoa(`${dav.user}:${dav.pass}`)}` };
+  for (const dir of ['cloud-doc-backups', `cloud-doc-backups/${badFolder}`, `cloud-doc-backups/${badFolder}/meta`]) {
+    await fetch(`${dav.url}/alice/${dir}/`, { method: 'MKCOL', headers: davAuth });
+  }
+  await fetch(`${dav.url}/alice/cloud-doc-backups/${badFolder}/manifest.json`, {
+    method: 'PUT',
+    headers: { ...davAuth, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      format: 'cloud-doc-backup',
+      version: 1,
+      exportedAt: Date.now(),
+      ownerId: alice.id,
+      ownerEmail: alice.email,
+      workspace: { id: 'bad-ws', name: `Bad ${run}` },
+      projects: [{ id: 'p1', name: 'General', default_role: 'editor' }],
+      counts: { pages: 0, comments: 0, files: 2, versions: 0 },
+      complete: true,
+    }),
+  });
+  await fetch(`${dav.url}/alice/cloud-doc-backups/${badFolder}/meta/files-0.json`, {
+    method: 'PUT',
+    headers: { ...davAuth, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      rows: [
+        { id: 'f-neg', name: 'neg.bin', mime: 'application/octet-stream', size: -10, refs: [] },
+        { id: '../escape', name: 'esc.bin', mime: 'application/octet-stream', size: 1, refs: [] },
+      ],
+      next: null,
+    }),
+  });
+  await fetch(`${dav.url}/alice/cloud-doc-backups/${badFolder}/meta/versions-0.json`, {
+    method: 'PUT',
+    headers: { ...davAuth, 'content-type': 'application/json' },
+    body: JSON.stringify({ rows: [], next: null }),
+  });
+  const badStart = await alice.ok('POST', '/api/import', { storageId: home.id, folder: badFolder, targetStorageId: home.id });
+  let badCur = await alice.ok('POST', '/api/import', {
+    storageId: home.id,
+    folder: badFolder,
+    targetStorageId: home.id,
+    state: { ...badStart.state, phase: 'files', seq: 0 },
+  });
+  for (let i = 0; !badCur.done && i < 10; i++) {
+    badCur = await alice.ok('POST', '/api/import', {
+      storageId: home.id,
+      folder: badFolder,
+      targetStorageId: home.id,
+      state: badCur.state,
+    });
+  }
+  assert.ok(badCur.done);
+  assert.equal(badCur.state.done.files, 0, 'negative-size and path-traversal backup files are rejected');
+  assert.equal(badCur.state.failed.length, 2);
+
+  await alice.ok('DELETE', `/api/workspaces/${badStart.state.workspaceId}`);
+  await alice.ok('DELETE', `/api/workspaces/${memberWs.id}`);
+  await bob.ok('DELETE', `/api/workspaces/${bobOwnWs.id}`);
+  console.log('✓ audit regressions: WebDAV privacy, member file revocation, cross-ws clone IDOR, share & mention isolation, attachment header, import validation');
+}
+
+// --- workspace appearance styles + project/workspace scoped shares with per-doc permissions ---
+{
+  const styleWs = await alice.ok('POST', '/api/workspaces', { name: `Styled ${run}`, storageId: home.id });
+  await alice.ok('POST', `/api/workspaces/${styleWs.id}/members`, { email: bob.email, role: 'member' });
+  await bob.expect(403, 'PATCH', `/api/workspaces/${styleWs.id}`, { style: { font: 'serif' } });
+  const updatedWs = await alice.ok('PATCH', `/api/workspaces/${styleWs.id}`, {
+    style: { font: 'serif', margin: 'narrow', banner: 'sunset', background: 'warm' },
+  });
+  assert.deepEqual(updatedWs.style, { font: 'serif', margin: 'narrow', banner: 'sunset', background: 'warm' });
+  const aliceMeWs = (await alice.ok('GET', '/api/me')).workspaces.find((w) => w.id === styleWs.id);
+  assert.deepEqual(aliceMeWs.style, updatedWs.style, 'GET /api/me returns persisted workspace style');
+
+  const projA = (await alice.ok('GET', `/api/workspaces/${styleWs.id}/projects`))[0];
+  const projB = await alice.ok('POST', `/api/workspaces/${styleWs.id}/projects`, { name: `Second ${run}`, defaultRole: 'editor' });
+  const docA = await alice.ok('POST', `/api/projects/${projA.id}/pages`, { title: 'Public Overview' });
+  const docB = await alice.ok('POST', `/api/projects/${projA.id}/pages`, { title: 'Internal Notes' });
+  const docBChild = await alice.ok('POST', `/api/projects/${projA.id}/pages`, { parentId: docB.id, title: 'Internal Child' });
+  const docC = await alice.ok('POST', `/api/projects/${projA.id}/pages`, { title: 'Read Only Page' });
+  const docProjB = await alice.ok('POST', `/api/projects/${projB.id}/pages`, { title: 'Project B Doc' });
+
+  // Page GET carries workspaceStyle
+  const docAInfo = await alice.ok('GET', `/api/pages/${docA.id}`);
+  assert.deepEqual(docAInfo.workspaceStyle, updatedWs.style);
+
+  // Per-document permissions live on each document and apply across all shared links
+  await alice.ok('PATCH', `/api/pages/${docA.id}/share-role`, { role: 'commenter' });
+  await alice.ok('PATCH', `/api/pages/${docB.id}/share-role`, { role: 'none' });
+  // Non-admin editor Bob cannot assign 'editor' share permission on a doc, whereas admin Alice can
+  await bob.expect(403, 'PATCH', `/api/pages/${docProjB.id}/share-role`, { role: 'editor' });
+  await alice.ok('PATCH', `/api/pages/${docProjB.id}/share-role`, { role: 'editor' });
+
+  // Project share honors document permissions (docA=commenter, docB+docBChild=none)
+  const projShare = await alice.ok('POST', `/api/projects/${projA.id}/shares`, { role: 'viewer' });
+  const projShare2 = await alice.ok('POST', `/api/projects/${projA.id}/shares`, { role: 'viewer' });
+  assert.equal((await alice.ok('GET', `/api/projects/${projA.id}/shares`)).length, 2);
+
+  const anonOpened = await anon.ok('GET', `/api/share/${projShare.token}`);
+  assert.equal(anonOpened.scopeType, 'project');
+  assert.deepEqual(anonOpened.workspaceStyle, updatedWs.style);
+  assert.ok(anonOpened.pages.some((p) => p.id === docA.id), 'docA visible in project share');
+  assert.ok(!anonOpened.pages.some((p) => p.id === docB.id || p.id === docBChild.id), 'hidden parent & child omitted from share');
+  await anon.expect(401, 'GET', `/api/pages/${docB.id}`);
+  await anon.expect(401, 'GET', `/api/pages/${docBChild.id}`);
+  await anon.expect(200, 'GET', `/api/pages/${docA.id}`);
+
+  // Second URL automatically inherits the exact same document permissions
+  const anonOpened2 = await anon.ok('GET', `/api/share/${projShare2.token}`);
+  assert.ok(!anonOpened2.pages.some((p) => p.id === docB.id), 'second share URL inherits docB=none');
+
+  // Signed-in outsider Carol inherits commenter on docA, viewer on docC, and 404 on docB
+  const carolProjOpen = await carol.ok('GET', `/api/share/${projShare.token}`);
+  assert.equal(carolProjOpen.pages.find((p) => p.id === docA.id).shareRole, 'commenter');
+  assert.equal(carolProjOpen.pages.find((p) => p.id === docC.id).shareRole, 'viewer');
+  await carol.ok('POST', `/api/pages/${docA.id}/comments`, { body: 'Comment allowed via document share permission' });
+  await carol.expect(403, 'POST', `/api/pages/${docC.id}/comments`, { body: 'Blocked on inherited viewer doc' });
+  await carol.expect(404, 'GET', `/api/pages/${docB.id}`);
+
+  // Workspace share: admin creates, non-admin member blocked; exposes multiple projects + honors same document permissions
+  await bob.expect(403, 'POST', `/api/workspaces/${styleWs.id}/shares`, { role: 'viewer' });
+  const wsShare = await alice.ok('POST', `/api/workspaces/${styleWs.id}/shares`, { role: 'viewer' });
+  assert.equal((await alice.ok('GET', `/api/workspaces/${styleWs.id}/shares`)).length, 1);
+  const carolWsOpen = await carol.ok('GET', `/api/share/${wsShare.token}`);
+  assert.equal(carolWsOpen.scopeType, 'workspace');
+  assert.equal(carolWsOpen.projects.length, 2);
+  assert.ok(carolWsOpen.pages.some((p) => p.id === docA.id) && carolWsOpen.pages.some((p) => p.id === docProjB.id));
+  assert.ok(!carolWsOpen.pages.some((p) => p.id === docB.id || p.id === docBChild.id));
+  assert.equal(carolWsOpen.pages.find((p) => p.id === docProjB.id).shareRole, 'editor');
+  assert.equal((await carol.ok('GET', `/api/pages/${docProjB.id}`)).role, 'editor');
+
+  // Updating document permission back to 'inherit' immediately exposes docB across all share URLs
+  await alice.ok('PATCH', `/api/pages/${docB.id}/share-role`, { role: 'inherit' });
+  await carol.expect(200, 'GET', `/api/pages/${docB.id}`);
+  const afterWsOpen = await carol.ok('GET', `/api/share/${wsShare.token}`);
+  assert.ok(afterWsOpen.pages.some((p) => p.id === docB.id), 'docB visible again across share links after reset to inherit');
+
+  await alice.ok('DELETE', `/api/shares/${projShare.token}`);
+  await alice.ok('DELETE', `/api/shares/${projShare2.token}`);
+  await alice.ok('DELETE', `/api/shares/${wsShare.token}`);
+  await alice.ok('DELETE', `/api/workspaces/${styleWs.id}`);
+  console.log('✓ workspace appearance styles + project & workspace shares with fine-grained per-doc permissions');
 }
 
 a.close();

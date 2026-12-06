@@ -26,6 +26,9 @@ import r2Storage from '../migrations/0025_r2_storage.sql';
 import doD1Efficiency from '../migrations/0026_do_d1_efficiency.sql';
 import userAvatar from '../migrations/0027_user_avatar.sql';
 import passwordRecoveryLinks from '../migrations/0028_password_recovery_links.sql';
+import auditIndexes from '../migrations/0029_audit_indexes.sql';
+import scopeSharesAndStyle from '../migrations/0030_scope_shares_and_workspace_style.sql';
+import documentSharePermission from '../migrations/0031_document_share_permission.sql';
 
 /**
  * Migrations bundled into the Worker, applied on first use so a plain
@@ -62,6 +65,9 @@ const MIGRATIONS: [name: string, sql: string][] = [
   ['0026_do_d1_efficiency.sql', doD1Efficiency],
   ['0027_user_avatar.sql', userAvatar],
   ['0028_password_recovery_links.sql', passwordRecoveryLinks],
+  ['0029_audit_indexes.sql', auditIndexes],
+  ['0030_scope_shares_and_workspace_style.sql', scopeSharesAndStyle],
+  ['0031_document_share_permission.sql', documentSharePermission],
 ];
 
 /** Splits a migration into statements (no semicolons inside strings in these files). */

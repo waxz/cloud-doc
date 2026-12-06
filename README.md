@@ -4,7 +4,7 @@
 
 **A collaborative wiki that runs on Cloudflare, with comments you can think with, and files that stay in drives you choose.**
 
-Real-time editing · Notion-style highlights and discussion · Article layouts and columns · Workspaces and permissions · A limited playground for recruiting users · Zero servers to run
+Real-time editing · Medium-style highlights and margin discussion · Workspace themes & columns · Page, project & workspace sharing · Per-document permissions · Zero servers to run
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/waxz/cloud-doc)
 
@@ -61,7 +61,7 @@ Live cursors, a block editor with tables, code, LaTeX, PDFs and media, favorites
 
 ### Comment on anything
 
-Click a comment beside the text to open its thread as a card right there, or open the whole panel, which takes the place of the margin comments in a right column of its own. The column is always reserved, so the page you are reading never shifts when a panel opens or closes; hide the page tree (`Ctrl/Cmd+\`) when you want the page wider. Click `#pricing` to see only the threads tagged with it; click a link to a highlight and the page scrolls to it.
+Click a comment beside the text to open its thread as a card right there, or open the whole panel, which takes the place of the margin comments in a right column of its own. The column keeps a steady width so opening panels or switching **Notes on / Notes off** never shifts the center reading column. Hide comments and highlights any time from the header pill, the story bar, or Reading settings (`Ctrl/Cmd+\` hides the page tree on the left); click `#pricing` to filter tagged threads, `@mention` teammates with unique emails, or click any highlight quote to scroll straight to it.
 
 <table>
 <tr>
@@ -87,7 +87,7 @@ A file can be used by many pages and survives them. The workspace's **Files** wi
 
 ### Lay a page out like an article
 
-Switch a page to the **Article** layout (serif reading style, roomy lines) from the *Page layout* button. Then arrange it the way Anytype does: drag any block by its handle to the **left or right edge** of another block and the two sit **side by side**, up to four columns; drag the gap between columns to resize them. Pictures have **S / M / L / XL** size buttons. It works for every kind of block, nothing wraps around anything, everyone sees it live, and on a phone the columns simply stack. The reading column keeps the same width in every mode.
+Every page renders with an editorial serif interface by default (configurable per browser via *Reading settings*: **Auto / Serif / Sans**, text size, and line spacing), plus optional **Article** layout mode. Workspace admins can also set workspace-wide **Font**, **Margin** (*Narrow / Medium / Wide*), **Banner**, and **Background** preferences in *Workspace settings* — carried through to published share links too. Arrange blocks the way Anytype does: drag any block by its handle to the **left or right edge** of another block to build up to four columns, drag the gap to resize, and switch images between **S / M / L / XL**. On phones, columns stack cleanly.
 
 ### Find it fast
 
@@ -122,9 +122,13 @@ Guests who open a share link read a **snapshot** over HTTP: no live connection, 
 
 A storage is a **server URL plus a folder**; *Test* checks the server and then the folder, and creates the folder if it is missing. From *Workspace settings* the owner can **move** all files and history to another storage, **back up** a whole workspace to one of their storages (readable JSON, page documents and your files), and **restore** it as a new workspace, even on another instance.
 
+### Share a page, project, or entire workspace
+
+Publish a single **page** (with or without subpages), an entire **project**, or a whole **workspace** with a share link. Fine-grained **per-document permissions** (*Inherit link default*, *No access (hide)*, *Can view*, *Can comment*, *Can edit*) live directly on each document, inherit downward to subpages, and apply consistently across every share link covering that document. Shared project and workspace views include a navigable tree with a desktop **hide/show sidebar** toggle.
+
 ### On every screen
 
-A phone-first layout (slide-out page tree, bottom-sheet panels), a hideable page tree and full-width mode on the desktop, and a dark theme that follows your system.
+A phone-first layout (slide-out page tree, bottom-sheet panels), hideable sidebars on both workspace and shared pages, full-width mode on the desktop, and a dark theme that follows your system.
 
 <table>
 <tr>
@@ -137,18 +141,18 @@ A phone-first layout (slide-out page tree, bottom-sheet panels), a hideable page
 
 | | |
 | --- | --- |
-| **Editing** | Real-time collaboration with live cursors · block editor · tables, code, LaTeX · inline PDFs that fit the page, with zoom, fit and page-jump tools (and highlights drawn on them), images, video, audio · undo/redo of your own changes · `Ctrl+S` versions · outline and word count |
-| **Comments** | Shared notes anchored to selected passages · highlights (4 shapes, 7 colours) in page order and a page-level discussion by thread · replies, resolve, search · rich text with links, tables and images · `@members` and `#tags` as filters · links that jump to the highlighted text |
-| **Files** | Workspace-level files shared between pages · usage tracking · warnings before deleting something in use · delete-with-the-page choice |
-| **Layout** | Article (serif) page style with per-browser text size and line spacing controls · drag blocks side by side into columns, drag to resize · picture sizes · one reading width everywhere · columns stack on phones |
-| **Structure** | Workspaces → projects → nested pages · collapsible projects · drag and drop · emoji icons · favorites · roles per project (viewer, commenter, editor, admin) · **read-only projects** |
-| **Sharing** | Links for view, comment or edit, with subpages and expiry · view links publish a page without sign-in |
+| **Editing** | Real-time collaboration with live cursors · block editor · tables (with inline LaTeX, images, and lists inside cells), code blocks with Shiki syntax highlighting & language picker, LaTeX · inline PDFs with zoom, fit, and page-jump tools (and highlights drawn on them), images, video, audio · undo/redo of your own changes · Markdown edit modal · `Ctrl+S` versions · outline and reading time |
+| **Comments** | Shared notes anchored to selected passages & images · highlights (4 shapes, 7 colours) in page order and a page-level discussion by thread · **Hide comments & highlights** toggle (`Notes on / Notes off`) · replies, resolve, search · rich text with links, tables and images · unique `@member (email)` mentions and `#tags` filters · links that jump to the exact highlighted occurrence |
+| **Files** | Workspace-level files shared between pages · save remote image/PDF URLs to storage · usage tracking · warnings before deleting something in use · delete-with-the-page choice |
+| **Layout** | Editorial serif typography by default · **Workspace appearance settings** (font, margin width, banner, and background tone) synced across members and shares · **Reading settings** (typeface, text size, line spacing) · Article layout · drag blocks side by side into columns, drag to resize · picture sizes · steady zero-shift center column |
+| **Structure** | Workspaces → projects → nested pages · collapsible projects · drag and drop · copy/move subtrees across projects and workspaces · emoji icons · favorites · `[./note.md]` article citations · interactive workspace **Knowledge graph** · roles per project (viewer, commenter, editor, admin) · **read-only projects** |
+| **Sharing** | Share links for **pages**, **projects**, or **workspaces** (view, comment, or edit, with optional expiry) · **document-level permissions** (*Inherit*, *No access*, *View*, *Comment*, *Edit*) honored across all share links · collapsible left page-tree panel on shared views |
 | **History** | Automatic and named versions, preview and restore, kept in your storage |
 | **Search** | Accent-insensitive prefix search with in-context matches that jump to the spot · or an instant filter by page title |
 | **Scale** | Only the first 100 KB of a page is indexed for search · pages are saved by appending small updates, merged now and then · a big sidebar loads one level at a time · limits on page size, comments, pages and files |
-| **Storage** | Per-workspace WebDAV storage (server URL + folder, created for you) · shared storages with per-user limits · **per-workspace storage and page limits** · move, back up and restore a workspace · encrypted credentials |
-| **Admin** | Accounts and registration links that can add people to a workspace with a shared storage · shared storages · per-user usage, request rate and errors · **open registration switch for a playground** with limits, request limits and an account cap · contact email on the sign-in page |
-| **Sign-in** | Admin contact email for forgotten passwords · **recovery mode** (a `RECOVERY_SECRET` you set in the Cloudflare dashboard) for a forgotten admin password · guests read a snapshot with no live connection |
+| **Storage** | Per-workspace WebDAV or Cloudflare R2 S3-compatible storage · shared storages with per-user limits · **per-workspace storage and page limits** · move, back up and restore a workspace · encrypted credentials |
+| **Admin** | Accounts and registration links · single-use **password recovery links** in user management · shared storages · per-user usage, request rate and errors · **open registration switch for a playground** with limits, request limits and an account cap · contact email on the sign-in page |
+| **Sign-in** | Admin contact email and user-specific **password recovery links** for forgotten passwords · **recovery mode** (`RECOVERY_SECRET` in the Cloudflare dashboard) for a forgotten admin password · guests read a snapshot with no live connection |
 | **Everywhere** | Responsive layout for phones and tablets · dark theme · export to Markdown, HTML or PDF |
 
 The full tour is in **[docs/FEATURES.md](docs/FEATURES.md)**.
@@ -176,16 +180,18 @@ The full tour is in **[docs/FEATURES.md](docs/FEATURES.md)**.
 | Outline panel, favorites, Markdown / PDF export | ✅ | ✅ |
 | **Comments** | | |
 | Comments and replies, resolve | ✅ | ✅ |
-| Coloured highlights in four shapes, with a short preview in the margin | ✅ | ➖ |
+| Coloured highlights in four shapes, with a short preview in the margin & hide toggle | ✅ | ➖ |
+| Image annotations & PDF highlights | ✅ | ➖ |
 | `@member` / `#tag` as clickable filters | ✅ | ➖ |
 | **Files and storage** | | |
-| File attachments | ✅ | ✅ |
+| File attachments & remote URL import | ✅ | ✅ |
 | Workspace file library (shared between pages, usage shown) | ✅ | ➖ |
-| Files live in drives people own (WebDAV) | ✅ | ➖ server storage |
+| Files live in drives people own (WebDAV) or Cloudflare R2 | ✅ | ➖ server storage |
 | Admin shares storage with per-person limits | ✅ | ➖ |
 | **People and access** | | |
 | Workspaces, projects/spaces, roles | ✅ | ✅ |
-| Share and publish links | ✅ | ✅ |
+| Page, project & workspace share links with per-document permissions | ✅ | ✅ (spaces/pages) |
+| Workspace appearance (font, margin, banner, background) | ✅ | ➖ |
 | Groups | ➖ | ✅ |
 | SSO / enterprise sign-in | ➖ | ✅ (some in the Enterprise edition) |
 | Admin usage panel (storage, requests, rate per user) | ✅ | ➖ |
@@ -194,7 +200,8 @@ The full tour is in **[docs/FEATURES.md](docs/FEATURES.md)**.
 | Move or back up a workspace between storages | ✅ | ➖ |
 | **Polish** | | |
 | Translations | ➖ English | ✅ 10+ |
-| Page covers, labels, trash, duplicate page, templates | ➖ | ✅ |
+| Copy/move page trees across workspaces, workspace banners | ✅ | ✅ |
+| Labels, trash, page templates | ➖ | ✅ |
 | Email notifications and invites | ➖ no email sending | ✅ |
 
 > The Docmost column follows its public README and documentation at the time of writing, and "not listed" means just that: please check [docmost.com](https://docmost.com) for the current feature set. Cloud Doc's gaps are on the roadmap below.
@@ -254,21 +261,24 @@ Cloud Doc is young. What's done, and what comes next, roughly in order.
 - [x] Move, back up and restore a workspace between storages; storage as server URL + folder
 - [x] Admin contact email on the sign-in page and a recovery mode for the admin password
 - [x] Fewer requests for the Free plan: live/quiet collaboration, guests on snapshots, quiet housekeeping
+- [x] Editorial serif UI & Medium-style reader polish, **Hide comments & highlights** mode, zero-shift comment column, and per-document **Workspace appearance** settings (font, margin, banner, background)
+- [x] **Project & workspace share links** with document-level public permissions and collapsible sidebar in shared views
+- [x] Knowledge graph, `[./note.md]` citations, image highlights, copying/moving subtrees across workspaces, R2 storage support, and admin-issued password recovery links
 
 **Next**
 - [ ] **Trash**: restore deleted pages (deleting is permanent today)
 - [ ] **Diagrams**: Mermaid and draw.io blocks
 - [ ] **Callout** and **table-of-contents** blocks
-- [ ] **Page duplication**, **labels**, recent pages
+- [ ] **Labels** and recent pages view
 - [ ] **Groups**: give access to many people at once
 
 **Later**
 - [ ] Email: invites, automatic password reset and notifications (through Cloudflare Email or an SMTP relay)
 - [ ] Single sign-on (OIDC) and two-factor sign-in
-- [ ] Page templates and covers
+- [ ] Page templates
 - [ ] Translations (the interface is English only today)
 - [ ] API tokens and webhooks
-- [ ] Comment on images and diagrams
+- [ ] Comment on diagrams
 
 Have an idea or a missing piece? Open an issue.
 

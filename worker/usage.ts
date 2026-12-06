@@ -25,7 +25,7 @@ interface Bucket {
 }
 
 const pending = new Map<string, Bucket>(); // `${userId}|${hour}`
-let lastFlush = Date.now();
+let lastFlush = 0;
 
 export function recordUsage(user: User | null, req: Request, res: Response): void {
   if (!user) return;
@@ -130,20 +130,40 @@ export async function adminStats(env: Env, user: User | null): Promise<Response>
   const hour = Math.floor(now / HOUR);
   const [userStats, grantResult, usageByKey, seriesResult, infraRow, pragmaBytes] = await Promise.all([
     env.DB.prepare(
-      `SELECT u.id, u.name, u.email, u.role, u.disabled,
-         (SELECT COALESCE(SUM(size), 0) FROM files WHERE owner_id = u.id)
-           + (SELECT COALESCE(SUM(size), 0) FROM page_versions WHERE owner_id = u.id) AS storage_used,
-         (SELECT COUNT(*) FROM files WHERE owner_id = u.id) AS files,
-         (SELECT COUNT(*) FROM comments WHERE author_id = u.id) AS comments,
-         (SELECT COALESCE(SUM(requests), 0) FROM usage_hourly WHERE user_id = u.id AND hour > ?1 - 24) AS requests_24h,
-         (SELECT COALESCE(SUM(requests), 0) FROM usage_hourly WHERE user_id = u.id AND hour > ?1 - 24 * 7) AS requests_7d,
-         (SELECT COALESCE(SUM(requests), 0) FROM usage_hourly WHERE user_id = u.id AND hour > ?1 - 24 * 30) AS requests_30d,
-         (SELECT COALESCE(SUM(errors), 0) FROM usage_hourly WHERE user_id = u.id AND hour > ?1 - 24) AS errors_24h,
-         (SELECT COALESCE(SUM(bytes_in), 0) FROM usage_hourly WHERE user_id = u.id AND hour > ?1 - 24) AS bytes_in_24h,
-         (SELECT COALESCE(SUM(bytes_out), 0) FROM usage_hourly WHERE user_id = u.id AND hour > ?1 - 24) AS bytes_out_24h,
-         (SELECT COALESCE(MAX(requests), 0) FROM usage_hourly WHERE user_id = u.id AND hour > ?1 - 24) AS peak_hour,
-         (SELECT MAX(hour) FROM usage_hourly WHERE user_id = u.id) AS last_hour
-       FROM users u ORDER BY requests_24h DESC, u.created_at`
+      `WITH uh AS (
+         SELECT user_id,
+           COALESCE(SUM(CASE WHEN hour > ?1 - 24 THEN requests ELSE 0 END), 0) AS requests_24h,
+           COALESCE(SUM(CASE WHEN hour > ?1 - 24 * 7 THEN requests ELSE 0 END), 0) AS requests_7d,
+           COALESCE(SUM(CASE WHEN hour > ?1 - 24 * 30 THEN requests ELSE 0 END), 0) AS requests_30d,
+           COALESCE(SUM(CASE WHEN hour > ?1 - 24 THEN errors ELSE 0 END), 0) AS errors_24h,
+           COALESCE(SUM(CASE WHEN hour > ?1 - 24 THEN bytes_in ELSE 0 END), 0) AS bytes_in_24h,
+           COALESCE(SUM(CASE WHEN hour > ?1 - 24 THEN bytes_out ELSE 0 END), 0) AS bytes_out_24h,
+           COALESCE(MAX(CASE WHEN hour > ?1 - 24 THEN requests ELSE 0 END), 0) AS peak_hour,
+           MAX(hour) AS last_hour
+         FROM usage_hourly
+         GROUP BY user_id
+       ),
+       fs AS (SELECT owner_id, COUNT(*) AS files, COALESCE(SUM(size), 0) AS bytes FROM files GROUP BY owner_id),
+       vs AS (SELECT owner_id, COALESCE(SUM(size), 0) AS bytes FROM page_versions GROUP BY owner_id),
+       cs AS (SELECT author_id, COUNT(*) AS comments FROM comments GROUP BY author_id)
+       SELECT u.id, u.name, u.email, u.role, u.disabled,
+         COALESCE(fs.bytes, 0) + COALESCE(vs.bytes, 0) AS storage_used,
+         COALESCE(fs.files, 0) AS files,
+         COALESCE(cs.comments, 0) AS comments,
+         COALESCE(uh.requests_24h, 0) AS requests_24h,
+         COALESCE(uh.requests_7d, 0) AS requests_7d,
+         COALESCE(uh.requests_30d, 0) AS requests_30d,
+         COALESCE(uh.errors_24h, 0) AS errors_24h,
+         COALESCE(uh.bytes_in_24h, 0) AS bytes_in_24h,
+         COALESCE(uh.bytes_out_24h, 0) AS bytes_out_24h,
+         COALESCE(uh.peak_hour, 0) AS peak_hour,
+         uh.last_hour
+       FROM users u
+       LEFT JOIN uh ON uh.user_id = u.id
+       LEFT JOIN fs ON fs.owner_id = u.id
+       LEFT JOIN vs ON vs.owner_id = u.id
+       LEFT JOIN cs ON cs.author_id = u.id
+       ORDER BY requests_24h DESC, u.created_at`
     )
       .bind(hour)
       .all<Omit<UserUsage, 'grants' | 'last_active'> & { last_hour: number | null }>(),
@@ -157,13 +177,17 @@ export async function adminStats(env: Env, user: User | null): Promise<Response>
       .bind(hour)
       .all<{ hour: number; requests: number; errors: number }>(),
     env.DB.prepare(
-      `SELECT
-         (SELECT COUNT(*) FROM pages) AS pages_count,
-         (SELECT COALESCE(SUM(LENGTH(title) + LENGTH(COALESCE(graph_json, '')) + LENGTH(COALESCE(cold_key, '')) + 96), 0) FROM pages) AS pages_d1_bytes,
-         (SELECT COUNT(*) FROM pages WHERE cold_at IS NULL) AS warm_rooms,
-         (SELECT COALESCE(SUM(doc_bytes), 0) FROM pages WHERE cold_at IS NULL) AS warm_do_bytes,
-         (SELECT COUNT(*) FROM pages WHERE cold_at IS NOT NULL) AS cold_rooms,
-         (SELECT COALESCE(SUM(doc_bytes), 0) FROM pages WHERE cold_at IS NOT NULL) AS cold_do_bytes,
+      `WITH pg AS (
+         SELECT COUNT(*) AS pages_count,
+                COALESCE(SUM(LENGTH(title) + LENGTH(COALESCE(graph_json, '')) + LENGTH(COALESCE(cold_key, '')) + 96), 0) AS pages_d1_bytes,
+                COALESCE(SUM(CASE WHEN cold_at IS NULL THEN 1 ELSE 0 END), 0) AS warm_rooms,
+                COALESCE(SUM(CASE WHEN cold_at IS NULL THEN doc_bytes ELSE 0 END), 0) AS warm_do_bytes,
+                COALESCE(SUM(CASE WHEN cold_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS cold_rooms,
+                COALESCE(SUM(CASE WHEN cold_at IS NOT NULL THEN doc_bytes ELSE 0 END), 0) AS cold_do_bytes
+         FROM pages
+       )
+       SELECT
+         pg.pages_count, pg.pages_d1_bytes, pg.warm_rooms, pg.warm_do_bytes, pg.cold_rooms, pg.cold_do_bytes,
          (SELECT COALESCE(SUM(LENGTH(title) + LENGTH(body) + 32), 0) FROM pages_fts) AS fts_bytes,
          (SELECT COUNT(*) FROM comments) AS comments_count,
          (SELECT COALESCE(SUM(LENGTH(body) + LENGTH(COALESCE(quote, '')) + LENGTH(COALESCE(quote_rects, '')) + LENGTH(COALESCE(visible_to_json, '')) + 128), 0) FROM comments) AS comments_d1_bytes,
@@ -172,7 +196,8 @@ export async function adminStats(env: Env, user: User | null): Promise<Response>
          (SELECT COUNT(*) FROM page_versions) AS versions_count,
          (SELECT COALESCE(SUM(size), 0) FROM page_versions) AS versions_object_bytes,
          (SELECT COUNT(*) FROM sessions) + (SELECT COUNT(*) FROM notifications) + (SELECT COUNT(*) FROM usage_hourly)
-           + (SELECT COUNT(*) FROM login_failures) + (SELECT COUNT(*) FROM registration_links) + (SELECT COUNT(*) FROM password_recovery_links) AS ephemeral_rows`
+           + (SELECT COUNT(*) FROM login_failures) + (SELECT COUNT(*) FROM registration_links) + (SELECT COUNT(*) FROM password_recovery_links) AS ephemeral_rows
+       FROM pg`
     ).first<{
       pages_count: number;
       pages_d1_bytes: number;
@@ -279,23 +304,29 @@ export async function offloadColdData(req: Request, env: Env, user: User | null)
   let offloadedPages = 0;
   let skippedActive = 0;
   let freedBytes = 0;
-  for (const row of candidates) {
-    try {
-      const stub = await room(env, row.id);
-      const res = await stub.fetch(new Request('http://room/offload', { method: 'POST' }));
-      if (res.ok) {
-        const body = (await res.json()) as { offloaded?: boolean; bytes?: number; reason?: string };
-        if (body.offloaded) {
-          offloadedPages++;
-          freedBytes += body.bytes ?? 0;
-        } else if (body.reason === 'active_connections') {
-          skippedActive++;
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(4, candidates.length) }, async () => {
+      while (next < candidates.length) {
+        const row = candidates[next++]!;
+        try {
+          const stub = await room(env, row.id);
+          const res = await stub.fetch(new Request('http://room/offload', { method: 'POST' }));
+          if (res.ok) {
+            const body = (await res.json()) as { offloaded?: boolean; bytes?: number; reason?: string };
+            if (body.offloaded) {
+              offloadedPages++;
+              freedBytes += body.bytes ?? 0;
+            } else if (body.reason === 'active_connections') {
+              skippedActive++;
+            }
+          }
+        } catch {
+          /* Skip inaccessible rooms cleanly without failing the batch. */
         }
       }
-    } catch {
-      /* Skip inaccessible rooms cleanly without failing the batch. */
-    }
-  }
+    })
+  );
   const rem = await env.DB.prepare(
     `SELECT COUNT(*) AS n FROM pages p
      JOIN projects pr ON pr.id = p.project_id

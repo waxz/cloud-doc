@@ -86,36 +86,89 @@ export async function requireProject(env: Env, user: User | null, projectId: str
   return role;
 }
 
+export type ShareScopeType = 'page' | 'project' | 'workspace';
+
 export interface PageAccess {
   role: Role;
   page: { id: string; project_id: string; parent_id: string | null; title: string; updated_at: number };
   /** True when the role comes from a share link rather than project membership. */
   viaShare: boolean;
+  /** Root page id covered by a page-scoped share link when the caller lacks direct project access. */
+  shareRootId?: string;
+  /** Share token granting access (used for breadcrumb filtering on scoped links). */
+  shareToken?: string;
 }
 
-/** The role a share link grants on a page, if the token is valid and covers it. */
-async function shareRole(env: Env, token: string | undefined, pageId: string, user: User | null): Promise<Role | null> {
+/** The role a share link grants on a page, honoring workspace/project scope and per-page permission overrides. */
+async function shareRole(
+  env: Env,
+  token: string | undefined,
+  pageId: string,
+  user: User | null
+): Promise<{ role: Role; rootId?: string; token: string } | null> {
   if (!token) return null;
   const share = await env.DB.prepare(
-    'SELECT page_id, role, include_subpages FROM page_shares WHERE token = ? AND (expires_at IS NULL OR expires_at > ?)'
+    'SELECT token, scope_type, page_id, project_id, workspace_id, role, include_subpages FROM page_shares WHERE token = ? AND (expires_at IS NULL OR expires_at > ?)'
   )
     .bind(token, Date.now())
-    .first<{ page_id: string; role: Role; include_subpages: number }>();
+    .first<{
+      token: string;
+      scope_type: ShareScopeType;
+      page_id: string | null;
+      project_id: string | null;
+      workspace_id: string | null;
+      role: Role;
+      include_subpages: number;
+    }>();
   if (!share) return null;
-  let covered = share.page_id === pageId;
-  if (!covered && share.include_subpages) {
-    covered = !!(await env.DB.prepare(
-      `WITH RECURSIVE up(id, parent_id) AS (
-         SELECT id, parent_id FROM pages WHERE id = ?
-         UNION ALL SELECT p.id, p.parent_id FROM pages p JOIN up ON p.id = up.parent_id)
-       SELECT 1 FROM up WHERE id = ?`
-    )
-      .bind(pageId, share.page_id)
-      .first());
+
+  const target = await env.DB.prepare(
+    'SELECT p.id, p.project_id, pr.workspace_id FROM pages p JOIN projects pr ON pr.id = p.project_id WHERE p.id = ?'
+  )
+    .bind(pageId)
+    .first<{ id: string; project_id: string; workspace_id: string }>();
+  if (!target) return null;
+
+  if (share.scope_type === 'project' && target.project_id !== share.project_id) return null;
+  if (share.scope_type === 'workspace' && target.workspace_id !== share.workspace_id) return null;
+
+  const { results: chain } = await env.DB.prepare(
+    `WITH RECURSIVE up(id, parent_id, share_role, depth) AS (
+       SELECT id, parent_id, share_role, 0 FROM pages WHERE id = ?1
+       UNION ALL SELECT p.id, p.parent_id, p.share_role, up.depth + 1 FROM pages p JOIN up ON p.id = up.parent_id
+     )
+     SELECT id, share_role AS override_role
+     FROM up
+     ORDER BY depth ASC`
+  )
+    .bind(pageId)
+    .all<{ id: string; override_role: 'none' | Role | null }>();
+
+  let relevantChain = chain;
+  let rootId: string | undefined;
+  if (share.scope_type === 'page') {
+    if (!share.page_id) return null;
+    if (share.page_id === pageId) {
+      relevantChain = chain.slice(0, 1);
+    } else {
+      if (!share.include_subpages) return null;
+      const rootIdx = chain.findIndex((c) => c.id === share.page_id);
+      if (rootIdx < 0) return null;
+      relevantChain = chain.slice(0, rootIdx + 1);
+    }
+    rootId = share.page_id;
   }
-  if (!covered) return null;
+
+  let effective: 'none' | Role = share.role;
+  for (const node of relevantChain) {
+    if (node.override_role) {
+      effective = node.override_role;
+      break;
+    }
+  }
+  if (effective === 'none') return null;
   // Commenting and editing need a name to show, so signed-out visitors only read.
-  return user ? share.role : 'viewer';
+  return { role: user ? effective : 'viewer', rootId, token: share.token };
 }
 
 export async function pageAccess(
@@ -134,16 +187,24 @@ export async function pageAccess(
       .first<PageAccess['page'] & { read_only: number; workspace_id: string }>(),
   ]);
   if (!row) return null;
-  const [fromProject, fromShare] = await Promise.all([
+  const [fromProject, shareInfo] = await Promise.all([
     projectRole(env, user, row.project_id),
     shareRole(env, getCookie(req, SHARE_COOKIE), pageId, user),
   ]);
+  const fromShare = shareInfo?.role ?? null;
   const inheritedRole = higher(fromProject, fromShare);
   const locked = (!!pgId && row.workspace_id === pgId) || (!!row.read_only && fromProject !== 'admin');
   const role = locked && inheritedRole !== null && fromProject !== 'admin' ? 'viewer' : inheritedRole;
   if (!role) return null;
   const page = { id: row.id, project_id: row.project_id, parent_id: row.parent_id, title: row.title, updated_at: row.updated_at };
-  return { role, page, viaShare: !atLeast(fromProject, role) };
+  const viaShare = !atLeast(fromProject, role);
+  return {
+    role,
+    page,
+    viaShare,
+    shareRootId: !fromProject && shareInfo?.rootId ? shareInfo.rootId : undefined,
+    shareToken: viaShare && !fromProject && shareInfo ? shareInfo.token : undefined,
+  };
 }
 
 export async function requirePage(

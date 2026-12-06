@@ -5,7 +5,7 @@ import { HttpError, json, newId, readJson, str } from './http.js';
 import { exportRoom, loadRoom } from './rooms.js';
 import { deriveId, mapFileUrls } from './rewrite.js';
 import { usableStorage } from './settings.js';
-import { checkPageLimit, checkQuota, checkWorkspaceQuota, defaultLimits, fileKey, historyKey, storageById, storageClient, type StorageBackend, workspaceLimits, workspaceUsage, type StorageRow } from './storage.js';
+import { checkPageLimit, checkQuota, checkWorkspaceQuota, defaultLimits, fileKey, historyKey, maxFileBytes, pastStorageLimit, readTextBounded, storageById, storageClient, type StorageBackend, workspaceLimits, workspaceUsage, type StorageRow } from './storage.js';
 import { type LiveWorkspaceManifest, syncPageCommentsToStorage, syncPageDocToStorage, syncWorkspaceManifest } from './sync-storage.js';
 
 /**
@@ -30,6 +30,8 @@ const BYTE_BUDGET = 40 * 1024 * 1024;
 const MIGRATE_STEP = 6;
 const MAX_META_BYTES = 2_000_000;
 const MAX_PROJECTS = 40;
+const MAX_IMPORT_ITEM_BYTES = 100 * 1024 * 1024;
+const safeItemId = (v: unknown): v is string => typeof v === 'string' && /^[\w.\-]{1,128}$/.test(v) && !v.includes('..');
 
 type Phase = 'pages' | 'comments' | 'files' | 'versions';
 const PHASES: Phase[] = ['pages', 'comments', 'files', 'versions'];
@@ -380,23 +382,24 @@ export async function listBackups(env: Env, u: User | null, storageId: string): 
   ).bind(user.id).all<{ id: string; owned: number }>();
   const wsOwned = new Map(wsRows.map((w) => [w.id, w.owned === 1]));
 
-  const found = await Promise.all(
-    folders.map(async (folder) => {
-      try {
-        const res = await dav.get(`${BACKUP_ROOT}/${folder}/manifest.json`);
-        if (!res.ok) {
-          return !storage.shared || folder.endsWith(`-${user.id.slice(0, 8)}`) ? { folder, complete: false } : null;
-        }
-        const m = JSON.parse((await res.text()).slice(0, MAX_META_BYTES)) as Manifest;
-        if (m.format !== FORMAT) return null;
-        const ownedInDb = m.workspace?.id && wsOwned.has(m.workspace.id) ? wsOwned.get(m.workspace.id) : undefined;
-        if (!ownsScannedManifest(user, m, ownedInDb)) return null;
-        return { folder, complete: !!m.complete, name: String(m.workspace?.name ?? ''), exportedAt: Number(m.exportedAt) || 0, counts: m.counts };
-      } catch {
-        return null;
+  const found: ({ folder: string; complete: boolean; name?: string; exportedAt?: number; counts?: Record<Phase, number> } | null)[] = [];
+  await pool(folders, 4, async (folder) => {
+    try {
+      const res = await dav.get(`${BACKUP_ROOT}/${folder}/manifest.json`);
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        if (!storage.shared || folder.endsWith(`-${user.id.slice(0, 8)}`)) found.push({ folder, complete: false });
+        return;
       }
-    })
-  );
+      const m = JSON.parse(await readTextBounded(res.body, MAX_META_BYTES, true)) as Manifest;
+      if (m.format !== FORMAT) return;
+      const ownedInDb = m.workspace?.id && wsOwned.has(m.workspace.id) ? wsOwned.get(m.workspace.id) : undefined;
+      if (!ownsScannedManifest(user, m, ownedInDb)) return;
+      found.push({ folder, complete: !!m.complete, name: String(m.workspace?.name ?? ''), exportedAt: Number(m.exportedAt) || 0, counts: m.counts });
+    } catch {
+      /* ignore unreadable backup folder */
+    }
+  });
   return json(found.filter(Boolean).sort((a, b) => (b!.exportedAt ?? 0) - (a!.exportedAt ?? 0)).slice(0, 30));
 }
 
@@ -423,80 +426,99 @@ export async function scanStorage(env: Env, u: User | null, storageId: string): 
   ).bind(user.id).all<{ id: string; name: string; owned: number }>();
   const existingMap = new Map(existingWs.map((w) => [w.id, { name: w.name, owned: w.owned === 1 }]));
 
-  const liveItems = await Promise.all(
-    liveDirs.filter(folderOk).slice(0, 100).map(async (folder) => {
-      const existing = existingMap.get(folder);
-      // Skip folders belonging to another user's workspace in D1 without reading their manifest.
-      if (existing && !existing.owned) return null;
-      const existsHere = !!existing;
-      try {
-        const res = await client.get(`cloud-doc/${folder}/workspace.json`);
-        if (!res.ok) {
-          if (!existing?.owned) return null;
-          return {
-            kind: 'live' as const,
-            id: folder,
-            folder,
-            name: existing.name,
-            timestamp: 0,
-            complete: false,
-            existsHere,
-            counts: null,
-          };
-        }
-        const m = JSON.parse((await res.text()).slice(0, MAX_META_BYTES)) as LiveWorkspaceManifest;
-        if (m.format !== 'cloud-doc-live') return null;
-        if (!ownsScannedManifest(user, m, existing?.owned)) return null;
-        return {
-          kind: 'live' as const,
+  const liveItems: {
+    kind: 'live';
+    id: string;
+    folder: string;
+    name: string;
+    timestamp: number;
+    complete: boolean;
+    existsHere: boolean;
+    counts: { projects: number; pages: number; comments: number; files: number; versions: number } | null;
+  }[] = [];
+  await pool(liveDirs.filter(folderOk).slice(0, 100), 4, async (folder) => {
+    const existing = existingMap.get(folder);
+    // Skip folders belonging to another user's workspace in D1 without reading their manifest.
+    if (existing && !existing.owned) return;
+    const existsHere = !!existing;
+    try {
+      const res = await client.get(`cloud-doc/${folder}/workspace.json`);
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        if (!existing?.owned) return;
+        liveItems.push({
+          kind: 'live',
           id: folder,
           folder,
-          name: String(m.workspace?.name ?? folder),
-          timestamp: Number(m.updatedAt) || 0,
-          complete: true,
+          name: existing.name,
+          timestamp: 0,
+          complete: false,
           existsHere,
-          counts: {
-            projects: m.projects?.length ?? 0,
-            pages: m.pages?.length ?? 0,
-            comments: 0,
-            files: m.files?.length ?? 0,
-            versions: m.versions?.length ?? 0,
-          },
-        };
-      } catch {
-        return null;
+          counts: null,
+        });
+        return;
       }
-    })
-  );
+      const m = JSON.parse(await readTextBounded(res.body, MAX_META_BYTES, true)) as LiveWorkspaceManifest;
+      if (m.format !== 'cloud-doc-live') return;
+      if (!ownsScannedManifest(user, m, existing?.owned)) return;
+      liveItems.push({
+        kind: 'live',
+        id: folder,
+        folder,
+        name: String(m.workspace?.name ?? folder),
+        timestamp: Number(m.updatedAt) || 0,
+        complete: true,
+        existsHere,
+        counts: {
+          projects: m.projects?.length ?? 0,
+          pages: m.pages?.length ?? 0,
+          comments: 0,
+          files: m.files?.length ?? 0,
+          versions: m.versions?.length ?? 0,
+        },
+      });
+    } catch {
+      /* ignore unreadable manifest */
+    }
+  });
 
-  const backupItems = await Promise.all(
-    backupDirs.filter(folderOk).slice(0, 100).map(async (folder) => {
-      try {
-        const res = await client.get(`${BACKUP_ROOT}/${folder}/manifest.json`);
-        if (!res.ok) {
-          if (storage.shared && !folder.endsWith(`-${user.id.slice(0, 8)}`)) return null;
-          if (!storage.shared && !folder.endsWith(`-${user.id.slice(0, 8)}`)) return null;
-          return { kind: 'backup' as const, id: folder, folder, name: folder, timestamp: 0, complete: false, existsHere: false, counts: null };
-        }
-        const m = JSON.parse((await res.text()).slice(0, MAX_META_BYTES)) as Manifest;
-        if (m.format !== FORMAT) return null;
-        const existing = m.workspace?.id ? existingMap.get(m.workspace.id) : undefined;
-        if (!ownsScannedManifest(user, m, existing?.owned)) return null;
-        return {
-          kind: 'backup' as const,
-          id: m.workspace?.id ?? folder,
-          folder,
-          name: String(m.workspace?.name ?? folder),
-          timestamp: Number(m.exportedAt) || 0,
-          complete: !!m.complete,
-          existsHere: !!existing,
-          counts: { projects: m.projects?.length ?? 0, ...(m.counts ?? { pages: 0, comments: 0, files: 0, versions: 0 }) },
-        };
-      } catch {
-        return null;
+  const backupItems: {
+    kind: 'backup';
+    id: string;
+    folder: string;
+    name: string;
+    timestamp: number;
+    complete: boolean;
+    existsHere: boolean;
+    counts: { projects: number; pages: number; comments: number; files: number; versions: number } | null;
+  }[] = [];
+  await pool(backupDirs.filter(folderOk).slice(0, 100), 4, async (folder) => {
+    try {
+      const res = await client.get(`${BACKUP_ROOT}/${folder}/manifest.json`);
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        if (!folder.endsWith(`-${user.id.slice(0, 8)}`)) return;
+        backupItems.push({ kind: 'backup', id: folder, folder, name: folder, timestamp: 0, complete: false, existsHere: false, counts: null });
+        return;
       }
-    })
-  );
+      const m = JSON.parse(await readTextBounded(res.body, MAX_META_BYTES, true)) as Manifest;
+      if (m.format !== FORMAT) return;
+      const existing = m.workspace?.id ? existingMap.get(m.workspace.id) : undefined;
+      if (!ownsScannedManifest(user, m, existing?.owned)) return;
+      backupItems.push({
+        kind: 'backup',
+        id: m.workspace?.id ?? folder,
+        folder,
+        name: String(m.workspace?.name ?? folder),
+        timestamp: Number(m.exportedAt) || 0,
+        complete: !!m.complete,
+        existsHere: !!existing,
+        counts: { projects: m.projects?.length ?? 0, ...(m.counts ?? { pages: 0, comments: 0, files: 0, versions: 0 }) },
+      });
+    } catch {
+      /* ignore unreadable manifest */
+    }
+  });
 
   const items = [...liveItems, ...backupItems].filter((x): x is NonNullable<typeof x> => !!x);
   items.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
@@ -524,17 +546,20 @@ interface ImportState {
   workspaceId: string;
   phase: Phase;
   seq: number;
+  itemIdx?: number;
   done: Record<Phase, number>;
   failed: { kind: string; id: string; error: string }[];
 }
 
 async function readMeta<T>(dav: StorageBackend, key: string): Promise<T> {
   const res = await dav.get(key);
-  if (!res.ok) throw new HttpError(res.status === 404 ? 404 : 502, `${key.split('/').slice(-2).join('/')} is missing from the backup (${res.status})`);
-  const text = await res.text();
-  if (text.length > MAX_META_BYTES) throw new HttpError(413, 'the backup has an oversized index file');
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => undefined);
+    throw new HttpError(res.status === 404 ? 404 : 502, `${key.split('/').slice(-2).join('/')} is missing from the backup (${res.status})`);
+  }
+  const bodyText = await readTextBounded(res.body, MAX_META_BYTES, true);
   try {
-    return JSON.parse(text) as T;
+    return JSON.parse(bodyText) as T;
   } catch {
     throw new HttpError(422, 'the backup has an unreadable index file');
   }
@@ -645,7 +670,7 @@ export async function importStep(req: Request, env: Env, u: User | null): Promis
         )
       );
     }
-    await env.DB.batch(stmts);
+    for (let k = 0; k < stmts.length; k += 50) await env.DB.batch(stmts.slice(k, k + 50));
     if (b.restoreMembers) await restoreMembers(env, wid, user.id, { members: rawManifest.members } as Manifest);
     const totals = kind === 'live'
       ? {
@@ -679,8 +704,10 @@ export async function importStep(req: Request, env: Env, u: User | null): Promis
         try {
           const cRes = await from.get(`${base}/pages/${p.id}.comments.json`);
           if (cRes.ok) {
-            const list = JSON.parse(await cRes.text());
+            const list = JSON.parse(await readTextBounded(cRes.body, MAX_META_BYTES, true));
             if (Array.isArray(list)) rows.push(...(list as Record<string, unknown>[]));
+          } else {
+            await cRes.body?.cancel().catch(() => undefined);
           }
         } catch {
           /* page had no synced comments yet */
@@ -725,12 +752,17 @@ export async function importStep(req: Request, env: Env, u: User | null): Promis
     }
     await pool(ready, 4, async (p) => {
       try {
+        if (!safeItemId(p.oldId)) throw new HttpError(400, 'invalid backup page id');
         const res = await from.get(`${base}/pages/${p.oldId}.ydoc`);
         if (res.status === 404 && kind === 'live') {
+          await res.body?.cancel().catch(() => undefined);
           st.done.pages++;
           return;
         }
-        if (!res.ok) throw new Error(`document missing from the backup (${res.status})`);
+        if (!res.ok) {
+          await res.body?.cancel().catch(() => undefined);
+          throw new Error(`document missing from the backup (${res.status})`);
+        }
         await loadRoom(env, p.id, new Uint8Array(await res.arrayBuffer()), { workspaceId: wid, oldPageId: p.oldId });
         st.done.pages++;
       } catch (err) {
@@ -794,60 +826,113 @@ export async function importStep(req: Request, env: Env, u: User | null): Promis
         fail('comment', r.id, err);
       }
     }
-    if (stmts.length) await env.DB.batch(stmts);
+    for (let k = 0; k < stmts.length; k += 50) await env.DB.batch(stmts.slice(k, k + 50));
   } else {
     const isFiles = st.phase === 'files';
     const to = storageClient(env, target);
+    const fileLimit = isFiles ? await maxFileBytes(env) : null;
+    const itemCap = Math.min(fileLimit ?? MAX_IMPORT_ITEM_BYTES, MAX_IMPORT_ITEM_BYTES);
+    const startIdx = Math.max(0, Math.min(rows.length, Math.trunc(Number(st.itemIdx) || 0)));
     let bytes = 0;
-    for (const r of rows) {
+    for (let i = startIdx; i < rows.length; i++) {
+      const r = rows[i]!;
+      if (i > startIdx && bytes >= BYTE_BUDGET) {
+        st.itemIdx = i;
+        return json({ state: st, done: false });
+      }
       if (r.missing) {
         fail(isFiles ? 'file' : 'version', r.id, 'was not in the backup (it could not be read when the backup was made)');
         continue;
       }
       try {
-        const size = int(r.size) ?? 0;
-        if (bytes >= BYTE_BUDGET) throw new Error('left for the next step');
-        await checkQuota(env, target, user.id, wid, size);
-        await checkWorkspaceQuota(env, wid, size);
-        const blobKey = kind === 'live'
-          ? String(isFiles ? r.key : r.storage_key)
-          : `${base}/${isFiles ? 'files' : 'history'}/${r.id}`;
+        const declaredSize = int(r.size) ?? 0;
+        if (declaredSize < 0) throw new HttpError(400, 'invalid item size');
+        if (declaredSize > itemCap) throw new HttpError(413, 'item exceeds the workspace import size limit');
+        await checkQuota(env, target, user.id, wid, declaredSize);
+        await checkWorkspaceQuota(env, wid, declaredSize);
+        let blobKey: string;
+        if (kind === 'live') {
+          const rawKey = isFiles ? r.key : r.storage_key;
+          if (
+            typeof rawKey !== 'string' ||
+            !rawKey.startsWith(`cloud-doc/${b.folder}/`) ||
+            rawKey.includes('..') ||
+            rawKey.includes('\\')
+          ) {
+            throw new HttpError(400, 'invalid storage key in workspace manifest');
+          }
+          blobKey = rawKey;
+        } else {
+          if (!safeItemId(r.id)) throw new HttpError(400, 'invalid backup item id');
+          blobKey = `${base}/${isFiles ? 'files' : 'history'}/${r.id}`;
+        }
         const blob = await from.get(blobKey);
-        if (!blob.ok) throw new Error(`missing from storage (${blob.status})`);
+        if (!blob.ok) {
+          await blob.body?.cancel().catch(() => undefined);
+          throw new Error(`missing from storage (${blob.status})`);
+        }
+        const contentLenHeader = Number(blob.headers.get('content-length'));
+        if (Number.isFinite(contentLenHeader) && contentLenHeader > itemCap) {
+          await blob.body?.cancel().catch(() => undefined);
+          throw new HttpError(413, 'item exceeds the workspace import size limit');
+        }
+        let actualSize = 0;
+        const meter = new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, controller) {
+            actualSize += chunk.byteLength;
+            if (actualSize > itemCap) {
+              controller.error(new HttpError(413, 'item exceeds the workspace import size limit'));
+              return;
+            }
+            controller.enqueue(chunk);
+          },
+        });
+        const meteredBody = blob.body ? blob.body.pipeThrough(meter) : new Uint8Array(0);
         const id = await d(r.id);
         if (isFiles) {
           const name = (text(r.name, 120) ?? 'file').replace(/[/\\\u0000-\u001f]+/g, '_');
           const mime = text(r.mime, 200) || 'application/octet-stream';
           const key = fileKey(wid, id, name.replace(/[^\w.\- ]+/g, '_'));
-          await to.put(key, blob.body, mime, String(size));
+          await to.put(key, meteredBody, mime, declaredSize > 0 ? String(declaredSize) : undefined);
           const page = r.page_id ? await d(r.page_id) : null;
           const refs = await Promise.all((Array.isArray(r.refs) ? r.refs : []).slice(0, 500).map((x) => d(x)));
           await env.DB.batch([
             env.DB.prepare(
               `INSERT OR IGNORE INTO files (id, workspace_id, page_id, owner_id, storage_id, key, name, mime, size, created_at)
                VALUES (?1, ?2, (SELECT id FROM pages WHERE id = ?3), ?4, ?5, ?6, ?7, ?8, ?9, ?10)`
-            ).bind(id, wid, page, user.id, target.id, key, name, mime, size, int(r.created_at) ?? Date.now()),
+            ).bind(id, wid, page, user.id, target.id, key, name, mime, actualSize, int(r.created_at) ?? Date.now()),
             env.DB.prepare(
               `INSERT OR IGNORE INTO file_refs (file_id, page_id) SELECT ?1, id FROM pages WHERE id IN (SELECT value FROM json_each(?2))`
             ).bind(id, JSON.stringify(refs)),
           ]);
+          if (await pastStorageLimit(env, wid, 'file', id)) {
+            await env.DB.prepare('DELETE FROM files WHERE id = ?').bind(id).run();
+            await to.delete(key).catch(() => undefined);
+            throw new HttpError(413, "this workspace's storage limit is reached");
+          }
         } else {
           const pageId = await d(r.page_id);
           const key = historyKey(wid, pageId, id);
-          await to.put(key, blob.body, 'application/octet-stream', String(size));
+          await to.put(key, meteredBody, 'application/octet-stream', declaredSize > 0 ? String(declaredSize) : undefined);
           await env.DB.prepare(
             `INSERT OR IGNORE INTO page_versions (id, page_id, kind, title, created_by_name, size, storage_key, storage_id, owner_id, created_at)
              SELECT ?, id, ?, ?, ?, ?, ?, ?, ?, ? FROM pages WHERE id = ?`
           )
-            .bind(id, ['auto', 'manual', 'before-restore'].includes(String(r.kind)) ? r.kind : 'manual', text(r.title, 500) ?? '', text(r.created_by_name, 200), size, key, target.id, user.id, int(r.created_at) ?? Date.now(), pageId)
+            .bind(id, ['auto', 'manual', 'before-restore'].includes(String(r.kind)) ? r.kind : 'manual', text(r.title, 500) ?? '', text(r.created_by_name, 200), actualSize, key, target.id, user.id, int(r.created_at) ?? Date.now(), pageId)
             .run();
+          if (await pastStorageLimit(env, wid, 'version', id)) {
+            await env.DB.prepare('DELETE FROM page_versions WHERE id = ?').bind(id).run();
+            await to.delete(key).catch(() => undefined);
+            throw new HttpError(413, "this workspace's storage limit is reached");
+          }
         }
         st.done[st.phase]++;
-        bytes += size;
+        bytes += actualSize;
       } catch (err) {
         fail(isFiles ? 'file' : 'version', r.id, err);
       }
     }
+    st.itemIdx = 0;
   }
 
   if (nextSeq != null && Number.isInteger(nextSeq)) st.seq = nextSeq;

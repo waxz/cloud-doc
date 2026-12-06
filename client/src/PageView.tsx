@@ -1,8 +1,8 @@
 import { ActionIcon, Breadcrumbs, Button, CloseButton, Drawer, Group, Loader, Menu, Text, Tooltip } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { IconArrowsHorizontal, IconArrowsMinimize, IconDots, IconDownload, IconHistory, IconListDetails, IconHighlight, IconMessages, IconPaperclip, IconShare, IconStar, IconStarFilled } from '@tabler/icons-react';
+import { IconArrowsHorizontal, IconArrowsMinimize, IconDots, IconDownload, IconEye, IconEyeOff, IconHistory, IconListDetails, IconHighlight, IconMessages, IconPaperclip, IconShare, IconStar, IconStarFilled } from '@tabler/icons-react';
 import { useCallback, useEffect, useState, useRef, useMemo } from 'react';
-import { api, ApiError, atLeast, type FileInfo, type PageInfo, type User } from './api';
+import { api, ApiError, atLeast, type FileInfo, type PageInfo, type User, type WorkspaceStyle } from './api';
 import { readCachedPage, writeCachedPage } from './cache';
 import { CommentsPanel } from './CommentsPanel';
 import { type Editor, PageEditor, type Person } from './Editor';
@@ -16,6 +16,7 @@ import { colorFor, debounced, download, errorText, getFavorites, readStoredWidth
 
 interface Props {
   workspaceId?: string;
+  workspaceStyle?: WorkspaceStyle;
   workspaceArticles?: { id: string; title: string; project: string }[];
   pageId: string;
   knownUpdatedAt?: number;
@@ -48,12 +49,23 @@ interface QuoteAnchor {
   end?: number;
 }
 
-export function PageView({ workspaceId, workspaceArticles, pageId, knownUpdatedAt, me, dark, leading, trailing, linkFor, onTitle, onIcon, onError, pendingUpload, onPendingTaken, onNeedStorage, initialCommentId }: Props) {
+export function PageView({ workspaceId, workspaceStyle, workspaceArticles, pageId, knownUpdatedAt, me, dark, leading, trailing, linkFor, onTitle, onIcon, onError, pendingUpload, onPendingTaken, onNeedStorage, initialCommentId }: Props) {
   const phone = useMediaQuery('(max-width: 48em)');
-  const [panelWidth, setPanelWidth] = useState(() => readStoredWidth('cloud-doc-side-panel-width', 400, 280, 680));
+  const [panelWidth, setPanelWidth] = useState(() => readStoredWidth('cloud-doc-side-panel-width', 360, 280, 680));
   const [info, setInfo] = useState<PageInfo | null>(null);
   const [missing, setMissing] = useState(false);
   const [panel, setPanel] = useState<Panel | null>(null);
+  const [hideAnnotations, setHideAnnotations] = useState(() => {
+    try { return localStorage.getItem('cloud-doc-hide-annotations') === '1'; } catch { return false; }
+  });
+  const toggleHideAnnotations = useCallback(() => {
+    setHideAnnotations((prev) => {
+      const next = !prev;
+      try { localStorage.setItem('cloud-doc-hide-annotations', next ? '1' : '0'); } catch { /* ignored */ }
+      if (next) setPanel((cur) => (cur === 'highlights' || cur === 'discussion' ? null : cur));
+      return next;
+    });
+  }, []);
   const [shareOpen, setShareOpen] = useState(false);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [keys, setKeys] = useState({ comments: 0, history: 0, files: 0 });
@@ -73,6 +85,10 @@ export function PageView({ workspaceId, workspaceArticles, pageId, knownUpdatedA
     window.addEventListener('cloud-doc-margin', update);
     return () => window.removeEventListener('cloud-doc-margin', update);
   }, []);
+  // Opening or closing a panel changes `.has-panel` on `.right-col` without resizing it, so nudge Editor to repaint margin cards.
+  useEffect(() => {
+    window.dispatchEvent(new Event('resize'));
+  }, [panel]);
   const [favorites, setFavorites] = useState(getFavorites);
   useEffect(() => {
     const sync = () => setFavorites(getFavorites());
@@ -233,6 +249,8 @@ export function PageView({ workspaceId, workspaceArticles, pageId, knownUpdatedA
   const handleIcon = useCallback((i: string) => onIcon?.(pageId, i), [pageId, onIcon]);
   const canComment = !!me && atLeast(info?.role, 'commenter');
   const onComment = useCallback((text: string, anchor?: QuoteAnchor, color?: string, shape?: string) => {
+    setHideAnnotations(false);
+    try { localStorage.setItem('cloud-doc-hide-annotations', '0'); } catch { /* ignored */ }
     setPanel('highlights');
     setQuoteRequest((q) => ({ text, n: (q?.n ?? 0) + 1, anchor, color, shape }));
   }, []);
@@ -249,7 +267,13 @@ export function PageView({ workspaceId, workspaceArticles, pageId, knownUpdatedA
   if (!info) return <div className="page-loading page-loading-static" role="status"><Loader size="md" /></div>;
   const crumbs = info.path.map((p) => (p.id === pageId ? { ...p, title } : p));
   const shown = phone ? crumbs.slice(-1) : crumbs;
-  const toggle = (p: Panel) => setPanel(panel === p ? null : p);
+  const toggle = (p: Panel) => {
+    if ((p === 'highlights' || p === 'discussion') && hideAnnotations) {
+      setHideAnnotations(false);
+      try { localStorage.setItem('cloud-doc-hide-annotations', '0'); } catch { /* ignored */ }
+    }
+    setPanel(panel === p ? null : p);
+  };
   const panels: { key: Panel; icon: React.ReactNode; show: boolean }[] = [
     { key: 'outline', icon: <IconListDetails size={18} />, show: true },
     { key: 'highlights', icon: <IconHighlight size={18} />, show: !info.viaShare || atLeast(info.role, 'commenter') },
@@ -282,7 +306,7 @@ export function PageView({ workspaceId, workspaceArticles, pageId, knownUpdatedA
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; img-src https: data:; media-src https: data:; font-src https: data:;">
     <title>${pageTitle}</title>
     <style>
-      :root { color-scheme: light; font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #242a35; background: #f3f5f8; }
+      :root { color-scheme: light; font-family: 'Charter', 'Source Serif 4', Georgia, 'Iowan Old Style', Cambria, 'Noto Serif', serif; color: #242a35; background: #f3f5f8; }
       * { box-sizing: border-box; }
       body { margin: 0; padding: 48px 20px; line-height: 1.7; }
       .document { width: min(100%, 860px); margin: 0 auto; padding: clamp(28px, 6vw, 72px); background: #fff; border: 1px solid #e6e9ef; border-radius: 12px; box-shadow: 0 12px 40px rgb(24 39 75 / 8%); }
@@ -380,9 +404,18 @@ export function PageView({ workspaceId, workspaceArticles, pageId, knownUpdatedA
     </div>
   );
 
+  const effectiveStyle = workspaceStyle ?? info.workspaceStyle;
+  const styleClasses = [
+    effectiveStyle?.background && effectiveStyle.background !== 'default' ? `ws-bg-${effectiveStyle.background}` : '',
+    effectiveStyle?.margin && effectiveStyle.margin !== 'medium' ? `ws-margin-${effectiveStyle.margin}` : '',
+    effectiveStyle?.font ? `ws-font-${effectiveStyle.font}` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
   return (
     <div
-      className={`page-layout${wide ? ' is-wide' : ''}${reviewOnly ? ' review-only' : ''}`}
+      className={`page-layout${wide ? ' is-wide' : ''}${reviewOnly ? ' review-only' : ''}${hideAnnotations ? ' hide-annotations' : ''}${styleClasses ? ` ${styleClasses}` : ''}`}
       style={{ '--side-panel-width': `${panelWidth}px` } as React.CSSProperties}
     >
       <div className="page-main">
@@ -419,6 +452,9 @@ export function PageView({ workspaceId, workspaceArticles, pageId, knownUpdatedA
                     ))}
                   {me && <Menu.Item leftSection={starred ? <IconStarFilled size={18} /> : <IconStar size={18} />} onClick={() => toggleFavorite(pageId)}>{starred ? 'Remove from favorites' : 'Add to favorites'}</Menu.Item>}
                   <Menu.Item leftSection={wide ? <IconArrowsMinimize size={18} /> : <IconArrowsHorizontal size={18} />} onClick={toggleWide}>{wide ? 'Reading width' : 'Full width'}</Menu.Item>
+                  <Menu.Item leftSection={hideAnnotations ? <IconEye size={18} /> : <IconEyeOff size={18} />} onClick={toggleHideAnnotations}>
+                    {hideAnnotations ? 'Show annotations' : 'Hide annotations'}
+                  </Menu.Item>
                   <Menu.Divider />
                   {exportItems}
                   {canShare && (
@@ -441,6 +477,19 @@ export function PageView({ workspaceId, workspaceArticles, pageId, knownUpdatedA
                   <ActionIcon variant={wide ? 'light' : 'subtle'} color={wide ? undefined : 'gray'} size="md" aria-label={wide ? 'Reading width' : 'Full width'} aria-pressed={wide} onClick={toggleWide}>
                     {wide ? <IconArrowsMinimize size={18} /> : <IconArrowsHorizontal size={18} />}
                   </ActionIcon>
+                </Tooltip>
+                <Tooltip label={hideAnnotations ? 'Show comments & highlights' : 'Hide comments & highlights'}>
+                  <button
+                    type="button"
+                    className={`annotations-toggle-pill${hideAnnotations ? ' is-hidden' : ''}`}
+                    aria-label={hideAnnotations ? 'Show comments & highlights' : 'Hide comments & highlights'}
+                    aria-pressed={hideAnnotations}
+                    onClick={toggleHideAnnotations}
+                  >
+                    <span className="annotations-toggle-dot" aria-hidden="true" />
+                    {hideAnnotations ? <IconEyeOff size={14} stroke={1.9} /> : <IconHighlight size={14} stroke={1.9} />}
+                    <span>{hideAnnotations ? 'Notes off' : 'Notes on'}</span>
+                  </button>
                 </Tooltip>
                 <Menu position="bottom-end" withinPortal>
                   <Menu.Target>
@@ -479,6 +528,7 @@ export function PageView({ workspaceId, workspaceArticles, pageId, knownUpdatedA
         <PageEditor
           key={pageId}
           workspaceId={workspaceId}
+          workspaceStyle={effectiveStyle}
           workspaceArticles={workspaceArticles}
           pageId={pageId}
           knownUpdatedAt={info.page.updated_at ?? knownUpdatedAt}
@@ -487,6 +537,12 @@ export function PageView({ workspaceId, workspaceArticles, pageId, knownUpdatedA
           canAdmin={atLeast(info.role, 'admin')}
           canComment={canComment}
           dark={dark}
+          hideAnnotations={hideAnnotations}
+          onToggleHideAnnotations={toggleHideAnnotations}
+          onOpenComments={!info.viaShare || atLeast(info.role, 'commenter') ? () => {
+            if (hideAnnotations) toggleHideAnnotations();
+            setPanel((cur) => (cur === 'highlights' || cur === 'discussion' ? cur : 'highlights'));
+          } : undefined}
           onTitle={handleTitle}
           onIcon={handleIcon}
           onMessage={onMessage}
@@ -504,7 +560,7 @@ export function PageView({ workspaceId, workspaceArticles, pageId, knownUpdatedA
         <>
           {/* The third column: the margin comments when no panel is open, the panel (covering them) when one is.
               The outline is not one of these: it floats over the page, so opening it never moves the text. */}
-          <div className={`right-col${sidePanel ? ' has-panel' : ''}${hasMargin ? ' has-margin' : ''}`}>
+          <div className={`right-col${sidePanel ? ' has-panel' : ''}${hasMargin && !hideAnnotations ? ' has-margin' : ''}`}>
             {sidePanel && (
               <aside className="side-panel reader-panel">
                 <div
@@ -547,8 +603,15 @@ export function PageView({ workspaceId, workspaceArticles, pageId, knownUpdatedA
           )}
         </>
       )}
-      {canComment && <ThreadPopover pageId={pageId} me={me} role={info.role} dark={dark} onOpenPanel={(id) => window.dispatchEvent(new CustomEvent('cloud-doc-open-comment', { detail: id }))} onError={onError} />}
-      <ShareDialog pageId={pageId} opened={shareOpen} canShareEdit={atLeast(info.role, 'admin')} onClose={() => setShareOpen(false)} onError={onError} />
+      {canComment && !hideAnnotations && <ThreadPopover pageId={pageId} me={me} role={info.role} dark={dark} onOpenPanel={(id) => window.dispatchEvent(new CustomEvent('cloud-doc-open-comment', { detail: id }))} onError={onError} />}
+      <ShareDialog
+        scope={{ kind: 'page', id: pageId, name: title || info.page.title || 'Untitled' }}
+        workspaceId={workspaceId ?? info.project?.workspace_id}
+        opened={shareOpen}
+        canShareEdit={atLeast(info.role, 'admin')}
+        onClose={() => setShareOpen(false)}
+        onError={onError}
+      />
     </div>
   );
 }

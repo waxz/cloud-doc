@@ -7,6 +7,44 @@ import { defaultLimits, deleteWorkspaceData, maxFileBytes, workspaceLimits, work
 import { syncWorkspaceManifest } from './sync-storage.js';
 import { usableStorage } from './settings.js';
 
+export interface WorkspaceStyle {
+  font: 'sans' | 'serif' | 'mono';
+  margin: 'narrow' | 'medium' | 'wide';
+  banner: 'none' | 'tint' | 'mist' | 'sunset' | 'forest' | 'slate';
+  background: 'default' | 'warm' | 'cool' | 'paper';
+}
+
+const STYLE_FONTS = new Set<WorkspaceStyle['font']>(['sans', 'serif', 'mono']);
+const STYLE_MARGINS = new Set<WorkspaceStyle['margin']>(['narrow', 'medium', 'wide']);
+const STYLE_BANNERS = new Set<WorkspaceStyle['banner']>(['none', 'tint', 'mist', 'sunset', 'forest', 'slate']);
+const STYLE_BACKGROUNDS = new Set<WorkspaceStyle['background']>(['default', 'warm', 'cool', 'paper']);
+
+export const DEFAULT_WORKSPACE_STYLE: WorkspaceStyle = {
+  font: 'serif',
+  margin: 'medium',
+  banner: 'none',
+  background: 'default',
+};
+
+export function normalizeWorkspaceStyle(raw: unknown): WorkspaceStyle {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  return {
+    font: STYLE_FONTS.has(obj.font as WorkspaceStyle['font']) ? (obj.font as WorkspaceStyle['font']) : 'serif',
+    margin: STYLE_MARGINS.has(obj.margin as WorkspaceStyle['margin']) ? (obj.margin as WorkspaceStyle['margin']) : 'medium',
+    banner: STYLE_BANNERS.has(obj.banner as WorkspaceStyle['banner']) ? (obj.banner as WorkspaceStyle['banner']) : 'none',
+    background: STYLE_BACKGROUNDS.has(obj.background as WorkspaceStyle['background']) ? (obj.background as WorkspaceStyle['background']) : 'default',
+  };
+}
+
+export function parseWorkspaceStyle(jsonText: string | null | undefined): WorkspaceStyle {
+  if (!jsonText) return { ...DEFAULT_WORKSPACE_STYLE };
+  try {
+    return normalizeWorkspaceStyle(JSON.parse(jsonText));
+  } catch {
+    return { ...DEFAULT_WORKSPACE_STYLE };
+  }
+}
+
 // ---------- workspaces and members ----------
 
 export async function createWorkspace(req: Request, env: Env, u: User | null): Promise<Response> {
@@ -15,8 +53,9 @@ export async function createWorkspace(req: Request, env: Env, u: User | null): P
     const row = await env.DB.prepare('SELECT can_create_workspaces FROM users WHERE id = ?').bind(user.id).first<{ can_create_workspaces: number }>();
     if (!row?.can_create_workspaces) throw new HttpError(403, 'your account may not create workspaces');
   }
-  const body = await readJson<{ name?: string; storageId?: string }>(req);
+  const body = await readJson<{ name?: string; storageId?: string; style?: unknown }>(req);
   const name = str(body.name, 'name', 80);
+  const style = normalizeWorkspaceStyle(body.style);
   // A workspace keeps its files and page history in a storage, so it can't exist without one: the user's
   // own, or a shared storage the admin allocated to them. Members then use that storage without their own.
   if (typeof body.storageId !== 'string' || !body.storageId) {
@@ -33,7 +72,15 @@ export async function createWorkspace(req: Request, env: Env, u: User | null): P
   const now = Date.now();
   const limits = await defaultLimits(env); // what the admin has set for new workspaces (a playground, say)
   await env.DB.batch([
-    env.DB.prepare('INSERT INTO workspaces (id, name, created_at, storage_limit, max_pages, max_comments) VALUES (?, ?, ?, ?, ?, ?)').bind(id, name, now, limits.storageLimit, limits.maxPages, limits.maxComments),
+    env.DB.prepare('INSERT INTO workspaces (id, name, created_at, storage_limit, max_pages, max_comments, style_json) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(
+      id,
+      name,
+      now,
+      limits.storageLimit,
+      limits.maxPages,
+      limits.maxComments,
+      JSON.stringify(style)
+    ),
     env.DB.prepare("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'owner')").bind(id, user.id),
     env.DB.prepare('INSERT INTO workspace_storage_bindings (workspace_id, storage_id, created_at, granted_user_id) VALUES (?, ?, ?, ?)').bind(
       id,
@@ -49,21 +96,36 @@ export async function createWorkspace(req: Request, env: Env, u: User | null): P
     ),
   ]);
   await syncWorkspaceManifest(env, id, { force: true }).catch(() => undefined);
-  return json({ id, name, displayName: name, ownerName: user.name, role: 'owner' }, 201);
+  return json({ id, name, displayName: name, ownerName: user.name, role: 'owner', style }, 201);
 }
 
 export async function renameWorkspace(req: Request, env: Env, u: User | null, wid: string): Promise<Response> {
   const user = requireUser(u);
   await requireWorkspace(env, user, wid, true);
-  const name = str((await readJson<{ name?: string }>(req)).name, 'name', 80);
-  const conflict = await env.DB.prepare(
-    `SELECT 1 FROM workspace_members wm JOIN workspaces w ON w.id = wm.workspace_id
-     WHERE wm.user_id = ? AND wm.role = 'owner' AND w.id != ? AND lower(w.name) = lower(?) LIMIT 1`
-  ).bind(user.id, wid, name).first();
-  if (conflict) throw new HttpError(409, `A workspace named "${name}" already exists in your account`);
-  await env.DB.prepare('UPDATE workspaces SET name = ? WHERE id = ?').bind(name, wid).run();
-  await syncWorkspaceManifest(env, wid).catch(() => undefined);
-  return json({ id: wid, name });
+  const body = await readJson<{ name?: unknown; style?: unknown }>(req);
+  const current = await env.DB.prepare('SELECT name, style_json FROM workspaces WHERE id = ?').bind(wid).first<{ name: string; style_json: string }>();
+  if (!current) throw new HttpError(404, 'no such workspace');
+  let nextName = current.name;
+  let nextStyle = parseWorkspaceStyle(current.style_json);
+  if (body.name !== undefined) {
+    nextName = str(body.name, 'name', 80);
+    const conflict = await env.DB.prepare(
+      `SELECT 1 FROM workspace_members wm JOIN workspaces w ON w.id = wm.workspace_id
+       WHERE wm.user_id = ? AND wm.role = 'owner' AND w.id != ? AND lower(w.name) = lower(?) LIMIT 1`
+    ).bind(user.id, wid, nextName).first();
+    if (conflict) throw new HttpError(409, `A workspace named "${nextName}" already exists in your account`);
+  }
+  if (body.style !== undefined) {
+    const incoming = body.style && typeof body.style === 'object' ? (body.style as Record<string, unknown>) : {};
+    nextStyle = normalizeWorkspaceStyle({ ...nextStyle, ...incoming });
+  }
+  if (body.name !== undefined || body.style !== undefined) {
+    await env.DB.prepare('UPDATE workspaces SET name = ?, style_json = ? WHERE id = ?')
+      .bind(nextName, JSON.stringify(nextStyle), wid)
+      .run();
+    await syncWorkspaceManifest(env, wid).catch(() => undefined);
+  }
+  return json({ id: wid, name: nextName, style: nextStyle });
 }
 
 export async function deleteWorkspace(env: Env, u: User | null, wid: string): Promise<Response> {
@@ -187,12 +249,12 @@ export async function listWorkspaceStorages(env: Env, u: User | null, wid: strin
   // What this user could add: their own storages and shared ones allocated to them. Storages already bound
   // are listed by name too, so members can see where the workspace keeps its data.
   const { results: available } = await env.DB.prepare(
-    `SELECT s.id, s.name, s.kind, s.url, s.username, s.password, s.shared, s.root_path FROM storages s
+    `SELECT s.id, s.user_id, s.name, s.kind, s.url, s.username, s.password, s.shared, s.root_path FROM storages s
      WHERE (s.user_id = ?1 AND s.shared = 0)
         OR (s.shared = 1 AND EXISTS (SELECT 1 FROM storage_grants g WHERE g.storage_id = s.id AND g.user_id = ?1))
         OR s.id IN (SELECT storage_id FROM workspace_storage_bindings WHERE workspace_id = ?2)
      ORDER BY s.created_at`
-  ).bind(user.id, wid).all<{ id: string; name: string; kind?: string; url: string; username: string; password: string; shared: number; user_id: string }>();
+  ).bind(user.id, wid).all<{ id: string; user_id: string; name: string; kind?: string; url: string; username: string; password: string; shared: number }>();
   const { results: assigned } = await env.DB.prepare(
     `SELECT storage_id FROM workspace_storage_bindings WHERE workspace_id = ? ORDER BY created_at`
   ).bind(wid).all<{ storage_id: string }>();
@@ -200,8 +262,8 @@ export async function listWorkspaceStorages(env: Env, u: User | null, wid: strin
     storages: available.map((s) => ({
       id: s.id,
       name: s.name,
-      // Another person's address and login are theirs; shared storages keep theirs from users.
-      ...(s.shared ? {} : { kind: s.kind ?? 'webdav', url: s.url, username: s.username, hasPassword: !!s.password }),
+      // Only the storage's owner sees private endpoint/username metadata.
+      ...(s.shared || s.user_id !== user.id ? {} : { kind: s.kind ?? 'webdav', url: s.url, username: s.username, hasPassword: !!s.password }),
       shared: !!s.shared,
     })),
     assigned: assigned.map((s) => s.storage_id),
@@ -281,7 +343,7 @@ export async function listWorkspacePages(env: Env, u: User | null, wid: string, 
     let results: { project_id: string }[];
     if (total <= threshold) {
       ({ results } = await env.DB.prepare(
-        `SELECT id, project_id, parent_id, title, icon, position, updated_at FROM pages
+        `SELECT id, project_id, parent_id, title, icon, position, share_role, updated_at FROM pages
          WHERE project_id IN (SELECT value FROM json_each(?)) ORDER BY position`
       )
         .bind(visible)
@@ -302,7 +364,7 @@ export async function listWorkspacePages(env: Env, u: User | null, wid: string, 
         for (const row of up) open.add(row.id);
       }
       ({ results } = await env.DB.prepare(
-        `SELECT id, project_id, parent_id, title, icon, position, updated_at,
+        `SELECT id, project_id, parent_id, title, icon, position, share_role, updated_at,
                 EXISTS (SELECT 1 FROM pages c WHERE c.parent_id = pages.id) AS has_children
          FROM pages
          WHERE project_id IN (SELECT value FROM json_each(?1))

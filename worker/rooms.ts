@@ -7,6 +7,10 @@ export const room = (env: Env, pageId: string) => getServerByName(env.PageRoom, 
 
 /** Sends an internal request to a page's room (see PageRoom.onRequest). */
 export async function tellRoom(env: Env, pageId: string, path: string, body: unknown): Promise<Response> {
+  if (path === '/notify') {
+    const row = await env.DB.prepare('SELECT cold_at FROM pages WHERE id = ?').bind(pageId).first<{ cold_at: number | null }>();
+    if (row?.cold_at != null) return new Response(null, { status: 204 });
+  }
   const stub = await room(env, pageId);
   return stub.fetch(
     new Request(`http://room${path}`, {
@@ -51,9 +55,20 @@ export async function loadRoom(
   from?: { workspaceId: string; oldPageId: string },
   rewrite?: RoomRewrite
 ): Promise<void> {
-  const q = from ? `?wid=${from.workspaceId}&old=${encodeURIComponent(from.oldPageId)}` : '';
+  const q = from ? `?wid=${encodeURIComponent(from.workspaceId)}&old=${encodeURIComponent(from.oldPageId)}` : '';
   const headers: Record<string, string> = {};
-  if (rewrite) headers['x-rewrite'] = JSON.stringify(rewrite);
-  const res = await (await room(env, pageId)).fetch(new Request(`http://room/load${q}`, { method: 'PUT', headers, body: state as Uint8Array<ArrayBuffer> }));
+  let body: Uint8Array<ArrayBuffer>;
+  if (rewrite) {
+    const rwBytes = new TextEncoder().encode(JSON.stringify(rewrite));
+    const framed = new Uint8Array(4 + rwBytes.byteLength + state.byteLength);
+    new DataView(framed.buffer).setUint32(0, rwBytes.byteLength, false);
+    framed.set(rwBytes, 4);
+    framed.set(state, 4 + rwBytes.byteLength);
+    headers['content-type'] = 'application/vnd.cloud-doc.load';
+    body = framed;
+  } else {
+    body = state as Uint8Array<ArrayBuffer>;
+  }
+  const res = await (await room(env, pageId)).fetch(new Request(`http://room/load${q}`, { method: 'PUT', headers, body }));
   if (!res.ok) throw new Error(`room import failed (${res.status})`);
 }

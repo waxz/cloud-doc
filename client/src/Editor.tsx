@@ -16,7 +16,7 @@ import {
   useCreateBlockNote,
   useUIMode,
 } from '@blocknote/react';
-import { ActionIcon, Alert, Avatar, Button, Checkbox, Group, Loader, Modal, Popover, SegmentedControl, Slider, Stack, Text, Textarea, Tooltip, UnstyledButton } from '@mantine/core';
+import { ActionIcon, Alert, Avatar, Button, Checkbox, Group, Loader, Modal, Popover, SegmentedControl, Slider, Stack, Switch, Text, Textarea, Tooltip, UnstyledButton } from '@mantine/core';
 import { EmojiGrid } from './EmojiPicker';
 import { blocksToMarkdown, RichText } from './richText';
 import {
@@ -49,11 +49,11 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import YProvider from 'y-partyserver/provider';
 import { Awareness } from 'y-protocols/awareness';
 import * as Y from 'yjs';
-import { api, TAB_ID, type Comment } from './api';
+import { api, TAB_ID, type Comment, type WorkspaceStyle } from './api';
 import { readCachedPage, writeCachedPage } from './cache';
 import { attachLiveMode } from './liveMode';
 import { href, navigate } from './route';
-import { IconArticle, IconLayoutColumns, IconTextSize } from '@tabler/icons-react';
+import { IconArticle, IconEyeOff, IconLayoutColumns, IconMessageCircle, IconTextSize } from '@tabler/icons-react';
 import { COMMENT_COLORS, HIGHLIGHT_SHAPES, PageContext, type HighlightShape, schema, type Schema } from './blocks';
 import { createCodeHighlighter } from './codeHighlight';
 import { startBackgroundTask } from './tasks';
@@ -71,13 +71,14 @@ export type Editor = BlockNoteEditor<Schema['blockSchema'], Schema['inlineConten
 interface ReadingSettings {
   fontSize: number;
   lineHeight: number;
+  fontFamily: 'auto' | 'serif' | 'sans';
 }
 
 const READING_SETTINGS_KEY = 'cloud-doc-reading-settings';
 
 function defaultReadingSettings(): ReadingSettings {
   const mobile = window.matchMedia('(max-width: 48em)').matches;
-  return { fontSize: mobile ? 16 : 19, lineHeight: mobile ? 1.65 : 1.8 };
+  return { fontSize: mobile ? 16 : 19, lineHeight: mobile ? 1.65 : 1.8, fontFamily: 'auto' };
 }
 
 function loadReadingSettings(): ReadingSettings {
@@ -89,7 +90,8 @@ function loadReadingSettings(): ReadingSettings {
       && Number.isInteger(stored.fontSize) && stored.fontSize! >= 16 && stored.fontSize! <= 24
       && Number.isFinite(stored.lineHeight) && stored.lineHeight! >= 1.5 && stored.lineHeight! <= 2.2
     ) {
-      return { fontSize: stored.fontSize!, lineHeight: stored.lineHeight! };
+      const fontFamily = stored.fontFamily === 'serif' || stored.fontFamily === 'sans' ? stored.fontFamily : 'auto';
+      return { fontSize: stored.fontSize!, lineHeight: stored.lineHeight!, fontFamily };
     }
   } catch {
     // Reading preferences are optional when browser storage is unavailable or malformed.
@@ -133,6 +135,7 @@ interface WorkspaceArticle {
 
 interface Props {
   workspaceId?: string;
+  workspaceStyle?: WorkspaceStyle;
   workspaceArticles?: WorkspaceArticle[];
   pageId: string;
   knownUpdatedAt?: number;
@@ -143,6 +146,9 @@ interface Props {
   /** Commenters get a "Comment" button on selected text. */
   canComment: boolean;
   dark: boolean;
+  hideAnnotations?: boolean;
+  onToggleHideAnnotations?: () => void;
+  onOpenComments?: () => void;
   onTitle?: (title: string) => void;
   onIcon?: (icon: string) => void;
   /** Notices from the page's room, e.g. `comments`, `history`, `files`. */
@@ -661,7 +667,7 @@ function snapshotProvider(doc: Y.Doc, pageId: string, getUpdatedAt: () => number
  * title and emoji are fields in the same document, so they sync like the
  * body. Mount with `key={pageId}` so each page gets a fresh connection.
  */
-export function PageEditor({ workspaceId, workspaceArticles, pageId, knownUpdatedAt, me, canEdit, canAdmin, canComment, dark, onTitle, onIcon, onMessage, onEditor, onComment, onError }: Props) {
+export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pageId, knownUpdatedAt, me, canEdit, canAdmin, canComment, dark, hideAnnotations, onToggleHideAnnotations, onOpenComments, onTitle, onIcon, onMessage, onEditor, onComment, onError }: Props) {
   const phone = useMediaQuery('(max-width: 48em)');
   // A guest (not signed in) reads a snapshot fetched over HTTP and opens no live connection, so they send
   // nothing to the room and never show up in anyone's list of who is on the page.
@@ -926,6 +932,14 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, knownUpdate
   }, [editor]);
 
   const editable = synced && canEdit && viewMode === 'edit' && (!oversize || !!canAdmin);
+  const readStats = useMemo(() => {
+    if (editable || !synced) return null;
+    const plain = doc.getXmlFragment('document-store').toString().replace(/<[^>]+>/g, ' ').trim();
+    const words = plain ? plain.split(/\s+/).length : 0;
+    if (words < 30) return null;
+    return { words, minutes: Math.max(1, Math.round(words / 220)) };
+  }, [editable, synced, doc]);
+  const fontOverrideClass = readingSettings.fontFamily === 'serif' ? ' is-font-serif' : readingSettings.fontFamily === 'sans' ? ' is-font-sans' : '';
 
   useEffect(() => {
     for (const sel of document.querySelectorAll('.page .bn-block-content[data-content-type="codeBlock"] select.code-language-select')) {
@@ -1203,6 +1217,12 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, knownUpdate
   }, [editor, scheduleAnchorSave]);
 
   useEffect(() => {
+    const existingLayer = document.querySelector<HTMLElement>('.editor-highlight-layer');
+    if (hideAnnotations) {
+      existingLayer?.replaceChildren();
+      window.dispatchEvent(new CustomEvent('cloud-doc-margin', { detail: 0 }));
+      return;
+    }
     const editorEl = document.querySelector<HTMLElement>(`.page .bn-editor`);
     if (!editorEl) return;
     // Overlays don't take the mouse (they'd block selecting text under a highlight), so
@@ -1302,7 +1322,7 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, knownUpdate
           overlay.dataset.threadId = comment.thread_id;
           overlay.dataset.commentId = comment.id;
           const imageBg = el && shape === 'highlight' ? `;box-shadow:inset 0 0 0 3px ${color}` : '';
-          overlay.style.cssText = `left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px;--highlight-color:${color}${shape === 'highlight' && !el ? `;background:${color}66` : imageBg}`;
+          overlay.style.cssText = `left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px;--highlight-color:${color}${shape === 'highlight' && !el ? `;background:${color}36` : imageBg}`;
           hitRects.push({ id: comment.id, left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom });
           fragment.appendChild(overlay);
         }
@@ -1318,8 +1338,8 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, knownUpdate
       const hideAll = !!column?.classList.contains('has-panel');
       const editorRect = editorEl.getBoundingClientRect();
       const contentRight = editorRect.right - (parseFloat(getComputedStyle(editorEl).paddingRight) || 0);
-      const left = showCards ? columnRect!.left + 14 : contentRight + 10;
-      const room = showCards ? columnRect!.width - 28 : 0;
+      const left = showCards ? columnRect!.left + 8 : contentRight + 10;
+      const room = showCards ? columnRect!.width - 16 : 0;
       const entries: { thread: string; commentId: string; top: number; height: number }[] = [];
       const seen = new Set<string>();
       for (const item of placed) {
@@ -1483,10 +1503,8 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, knownUpdate
     const repaint = () => schedule();
     const marksDrawn = () => requestAnimationFrame(() => { publishPositions(); schedule(); });
     window.addEventListener('cloud-doc-marks-drawn', marksDrawn);
-    // Layout has just changed when this runs and nothing has been drawn yet: paint now, not a frame later.
+    // Layout has just changed when this runs: find the highlights again, then tell the panel where they are.
     const observer = new ResizeObserver(() => {
-      paint();
-      // the text may have just arrived or been re-laid-out: find the highlights again, then tell the panel where they are
       schedule(true);
     });
     observer.observe(editorEl);
@@ -1518,7 +1536,7 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, knownUpdate
       layer.replaceChildren();
       margin.clear();
     };
-  }, [highlightComments, synced, activeThread, editor, scheduleAnchorSave, editable]);
+  }, [highlightComments, synced, activeThread, editor, scheduleAnchorSave, editable, hideAnnotations]);
 
   // Jump to a search result: find the matching occurrence in the page text, scroll to it and mark it.
   useEffect(() => {
@@ -1747,7 +1765,7 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, knownUpdate
 
   return (
     <div
-      className={`${synced || cacheReady ? 'page' : 'page is-loading'}${layout === 'article' ? ' is-article' : ''}`}
+      className={`${synced || cacheReady ? 'page' : 'page is-loading'}${layout === 'article' ? ' is-article' : ''}${!editable && synced ? ' is-reading' : ''}${fontOverrideClass}`}
       aria-busy={!synced && !cacheReady}
       onClick={handleCitationClick}
       onPasteCapture={(event) => {
@@ -1899,7 +1917,7 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, knownUpdate
         if (target instanceof HTMLElement && target.classList.contains('title')) setHistoryScope('meta');
         else if (target instanceof HTMLElement && target.closest('.bn-editor')) setHistoryScope('body');
       }}
-      style={layout === 'article' ? {
+      style={layout === 'article' || !editable ? {
         '--article-font-size': `${readingSettings.fontSize}px`,
         '--article-line-height': readingSettings.lineHeight,
       } as React.CSSProperties : undefined}
@@ -1909,6 +1927,9 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, knownUpdate
           <Loader size="md" />
           <Text size="sm" c="dimmed">{slow ? 'Still connecting… check your network' : 'Loading page…'}</Text>
         </div>
+      )}
+      {workspaceStyle?.banner && workspaceStyle.banner !== 'none' && (
+        <div className={`ws-banner ws-banner-${workspaceStyle.banner}`} aria-hidden="true" />
       )}
       <Group justify="space-between" className="page-bar">
         <span className={`live-pill${!synced ? ' is-connecting' : editable ? ' is-editing' : !guest ? ' is-reading' : ''}`}>
@@ -1988,7 +2009,7 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, knownUpdate
               </Popover.Dropdown>
             </Popover>
           )}
-          {layout === 'article' && (!canEdit || viewMode === 'read') && (
+          {(layout === 'article' || !canEdit || viewMode === 'read') && (
             <Popover opened={readingSettingsOpen} onChange={setReadingSettingsOpen} position="bottom-end" shadow="md" withinPortal>
               <Popover.Target>
                 <Tooltip label="Reading settings">
@@ -2015,6 +2036,20 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, knownUpdate
                       Reset
                     </Button>
                   </Group>
+                  <div>
+                    <Text size="xs" mb={6}>Typeface</Text>
+                    <SegmentedControl
+                      fullWidth
+                      size="xs"
+                      value={readingSettings.fontFamily}
+                      onChange={(fontFamily) => setReadingSettings((current) => ({ ...current, fontFamily: fontFamily as ReadingSettings['fontFamily'] }))}
+                      data={[
+                        { value: 'auto', label: 'Auto' },
+                        { value: 'serif', label: 'Serif' },
+                        { value: 'sans', label: 'Sans' },
+                      ]}
+                    />
+                  </div>
                   <div>
                     <Group justify="space-between" mb={4}>
                       <Text size="xs">Text size</Text>
@@ -2043,6 +2078,14 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, knownUpdate
                       onChange={(lineHeight) => setReadingSettings((current) => ({ ...current, lineHeight: Math.round(lineHeight * 10) / 10 }))}
                     />
                   </div>
+                  {onToggleHideAnnotations && (
+                    <Switch
+                      size="xs"
+                      label="Hide comments & highlights"
+                      checked={!!hideAnnotations}
+                      onChange={onToggleHideAnnotations}
+                    />
+                  )}
                   <Text size="xs" c="dimmed">Saved only in this browser.</Text>
                 </Stack>
               </Popover.Dropdown>
@@ -2142,6 +2185,46 @@ export function PageEditor({ workspaceId, workspaceArticles, pageId, knownUpdate
           }}
         />
       </div>
+      {(readStats || highlightComments.some((c) => c.id === c.thread_id)) && (() => {
+        const threadCount = new Set(highlightComments.map((c) => c.thread_id)).size;
+        return (
+          <div className="page-story-bar">
+            <div className="page-story-meta">
+              {readStats && (
+                <>
+                  <span>{readStats.minutes} min read</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{readStats.words.toLocaleString()} words</span>
+                </>
+              )}
+            </div>
+            <div className="page-story-actions">
+              {threadCount > 0 && onOpenComments && (
+                <button
+                  type="button"
+                  className="story-bar-btn"
+                  aria-label={`${threadCount} comment thread${threadCount === 1 ? '' : 's'}`}
+                  onClick={onOpenComments}
+                >
+                  <IconMessageCircle size={15} stroke={1.8} />
+                  <span>{threadCount}</span>
+                </button>
+              )}
+              {onToggleHideAnnotations && (threadCount > 0 || !editable) && (
+                <button
+                  type="button"
+                  className={`story-bar-btn${hideAnnotations ? ' is-off' : ' is-on'}`}
+                  aria-label={hideAnnotations ? 'Show story annotations' : 'Hide story annotations'}
+                  onClick={onToggleHideAnnotations}
+                >
+                  {hideAnnotations ? <IconEyeOff size={15} stroke={1.8} /> : <IconHighlight size={15} stroke={1.8} />}
+                  <span>{hideAnnotations ? 'Clean read' : 'Highlights on'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
       <PageContext.Provider value={{ pageId, canComment: canComment && !!onComment }}>
       <BlockNoteView editor={editor} theme={dark ? 'dark' : 'light'} editable={editable} formattingToolbar={false} slashMenu={false}>
         {editable && <FormattingToolbarController formattingToolbar={toolbar} />}

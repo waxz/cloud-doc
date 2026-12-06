@@ -6,10 +6,12 @@ import { MantineProvider, createTheme } from '@mantine/core';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 
+const SITE_FONT = "'Charter', 'Source Serif 4', Georgia, 'Iowan Old Style', Cambria, 'Noto Serif', serif";
+
 const theme = createTheme({
-  fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+  fontFamily: SITE_FONT,
   headings: {
-    fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+    fontFamily: SITE_FONT,
     fontWeight: '650',
   },
   primaryColor: 'blue',

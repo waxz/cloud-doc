@@ -38,6 +38,7 @@ import {
   IconSearch,
   IconSelector,
   IconSettings,
+  IconShare,
   IconShieldLock,
   IconSun,
   IconUsersGroup,
@@ -46,6 +47,7 @@ import {
 import { DeletePageDialog } from './DeletePageDialog';
 import { WorkspaceForm } from './WorkspaceForm';
 import { AdminPanel, Loading, OnceOpened, PageView, ProjectSettings, UserSettings, WorkspaceFiles, WorkspaceSettings } from './lazy';
+import { ShareDialog } from './ShareDialog';
 import { getFavorites, requestFind } from './util';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, atLeast, type DeletePreview, type Me, type Page, type Project, type SearchHit, type SearchResult, type Workspace } from './api';
@@ -145,6 +147,7 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
   const [wsSettings, setWsSettings] = useState(false);
   const [graphOpen, setGraphOpen] = useState(false);
   const [projectDialog, setProjectDialog] = useState<{ project: Project | null } | null>(null);
+  const [shareProject, setShareProject] = useState<Project | null>(null);
   const [newWorkspace, setNewWorkspace] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
   useEffect(() => {
@@ -477,7 +480,7 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
           <TextInput
             mt={6}
             size="sm"
-            placeholder={searchMode === 'titles' ? 'Find a page by title  (Ctrl K)' : searchMode === 'comments' ? 'Search comments & discussion  (Ctrl K)' : searchMode === 'pages' ? 'Search articles  (Ctrl K)' : 'Search workspace  (Ctrl K)'}
+            placeholder={searchMode === 'titles' ? 'Find a page by title' : searchMode === 'comments' ? 'Search comments' : searchMode === 'pages' ? 'Search articles' : 'Search workspace'}
             ref={searchInput}
             leftSection={<IconSearch size={15} />}
             value={query}
@@ -530,7 +533,7 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
                         <span className="hit-before">…{m.before}</span><mark>{m.text}</mark><span className="hit-after">{m.after}…</span>
                       </div>
                     )) : (
-                      <div className="hit-snippet" dangerouslySetInnerHTML={{ __html: escapeSnippet(h.snippet) }} />
+                      <div className="hit-snippet">{renderSnippet(h.snippet)}</div>
                     )}
                   </div>
                 ) : (
@@ -602,6 +605,13 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
                     {collapsed[project.id] && <Text size="xs" c="dimmed">({(pages[project.id] ?? []).length})</Text>}
                   </UnstyledButton>
                   <Group gap={0} wrap="nowrap" className="project-actions">
+                    {atLeast(project.role, 'editor') && (
+                      <Tooltip label="Share project">
+                        <ActionIcon size="sm" variant="subtle" color="gray" onClick={() => setShareProject(project)} aria-label={`Share ${project.name}`}>
+                          <IconShare size={13} />
+                        </ActionIcon>
+                      </Tooltip>
+                    )}
                     {atLeast(project.role, 'admin') && (
                       <Tooltip label="Project settings">
                         <ActionIcon size="sm" variant="subtle" color="gray" onClick={() => setProjectDialog({ project })} aria-label={`Settings for ${project.name}`}>
@@ -685,12 +695,13 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
           </Menu>
         </AppShell.Section>
       </AppShell.Navbar>
-      <AppShell.Main className="main">
+      <AppShell.Main className={`main${workspace.style?.background && workspace.style.background !== 'default' ? ` ws-bg-${workspace.style.background}` : ''}`}>
         {pageId ? (
           <Loading>
           <PageView
             key={pageId}
             workspaceId={wid}
+            workspaceStyle={workspace.style}
             workspaceArticles={workspaceArticles}
             pageId={pageId}
             knownUpdatedAt={currentPageUpdatedAt}
@@ -836,6 +847,16 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
         onError={onError}
       />
       </OnceOpened>
+      {shareProject && (
+        <ShareDialog
+          scope={{ kind: 'project', id: shareProject.id, name: shareProject.name }}
+          workspaceId={wid}
+          opened={!!shareProject}
+          canShareEdit={atLeast(shareProject.role, 'admin')}
+          onClose={() => setShareProject(null)}
+          onError={onError}
+        />
+      )}
       <NewWorkspace
         opened={newWorkspace}
         onClose={() => setNewWorkspace(false)}
@@ -930,12 +951,16 @@ export function NewWorkspace({
   );
 }
 
-/** Escapes snippet text but keeps the <mark> highlights FTS5 inserted. */
-function escapeSnippet(s: string): string {
-  return s
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/&lt;mark&gt;/g, '<mark>')
-    .replace(/&lt;\/mark&gt;/g, '</mark>');
+/** Renders FTS5 <mark> highlights cleanly as JSX without dangerouslySetInnerHTML. */
+function renderSnippet(s: string) {
+  const parts = s.split(/(<mark>|<\/mark>)/);
+  const out = [];
+  let marked = false;
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i]!;
+    if (p === '<mark>') marked = true;
+    else if (p === '</mark>') marked = false;
+    else if (p) out.push(marked ? <mark key={i}>{p}</mark> : p);
+  }
+  return out;
 }

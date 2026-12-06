@@ -290,7 +290,13 @@ export async function handleMcp(req: Request, env: Env, user: User | null, token
   if (!user || !tokenId) return json({ error: 'a valid bearer token is required' }, 401, { 'www-authenticate': 'Bearer' });
   if (req.method !== 'POST') return json({ error: 'use POST for MCP requests' }, 405, { allow: 'POST' });
   const origin = req.headers.get('origin');
-  if (origin && new URL(origin).origin !== new URL(req.url).origin) return json({ error: 'origin not allowed' }, 403);
+  if (origin) {
+    try {
+      if (new URL(origin).origin !== new URL(req.url).origin) return json({ error: 'origin not allowed' }, 403);
+    } catch {
+      return json({ error: 'origin not allowed' }, 403);
+    }
+  }
   if (!(req.headers.get('content-type') ?? '').toLowerCase().startsWith('application/json')) {
     return json({ error: 'content-type must be application/json' }, 415);
   }
@@ -314,7 +320,12 @@ export async function handleMcp(req: Request, env: Env, user: User | null, token
     return rpcError(null, -32600, 'Invalid Request');
   }
   if (message.method === 'initialize') {
-    const params = object(message.params ?? {});
+    let params: Record<string, unknown>;
+    try {
+      params = object(message.params ?? {});
+    } catch {
+      return rpcError(message.id, -32602, 'Invalid params');
+    }
     const requested = params.protocolVersion;
     return json({
       jsonrpc: '2.0',
@@ -335,7 +346,10 @@ export async function handleMcp(req: Request, env: Env, user: User | null, token
       const params = object(message.params);
       const name = requiredString(params, 'name', 100);
       const result = await callTool(env, user, name, params.arguments);
-      await env.DB.prepare('UPDATE mcp_tokens SET last_used_at = ? WHERE id = ?').bind(Date.now(), tokenId).run();
+      const now = Date.now();
+      await env.DB.prepare('UPDATE mcp_tokens SET last_used_at = ? WHERE id = ? AND (last_used_at IS NULL OR last_used_at < ?)')
+        .bind(now, tokenId, now - 5 * 60_000)
+        .run();
       return json({ jsonrpc: '2.0', id: message.id, result: toolResult(result) }, 200, { 'mcp-protocol-version': PROTOCOL_VERSION });
     } catch (error) {
       const messageText = error instanceof HttpError ? error.message : 'tool call failed';

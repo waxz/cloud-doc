@@ -102,6 +102,8 @@ export class PageRoom extends YServer<Env> {
   private isCold = false;
   /** Last `doc_bytes` written to D1 so minor edits skip redundant D1 updates. */
   private lastReportedBytes = -1;
+  /** Serializes persist/offload mutations so debounced saves, final saves, and offloads cannot interleave. */
+  private persistChain: Promise<void> = Promise.resolve();
 
   onConnect(conn: Connection<ConnState>, ctx: ConnectionContext): void | Promise<void> {
     const role = ctx.request.headers.get(ROLE_HEADER) as Role | null;
@@ -164,6 +166,7 @@ export class PageRoom extends YServer<Env> {
   onMessage(conn: Connection, message: string | ArrayBuffer | ArrayBufferView): void | Promise<void> {
     if (typeof message !== 'string') {
       const size = message.byteLength;
+      if (size === 0) return;
       if (size > MAX_MESSAGE_BYTES) return void conn.close(4413, 'message too large');
       const first = message instanceof ArrayBuffer ? new Uint8Array(message)[0] : new Uint8Array(message.buffer, message.byteOffset, 1)[0];
       const now = Date.now();
@@ -262,14 +265,12 @@ export class PageRoom extends YServer<Env> {
       if (cold?.cold_storage_id && cold.cold_key) {
         useStorageKey(this.env.STORAGE_KEY);
         const s = await storageById(this.env, cold.cold_storage_id);
-        if (s) {
-          const res = await storageClient(this.env, s).get(cold.cold_key).catch(() => null);
-          if (res?.ok) {
-            Y.applyUpdate(this.document, new Uint8Array(await res.arrayBuffer()));
-            this.isCold = true;
-            this.lastReportedBytes = cold.doc_bytes ?? 0;
-          }
-        }
+        if (!s) throw new Error('cold storage backend not found');
+        const res = await storageClient(this.env, s).get(cold.cold_key);
+        if (!res.ok) throw new Error(`cold page fetch failed (${res.status})`);
+        Y.applyUpdate(this.document, new Uint8Array(await res.arrayBuffer()));
+        this.isCold = true;
+        this.lastReportedBytes = cold.doc_bytes ?? 0;
       }
     } else {
       this.lastReportedBytes = baseBytes + updateBytes;
@@ -283,8 +284,19 @@ export class PageRoom extends YServer<Env> {
 
   /** The throttled index/refs work runs from an alarm when a body edit had to wait. */
   async onAlarm(): Promise<void> {
+    if (this.deleted) return;
     this.ensureTables();
     await this.reindex(true);
+  }
+
+  /** Serializes saves so concurrent debounce, disconnect, and offload steps never race. */
+  private persist(force: boolean): Promise<void> {
+    const run = this.persistChain.then(
+      () => this.persistInner(force),
+      () => this.persistInner(force)
+    );
+    this.persistChain = run.catch(() => undefined);
+    return run;
   }
 
   /**
@@ -292,7 +304,7 @@ export class PageRoom extends YServer<Env> {
    * (title, search text, file references) and the history. `force` skips the D1 throttle.
    * Saves are triggered by document edits only; unchanged state writes nothing.
    */
-  private async persist(force: boolean): Promise<void> {
+  private async persistInner(force: boolean): Promise<void> {
     if (this.deleted) return; // a save still pending when the page was deleted must not bring it back
     this.ensureTables();
     const saved = (this.persisted ??= { sv: new Uint8Array([0]), hash: '', baseBytes: 0, updateBytes: 0, updateRows: 0 });
@@ -394,9 +406,9 @@ export class PageRoom extends YServer<Env> {
     if (indexChanged && !throttleFts) {
       await this.env.DB.batch([
         this.env.DB.prepare('UPDATE pages SET title = ?, icon = ?, graph_json = ?, updated_at = ? WHERE id = ?').bind(title, icon, graphJson, Date.now(), this.name),
-        this.env.DB.prepare('DELETE FROM pages_fts WHERE page_id = ?').bind(this.name),
+        this.env.DB.prepare('DELETE FROM pages_fts WHERE rowid = (SELECT rowid FROM pages WHERE id = ?)').bind(this.name),
         this.env.DB.prepare(
-          'INSERT INTO pages_fts (page_id, project_id, title, body) SELECT id, project_id, ?, ? FROM pages WHERE id = ?'
+          'INSERT INTO pages_fts (rowid, page_id, project_id, title, body) SELECT rowid, id, project_id, ?, ? FROM pages WHERE id = ?'
         ).bind(title, body, this.name),
       ]);
       this.setKv('indexed_sig', sig);
@@ -420,12 +432,14 @@ export class PageRoom extends YServer<Env> {
     // if rate-limited, keep `sync_dirty = '1'` and schedule an alarm so trailing edits flush safely.
     const wantSync = syncDirty || (indexChanged && !throttleFts) || (graphChanged && !throttleFts) || force;
     if (wantSync) {
-      const synced = await syncPageDocToStorage(this.env, this.name, Y.encodeStateAsUpdate(this.document)).catch(() => false);
-      if (synced) {
+      const status = await syncPageDocToStorage(this.env, this.name, Y.encodeStateAsUpdate(this.document)).catch(() => 'error' as const);
+      if (status === 'synced' || status === 'no_storage' || status === 'missing_page') {
         this.setKv('sync_dirty', '0');
       } else {
         this.setKv('sync_dirty', '1');
-        if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + SYNC_DOC_COOLDOWN_MS);
+        if (status === 'rate_limited' && (await this.ctx.storage.getAlarm()) === null) {
+          await this.ctx.storage.setAlarm(Date.now() + SYNC_DOC_COOLDOWN_MS);
+        }
       }
       if (renamed || refsChanged) {
         const wid = await workspaceOfPage(this.env, this.name).catch(() => '');
@@ -591,22 +605,32 @@ export class PageRoom extends YServer<Env> {
         return new Response(Y.encodeStateAsUpdate(this.document) as Uint8Array<ArrayBuffer>, { headers: { 'content-type': 'application/octet-stream' } });
       }
       if (request.method === 'PUT' && path === '/load') {
-        const bytes = new Uint8Array(await request.arrayBuffer());
-        if (bytes.byteLength > MAX_STATE_BYTES) throw new HttpError(413, 'page is too large to import');
-        // An import (`wid` = the new workspace) or cross-project copy (`x-rewrite`) points file and page links at their new ids.
+        const raw = new Uint8Array(await request.arrayBuffer());
+        // An import (`wid` = the new workspace) or cross-project copy points file and page links at their new ids.
         const url = new URL(request.url);
         const wid = url.searchParams.get('wid');
         const old = url.searchParams.get('old');
-        const rewriteHeader = request.headers.get('x-rewrite');
-        if (rewriteHeader) {
-          const rw = JSON.parse(rewriteHeader) as {
-            fileMap?: Record<string, string>;
-            pageMap?: Record<string, string>;
-            oldWid?: string;
-            newWid?: string;
-            oldPageId?: string;
-            title?: string;
-          };
+        let bytes = raw;
+        let rw: {
+          fileMap?: Record<string, string>;
+          pageMap?: Record<string, string>;
+          oldWid?: string;
+          newWid?: string;
+          oldPageId?: string;
+          title?: string;
+        } | null = null;
+        if (request.headers.get('content-type') === 'application/vnd.cloud-doc.load') {
+          if (raw.byteLength < 4) throw new HttpError(400, 'invalid load payload');
+          const rwLen = new DataView(raw.buffer, raw.byteOffset, raw.byteLength).getUint32(0, false);
+          if (rwLen > raw.byteLength - 4) throw new HttpError(400, 'invalid framed rewrite payload');
+          rw = JSON.parse(new TextDecoder().decode(raw.subarray(4, 4 + rwLen)));
+          bytes = raw.subarray(4 + rwLen);
+        } else {
+          const rewriteHeader = request.headers.get('x-rewrite');
+          if (rewriteHeader) rw = JSON.parse(rewriteHeader);
+        }
+        if (bytes.byteLength > MAX_STATE_BYTES) throw new HttpError(413, 'page is too large to import');
+        if (rw) {
           const scratch = new Y.Doc();
           try {
             Y.applyUpdate(scratch, bytes);
@@ -732,6 +756,8 @@ export class PageRoom extends YServer<Env> {
         return new Response(null, { status: 204 });
       }
       if (request.method === 'POST' && path === '/offload') {
+        await this.persistChain.catch(() => undefined);
+        if (this.isCold) return json({ offloaded: false, reason: 'already_cold' });
         if ([...this.getConnections()].length > 0) return json({ offloaded: false, reason: 'active_connections' });
         const wid = await workspaceOfPage(this.env, this.name).catch(() => '');
         if (!wid) return json({ offloaded: false, reason: 'missing_page' });
@@ -739,20 +765,22 @@ export class PageRoom extends YServer<Env> {
         if (!storage) return json({ offloaded: false, reason: 'no_storage' });
         this.ensureTables();
         await this.reindex(true);
+        if ([...this.getConnections()].length > 0) return json({ offloaded: false, reason: 'active_connections' });
         const state = Y.encodeStateAsUpdate(this.document) as Uint8Array<ArrayBuffer>;
         const key = pageDocKey(wid, this.name);
         await storageClient(this.env, storage).put(key, state, 'application/octet-stream', String(state.byteLength));
+        await this.env.DB.prepare(
+          'UPDATE pages SET doc_bytes = ?, cold_storage_id = ?, cold_key = ?, cold_at = ? WHERE id = ?'
+        ).bind(state.byteLength, storage.id, key, Date.now(), this.name).run();
         this.ctx.storage.transactionSync(() => {
           this.exec('DELETE FROM doc_chunks');
           this.exec('DELETE FROM doc_updates');
         });
+        await this.ctx.storage.deleteAlarm();
         this.isCold = true;
         this.lastReportedBytes = state.byteLength;
         this.persisted = { sv: Y.encodeStateVector(this.document), hash: this.stateVector(), baseBytes: 0, updateBytes: 0, updateRows: 0 };
         this.setKv('sync_dirty', '0');
-        await this.env.DB.prepare(
-          'UPDATE pages SET doc_bytes = ?, cold_storage_id = ?, cold_key = ?, cold_at = ? WHERE id = ?'
-        ).bind(state.byteLength, storage.id, key, Date.now(), this.name).run();
         return json({ offloaded: true, bytes: state.byteLength, key });
       }
       if (request.method === 'POST' && path === '/notify') {

@@ -151,6 +151,12 @@ route('POST', '/api/todos', (r, e, u) => pages.addTodo(r, e, u));
 route('PATCH', '/api/todos/:t', (r, e, u, [id]) => pages.updateTodo(r, e, u, id!));
 route('GET', '/api/pages/:id/shares', (r, e, u, [id]) => pages.listShares(r, e, u, id!));
 route('POST', '/api/pages/:id/shares', (r, e, u, [id]) => pages.createShare(r, e, u, id!));
+route('PATCH', '/api/pages/:id/share-role', (r, e, u, [id]) => pages.setPageShareRole(r, e, u, id!));
+route('GET', '/api/projects/:p/shares', (r, e, u, [p]) => pages.listProjectShares(e, u, p!));
+route('POST', '/api/projects/:p/shares', (r, e, u, [p]) => pages.createScopedShare(r, e, u, 'project', p!));
+route('GET', '/api/workspaces/:w/shares', (r, e, u, [w]) => pages.listWorkspaceShares(e, u, w!));
+route('POST', '/api/workspaces/:w/shares', (r, e, u, [w]) => pages.createScopedShare(r, e, u, 'workspace', w!));
+route('PATCH', '/api/shares/:t', (r, e, u, [t]) => pages.updateShare(r, e, u, t!));
 route('DELETE', '/api/shares/:t', (r, e, u, [t]) => pages.deleteShare(r, e, u, t!));
 route('GET', '/api/share/:t', (r, e, u, [t]) => pages.openShare(e, u, t!));
 
@@ -214,11 +220,18 @@ export default {
       } else {
         res = json({ error: 'not found' }, 404);
         for (const [method, re, handler] of routes) {
-          const m = re.exec(p);
-          if (m && (req.method === method || (method === 'GET' && req.method === 'HEAD'))) {
-            res = await handler(req, env, user, m.slice(1).map(decodeURIComponent), url);
-            break;
-          }
+            const m = re.exec(p);
+            if (m && (req.method === method || (method === 'GET' && req.method === 'HEAD'))) {
+              let params: string[];
+              try {
+                params = m.slice(1).map(decodeURIComponent);
+              } catch {
+                res = json({ error: 'invalid URL encoding' }, 400);
+                break;
+              }
+              res = await handler(req, env, user, params, url);
+              break;
+            }
         }
       }
     } catch (err) {
@@ -230,10 +243,10 @@ export default {
     }
     if (p === '/mcp' || p.startsWith('/api/') || p.startsWith('/parties/')) {
       // Private data must not be kept by caches or sniffed into another type.
-      if (res.status !== 101 && !res.headers.has('cache-control')) {
+      if (res.status !== 101 && (!res.headers.has('cache-control') || !res.headers.has('x-content-type-options'))) {
         res = new Response(res.body, res);
-        res.headers.set('cache-control', 'no-store');
-        res.headers.set('x-content-type-options', 'nosniff');
+        if (!res.headers.has('cache-control')) res.headers.set('cache-control', 'no-store');
+        if (!res.headers.has('x-content-type-options')) res.headers.set('x-content-type-options', 'nosniff');
       }
       recordUsage(user, req, res);
       ctx.waitUntil(flushUsage(env));

@@ -12,6 +12,7 @@ fs.mkdirSync(SHOTS, { recursive: true });
 require('node:child_process').execFileSync('node', ['scripts/check-browsers.mjs'], { stdio: 'inherit' });
 const run = Date.now().toString(36);
 const opened = []; // pages, for a screenshot of each when something fails
+const errors = [];
 
 (async () => {
   const { startWebDav } = await import('./webdav-server.mjs');
@@ -20,7 +21,6 @@ const opened = []; // pages, for a screenshot of each when something fails
 
   // CHROMIUM_PATH: use an existing Chromium instead of Playwright's download.
   const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
-  const errors = [];
   const ctx = async (label, options = { viewport: { width: 1280, height: 820 } }) => {
     const c = await browser.newContext(options);
     await c.grantPermissions(['clipboard-read', 'clipboard-write']);
@@ -200,6 +200,10 @@ const opened = []; // pages, for a screenshot of each when something fails
   await alice.getByText('Article', { exact: true }).click();
   await alice.locator('.page-bar').getByText('Read', { exact: true }).click();
   await btn(alice, 'Reading settings').click();
+  await alice.getByText('Sans', { exact: true }).click();
+  await alice.waitForFunction(() => document.querySelector('.page.is-article')?.classList.contains('is-font-sans'));
+  await btn(alice, 'Reset').click();
+  await alice.waitForFunction(() => !document.querySelector('.page.is-article')?.classList.contains('is-font-sans'));
   const textSize = alice.getByRole('slider', { name: 'Reading text size' });
   await textSize.focus();
   await textSize.press('End');
@@ -266,6 +270,7 @@ const opened = []; // pages, for a screenshot of each when something fails
   await bob.getByLabel(/^Name/).fill('Bob');
   await bob.getByRole('textbox', { name: 'Password' }).fill('correct horse battery');
   await btn(bob, 'Create account').click();
+  await bob.getByRole('heading', { name: 'Create your account' }).waitFor({ state: 'detached', timeout: 10000 });
   // Registering doesn't join a workspace: Alice adds Bob, then his sidebar fills in.
   await alice.getByRole('button', { name: 'Workspace settings' }).click();
   await alice.getByRole('combobox', { name: 'Add registered member' }).fill('Bob');
@@ -1225,7 +1230,80 @@ const opened = []; // pages, for a screenshot of each when something fails
     await recoverPage.getByText(/expired or was already used/).waitFor({ timeout: 5000 });
     await recoverCtx.close();
 
-    console.log('✓ edit toolbar z-index/tools, remote URL download, image comments, code block hover/link conversion, Markdown edit modal, HTML table image paste, table cell latex/image/list, sidebar background tasks, margin brief card expand, offset comment jump, @mentions, and link password recovery');
+    // 10. Hide comments & highlights toggle (Medium look + visual zero-shift check), workspace appearance controls, document-level permissions across share links, and shared left-panel hide button
+    await shot(alice, 'medium-panel-open');
+    const titleXPanelOpen = await alice.locator('.title').evaluate((e) => Math.round(e.getBoundingClientRect().left));
+    await alice.locator('.side-panel button[aria-label="Close panel"]').click();
+    await alice.locator('.editor-comment-highlight-overlay').first().waitFor({ timeout: 8000 });
+    await alice.locator('.comment-brief').first().waitFor({ timeout: 8000 });
+    const titleXNotesOn = await alice.locator('.title').evaluate((e) => Math.round(e.getBoundingClientRect().left));
+    assert.equal(titleXNotesOn, titleXPanelOpen, `center title stays aligned when closing side panel (${titleXPanelOpen} vs ${titleXNotesOn})`);
+    await shot(alice, 'medium-notes-on');
+    await btn(alice, 'Hide comments & highlights').click();
+    await alice.waitForFunction(() => document.querySelector('.page-layout')?.classList.contains('hide-annotations'));
+    assert.equal(await alice.locator('.editor-comment-highlight-overlay').count(), 0, 'highlight overlays hidden when toggle is on');
+    const titleXNotesOff = await alice.locator('.title').evaluate((e) => Math.round(e.getBoundingClientRect().left));
+    assert.equal(titleXNotesOff, titleXNotesOn, `center title stays aligned when hiding comments (${titleXNotesOn} vs ${titleXNotesOff})`);
+    await shot(alice, 'medium-notes-off');
+    await btn(alice, 'Show comments & highlights').click();
+    await alice.locator('.editor-comment-highlight-overlay').first().waitFor({ timeout: 8000 });
+
+    // Workspace Appearance controls: font, margin, banner, background
+    await btn(alice, 'Workspace settings').click();
+    const wsDlg = alice.getByRole('dialog', { name: 'Workspace settings' });
+    await wsDlg.waitFor();
+    await wsDlg.locator('[aria-label="Workspace font"]').getByText('Sans', { exact: true }).click();
+    await wsDlg.locator('[aria-label="Workspace margin"]').getByText('Narrow', { exact: true }).click();
+    await wsDlg.getByLabel('Banner').click();
+    await alice.getByRole('option', { name: 'Accent tint' }).click();
+    await wsDlg.locator('[aria-label="Workspace background"]').getByText('Warm', { exact: true }).click();
+    await alice.waitForFunction(() => {
+      const main = document.querySelector('.main');
+      const layout = document.querySelector('.page-layout');
+      return main?.classList.contains('ws-bg-warm') && layout?.classList.contains('ws-font-sans') && layout?.classList.contains('ws-margin-narrow') && !!document.querySelector('.ws-banner-tint');
+    });
+    // Reset workspace style back cleanly to universal serif default
+    await wsDlg.locator('[aria-label="Workspace font"]').getByText('Serif', { exact: true }).click();
+    await wsDlg.locator('[aria-label="Workspace margin"]').getByText('Medium', { exact: true }).click();
+    await wsDlg.getByLabel('Banner').click();
+    await alice.getByRole('option', { name: 'None' }).click();
+    await wsDlg.locator('[aria-label="Workspace background"]').getByText('Default', { exact: true }).click();
+    await alice.keyboard.press('Escape');
+
+    // Per-document permissions belong to the document (not individual share URLs) + shared view sidebar hide button
+    await alice.locator('.project-head').first().hover();
+    await btn(alice, 'Share General').click();
+    const projShareDlg = alice.getByRole('dialog', { name: /^Share project:/ });
+    await projShareDlg.waitFor();
+    await btn(projShareDlg, 'Per-document permissions').click();
+    const companionRow = projShareDlg.locator('.share-doc-row', { hasText: 'Cited Companion' }).first();
+    await companionRow.waitFor({ timeout: 5000 });
+    await companionRow.getByRole('combobox').click();
+    await alice.getByRole('option', { name: 'No access (hide)' }).click();
+    // Create two separate share links — both must honor Cited Companion = No access
+    await btn(projShareDlg, 'Create link').click();
+    await projShareDlg.locator('input[value^="http"]').first().waitFor({ timeout: 5000 });
+    await btn(projShareDlg, 'Create link').click();
+    await projShareDlg.waitForFunction(() => document.querySelectorAll('.mantine-Modal-content input[value^="http"]').length >= 2);
+    const projShareUrl = await projShareDlg.locator('input[value^="http"]').first().inputValue();
+    await alice.keyboard.press('Escape');
+
+    const projVisitorCtx = await browser.newContext({ viewport: { width: 1280, height: 820 } });
+    const projVisitor = await projVisitorCtx.newPage();
+    projVisitor.on('pageerror', (e) => errors.push(`projVisitor: ${e.message}`));
+    await projVisitor.goto(projShareUrl);
+    await projVisitor.locator('.shared-tree').waitFor({ timeout: 8000 });
+    assert.equal(await projVisitor.locator('.shared-tree .tree-row', { hasText: 'Cited Companion' }).count(), 0, 'hidden document omitted from shared project tree');
+    assert.ok((await projVisitor.locator('.shared-tree .tree-row', { hasText: 'Transfer Note' }).count()) >= 1, 'other project documents remain accessible');
+    await shot(projVisitor, 'shared-panel-open');
+    await btn(projVisitor, 'Hide sidebar').click();
+    assert.equal(await projVisitor.locator('.shared-tree').count(), 0, 'shared left sidebar hidden cleanly');
+    await shot(projVisitor, 'shared-panel-hidden');
+    await btn(projVisitor, 'Show sidebar').click();
+    await projVisitor.locator('.shared-tree').waitFor({ timeout: 5000 });
+    await projVisitorCtx.close();
+
+    console.log('✓ edit toolbar z-index/tools, remote URL download, image comments, code block hover/link conversion, Markdown edit modal, HTML table image paste, table cell latex/image/list, sidebar background tasks, margin brief card expand, offset comment jump, @mentions, link password recovery, hide annotations, workspace appearance styles, document share perms across URLs, and shared sidebar toggle');
   } finally {
     remoteSrv.close();
   }
@@ -1237,6 +1315,7 @@ const opened = []; // pages, for a screenshot of each when something fails
   await browser.close();
 })().catch(async (e) => {
   console.error('FAILED:', e.message.split('\n').slice(0, 8).join('\n'));
+  if (errors.length) console.error('PAGE ERRORS:', errors);
   for (const [label, p] of opened) await p.screenshot({ path: `${SHOTS}/failed-${label}.png` }).catch((err) => console.error(`shot ${label}:`, err.message));
   process.exit(1);
 });

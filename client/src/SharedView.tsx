@@ -1,7 +1,7 @@
-import { Alert, Burger, Button, Drawer, Loader, Text } from '@mantine/core';
+import { ActionIcon, Alert, Badge, Burger, Button, Drawer, Group, Loader, Text, Tooltip } from '@mantine/core';
 import { useDisclosure, useMediaQuery } from '@mantine/hooks';
-import { IconFileText } from '@tabler/icons-react';
-import { useCallback, useEffect, useState } from 'react';
+import { IconFileText, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand } from '@tabler/icons-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, atLeast, type Me, type OpenedShare, ROLE_LABEL } from './api';
 import { Loading, PageView } from './lazy';
 import { href, navigate } from './route';
@@ -16,10 +16,25 @@ interface Props {
   onError: (message: string) => void;
 }
 
-/** A page (and maybe its subpages) opened through a share link. */
+/** A page, project, or workspace opened through a share link. */
 export function SharedView({ token, pageId, me, dark, onSignIn, onError }: Props) {
   const phone = useMediaQuery('(max-width: 48em)');
   const [treeOpen, nav] = useDisclosure(false);
+  const [treeHidden, setTreeHidden] = useState(() => {
+    try {
+      return localStorage.getItem('cloud-doc-shared-nav-hidden') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const hideTree = useCallback((hidden: boolean) => {
+    setTreeHidden(hidden);
+    try {
+      localStorage.setItem('cloud-doc-shared-nav-hidden', hidden ? '1' : '0');
+    } catch {
+      // Optional UI preference
+    }
+  }, []);
   const [share, setShare] = useState<OpenedShare | null>(null);
   const [failed, setFailed] = useState('');
 
@@ -32,6 +47,8 @@ export function SharedView({ token, pageId, me, dark, onSignIn, onError }: Props
     []
   );
 
+  const visibleIds = useMemo(() => new Set(share?.pages.map((p) => p.id) ?? []), [share]);
+
   if (failed) {
     return (
       <div className="empty">
@@ -42,48 +59,124 @@ export function SharedView({ token, pageId, me, dark, onSignIn, onError }: Props
   if (!share) return <Loader m="xl" size="sm" />;
   const current = pageId ?? share.rootPageId;
 
-  const tree = (parentId: string | null, depth: number): React.ReactNode =>
-    share.pages
-      .filter((p) => (parentId === null ? p.id === share.rootPageId : p.parent_id === parentId))
-      .map((p) => (
-        <div key={p.id}>
-          <div className={p.id === current ? 'tree-row active' : 'tree-row'} style={{ paddingLeft: 8 + depth * 16 }} onClick={() => { navigate(href.share(token, p.id)); nav.close(); }}>
-            <span className="tree-icon">{p.icon || <IconFileText size={16} stroke={1.6} />}</span>
-            <span className="tree-title">{p.title || 'Untitled'}</span>
-          </div>
-          {tree(p.id, depth + 1)}
+  const renderPages = (items: OpenedShare['pages'], parentId: string | null, depth: number): React.ReactNode => {
+    const rootsForParent = items.filter((p) =>
+      parentId === null
+        ? share.scopeType === 'page'
+          ? p.id === share.rootPageId || (!p.parent_id && p.id !== share.rootPageId) || (p.parent_id !== null && !visibleIds.has(p.parent_id))
+          : !p.parent_id || !visibleIds.has(p.parent_id)
+        : p.parent_id === parentId
+    );
+    return rootsForParent.map((p) => (
+      <div key={p.id}>
+        <div
+          className={p.id === current ? 'tree-row active' : 'tree-row'}
+          style={{ paddingLeft: 8 + depth * 16 }}
+          onClick={() => {
+            navigate(href.share(token, p.id));
+            nav.close();
+          }}
+        >
+          <span className="tree-icon">{p.icon || <IconFileText size={16} stroke={1.6} />}</span>
+          <span className="tree-title">{p.title || 'Untitled'}</span>
+          {p.shareRole && p.shareRole !== share.role && (
+            <Badge size="xs" variant="light" color="gray" mr={4} style={{ flex: 'none' }}>
+              {ROLE_LABEL[p.shareRole].replace('Can ', '')}
+            </Badge>
+          )}
         </div>
-      ));
+        {renderPages(items, p.id, depth + 1)}
+      </div>
+    ));
+  };
 
-  const hasTree = share.pages.length > 1;
+  const renderTree = () => {
+    if (share.scopeType === 'workspace' && share.projects?.length) {
+      return (
+        <>
+          {share.projects.map((proj) => {
+            const projPages = share.pages.filter((p) => p.project_id === proj.id);
+            if (!projPages.length) return null;
+            return (
+              <div key={proj.id} className="project">
+                <Text size="xs" fw={600} c="dimmed" tt="uppercase" px={8} pb={4} truncate="end">
+                  {proj.name}
+                </Text>
+                {renderPages(projPages, null, 0)}
+              </div>
+            );
+          })}
+        </>
+      );
+    }
+    return renderPages(share.pages, null, 0);
+  };
+
+  const hasTree = share.pages.length > 1 || share.scopeType !== 'page';
+  const showInteractivePrompt = !me && (share.hasInteractiveRole || atLeast(share.linkRole, 'commenter'));
+  const bgClass = share.workspaceStyle?.background && share.workspaceStyle.background !== 'default' ? ` ws-bg-${share.workspaceStyle.background}` : '';
+  const leading =
+    hasTree && phone ? (
+      <Burger opened={treeOpen} onClick={nav.toggle} size="sm" aria-label="Pages" />
+    ) : hasTree && !phone && treeHidden ? (
+      <Tooltip label="Show sidebar">
+        <ActionIcon variant="subtle" color="gray" size="md" aria-label="Show sidebar" onClick={() => hideTree(false)}>
+          <IconLayoutSidebarLeftExpand size={18} />
+        </ActionIcon>
+      </Tooltip>
+    ) : undefined;
+
   return (
     <div className="shared">
-      {hasTree && !phone && <aside className="shared-tree">{tree(null, 0)}</aside>}
+      {hasTree && !phone && !treeHidden && (
+        <aside className="shared-tree">
+          <Group className="shared-tree-head" justify="space-between" align="center" gap={6} wrap="nowrap">
+            <Text size="xs" fw={650} c="dimmed" tt="uppercase" truncate="end" style={{ flex: 1 }}>
+              {share.scopeName || 'Pages'}
+            </Text>
+            <Tooltip label="Hide sidebar">
+              <ActionIcon variant="subtle" color="gray" size="sm" aria-label="Hide sidebar" onClick={() => hideTree(true)}>
+                <IconLayoutSidebarLeftCollapse size={17} />
+              </ActionIcon>
+            </Tooltip>
+          </Group>
+          {renderTree()}
+        </aside>
+      )}
       {hasTree && phone && (
-        <Drawer opened={treeOpen} onClose={nav.close} size={280} title="Pages" padding="sm">
-          {tree(null, 0)}
+        <Drawer opened={treeOpen} onClose={nav.close} size={280} title={share.scopeName || 'Pages'} padding="sm">
+          {renderTree()}
         </Drawer>
       )}
-      <main className="shared-main">
-        {!me && atLeast(share.linkRole, 'commenter') && (
-          <Alert variant="light" m="sm" title={`This link lets you ${ROLE_LABEL[share.linkRole].toLowerCase().replace('can ', '')}`}>
-            <Button size="compact-sm" onClick={onSignIn}>
-              Sign in to {share.linkRole === 'editor' ? 'edit' : 'comment'}
-            </Button>
+      <main className={`shared-main${bgClass}`}>
+        {showInteractivePrompt && (
+          <Alert variant="light" m="sm" title={`This link allows ${atLeast(share.linkRole, 'editor') ? 'editing' : 'commenting'} on included documents`}>
+            <Group gap="xs">
+              <Button size="compact-sm" onClick={onSignIn}>
+                Sign in to participate
+              </Button>
+            </Group>
           </Alert>
         )}
-        <Loading>
-          <PageView
-            key={current}
-            pageId={current}
-            me={me?.user ?? null}
-            dark={dark}
-            leading={hasTree && phone ? <Burger opened={treeOpen} onClick={nav.toggle} size="sm" aria-label="Pages" /> : undefined}
-            linkFor={(id) => href.share(token, id)}
-            onTitle={onTitle}
-            onError={onError}
-          />
-        </Loading>
+        {!current ? (
+          <div className="empty">
+            <Text c="dimmed">No documents are currently shared by this link.</Text>
+          </div>
+        ) : (
+          <Loading>
+            <PageView
+              key={current}
+              workspaceStyle={share.workspaceStyle}
+              pageId={current}
+              me={me?.user ?? null}
+              dark={dark}
+              leading={leading}
+              linkFor={(id) => href.share(token, id)}
+              onTitle={onTitle}
+              onError={onError}
+            />
+          </Loading>
+        )}
       </main>
     </div>
   );

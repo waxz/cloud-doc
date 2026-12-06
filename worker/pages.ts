@@ -2,15 +2,16 @@ import * as Y from 'yjs';
 import {
   atLeast,
   isRole,
-  pageAccess,
   type Role,
   requirePage,
   requireProject,
   requireWorkspace,
   SHARE_COOKIE,
+  type ShareScopeType,
   projectRole,
   visibleProjects,
 } from './access.js';
+import { parseWorkspaceStyle } from './workspaces.js';
 import { avatarUrl, requireUser, type User } from './auth.js';
 import { checkCommentLimit, checkPageLimit, deletePageHistory, pastCommentLimit, pastPageLimit, storageById, storageClient, workspaceLimits, workspaceOfPage, workspaceUsage } from './storage.js';
 import { syncPageCommentsToStorage, syncWorkspaceManifest } from './sync-storage.js';
@@ -21,7 +22,22 @@ import { fileIdsInText } from './rewrite.js';
 import { exportRoom, loadRoom, room, tellRoom } from './rooms.js';
 import { cookie, HttpError, json, newId, noContent, randomToken, readJson, str } from './http.js';
 
-const PAGE_COLS = 'id, project_id, parent_id, title, icon, position, updated_at';
+const PAGE_COLS = 'id, project_id, parent_id, title, icon, position, share_role, updated_at';
+
+/** Run async work across an array with bounded concurrency. */
+async function mapPool<T, R>(items: T[], limit: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (next < items.length) {
+        const i = next++;
+        out[i] = await fn(items[i]!, i);
+      }
+    })
+  );
+  return out;
+}
 
 // ---------- pages ----------
 
@@ -42,27 +58,32 @@ export async function getPage(req: Request, env: Env, u: User | null, id: string
       headers: { etag, 'cache-control': 'private, no-cache', 'x-content-type-options': 'nosniff' },
     });
   }
-  const project = await env.DB.prepare('SELECT id, name, workspace_id FROM projects WHERE id = ?')
+  const project = await env.DB.prepare(
+    'SELECT p.id, p.name, p.workspace_id, w.style_json FROM projects p JOIN workspaces w ON w.id = p.workspace_id WHERE p.id = ?'
+  )
     .bind(access.page.project_id)
-    .first();
+    .first<{ id: string; name: string; workspace_id: string; style_json: string }>();
   // Breadcrumb from the root down to this page.
   const { results: path } = await env.DB.prepare(
-    `WITH RECURSIVE up(id, parent_id, title, depth) AS (
-       SELECT id, parent_id, title, 0 FROM pages WHERE id = ?
-       UNION ALL SELECT p.id, p.parent_id, p.title, up.depth + 1 FROM pages p JOIN up ON p.id = up.parent_id)
-     SELECT id, title FROM up ORDER BY depth DESC`
+    `WITH RECURSIVE up(id, parent_id, title, share_role, depth) AS (
+       SELECT id, parent_id, title, share_role, 0 FROM pages WHERE id = ?
+       UNION ALL SELECT p.id, p.parent_id, p.title, p.share_role, up.depth + 1 FROM pages p JOIN up ON p.id = up.parent_id)
+     SELECT id, title, share_role FROM up ORDER BY depth DESC`
   )
     .bind(id)
-    .all<{ id: string; title: string }>();
+    .all<{ id: string; title: string; share_role: 'none' | Role | null }>();
   // Through a share link, only show the part of the tree the link covers.
-  const visible = [];
-  for (const p of path) if (!access.viaShare || (await pageAccess(req, env, u, p.id))) visible.push(p);
+  const rootIdx = access.shareRootId ? path.findIndex((p) => p.id === access.shareRootId) : 0;
+  let visible = (rootIdx >= 0 ? path.slice(rootIdx) : path.filter((p) => p.id === id))
+    .filter((p) => !access.shareToken || p.share_role !== 'none' || p.id === id)
+    .map(({ id: pid, title }) => ({ id: pid, title }));
   return json(
     {
       page: access.page,
       role: access.role,
       viaShare: access.viaShare,
-      project: access.viaShare ? null : project,
+      project: access.viaShare ? null : project ? { id: project.id, name: project.name, workspace_id: project.workspace_id } : null,
+      workspaceStyle: parseWorkspaceStyle(project?.style_json),
       path: visible,
     },
     200,
@@ -216,7 +237,9 @@ export async function movePage(req: Request, env: Env, u: User | null, id: strin
          WHERE id = ?`
       ).bind(parentId, position ?? null, targetProjectId, parentId, id),
       env.DB.prepare('UPDATE pages SET project_id = ? WHERE id IN (SELECT value FROM json_each(?))').bind(targetProjectId, subtreeJson),
-      env.DB.prepare('UPDATE pages_fts SET project_id = ? WHERE page_id IN (SELECT value FROM json_each(?))').bind(targetProjectId, subtreeJson),
+      env.DB.prepare(
+        'UPDATE pages_fts SET project_id = ? WHERE rowid IN (SELECT rowid FROM pages WHERE id IN (SELECT value FROM json_each(?)))'
+      ).bind(targetProjectId, subtreeJson),
     ]);
     await syncWorkspaceManifest(env, dstWid).catch(() => undefined);
     const row = await env.DB.prepare(`SELECT ${PAGE_COLS} FROM pages WHERE id = ?`).bind(id).first();
@@ -232,7 +255,7 @@ export async function movePage(req: Request, env: Env, u: User | null, id: strin
 
   const exportedDocs = await Promise.all(subtree.map((p) => exportRoom(env, p.id)));
   const { allFileIds, explicitPairs } = await collectTreeFileIds(env, srcWid, subtreeIds, exportedDocs);
-  const fileMap = await cloneFilesToWorkspace(env, user, allFileIds, dstWid, id);
+  const fileMap = await cloneFilesToWorkspace(env, user, allFileIds, dstWid, id, srcWid);
 
   const fileRefInserts = explicitPairs
     .filter((pair) => fileMap.has(pair.file_id))
@@ -248,13 +271,15 @@ export async function movePage(req: Request, env: Env, u: User | null, id: strin
        WHERE id = ?`
     ).bind(parentId, position ?? null, targetProjectId, parentId, id),
     env.DB.prepare('UPDATE pages SET project_id = ? WHERE id IN (SELECT value FROM json_each(?))').bind(targetProjectId, subtreeJson),
-    env.DB.prepare('UPDATE pages_fts SET project_id = ? WHERE page_id IN (SELECT value FROM json_each(?))').bind(targetProjectId, subtreeJson),
+    env.DB.prepare(
+      'UPDATE pages_fts SET project_id = ? WHERE rowid IN (SELECT rowid FROM pages WHERE id IN (SELECT value FROM json_each(?)))'
+    ).bind(targetProjectId, subtreeJson),
     ...fileRefInserts,
   ]);
 
   const fileMapObj = Object.fromEntries(fileMap);
   const pageMapObj = Object.fromEntries(subtreeIds.map((pid) => [pid, pid]));
-  for (const p of subtree) {
+  await mapPool(subtree, 4, async (p) => {
     const res = await tellRoom(env, p.id, '/rewrite', {
       fileMap: fileMapObj,
       pageMap: pageMapObj,
@@ -262,7 +287,7 @@ export async function movePage(req: Request, env: Env, u: User | null, id: strin
       newWid: dstWid,
     });
     if (!res.ok) throw new HttpError(502, `could not update moved page "${p.title || 'Untitled'}"`);
-  }
+  });
   await detachMovedFiles(env, user, [...fileMap.keys()], subtreeIds).catch(() => undefined);
   await Promise.allSettled([syncWorkspaceManifest(env, srcWid), syncWorkspaceManifest(env, dstWid)]);
   const row = await env.DB.prepare(`SELECT ${PAGE_COLS} FROM pages WHERE id = ?`).bind(id).first();
@@ -271,7 +296,9 @@ export async function movePage(req: Request, env: Env, u: User | null, id: strin
 
 export async function copyPage(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
   const user = requireUser(u);
-  const { page } = await requirePage(req, env, user, id, 'viewer');
+  const access = await requirePage(req, env, user, id, 'viewer');
+  if (access.viaShare) throw new HttpError(403, 'share links cannot copy pages');
+  const { page } = access;
   const body = await readJson<{ projectId?: string; parentId?: string | null; includeSubpages?: boolean }>(req);
   const targetProjectId = body.projectId ?? page.project_id;
   const targetParentId = body.parentId !== undefined ? body.parentId : page.parent_id;
@@ -304,7 +331,7 @@ export async function copyPage(req: Request, env: Env, u: User | null, id: strin
   if (dstWid !== srcWid) {
     const collected = await collectTreeFileIds(env, srcWid, sourceIds, exportedDocs);
     explicitPairs = collected.explicitPairs;
-    fileMap = await cloneFilesToWorkspace(env, user, collected.allFileIds, dstWid, null);
+    fileMap = await cloneFilesToWorkspace(env, user, collected.allFileIds, dstWid, null, srcWid);
   } else {
     const idsJson = JSON.stringify(sourceIds);
     const [refsRes, uploadedRes] = await Promise.all([
@@ -347,8 +374,7 @@ export async function copyPage(req: Request, env: Env, u: User | null, id: strin
 
   const fileMapObj = Object.fromEntries(fileMap);
   const pageMapObj = Object.fromEntries(pageMap);
-  for (let i = 0; i < sourcePages.length; i++) {
-    const oldPage = sourcePages[i]!;
+  await mapPool(sourcePages, 4, async (oldPage, i) => {
     const newPageId = pageMap.get(oldPage.id)!;
     const state = exportedDocs[i]!;
     await loadRoom(env, newPageId, state, undefined, {
@@ -359,7 +385,7 @@ export async function copyPage(req: Request, env: Env, u: User | null, id: strin
       oldPageId: oldPage.id,
       ...(i === 0 && samePlace ? { title: rootTitle } : {}),
     });
-  }
+  });
 
   if (fileMap.size || explicitPairs.length) {
     const postCopyStmts: D1PreparedStatement[] = [];
@@ -433,10 +459,12 @@ export async function deletePageTree(
   const workspaceId = skipHistoryCleanup ? '' : await workspaceOfPage(env, id);
   const outcome = files ? await deleteTreeFiles(env, files.user, ids) : { filesDeleted: 0, filesKept: 0 };
   if (!skipHistoryCleanup) {
-    for (const pid of ids) await deletePageHistory(env, workspaceId, pid);
+    await mapPool(ids, 4, (pid) => deletePageHistory(env, workspaceId, pid));
   }
   await env.DB.batch([
-    ...ids.map((pid) => env.DB.prepare('DELETE FROM pages_fts WHERE page_id = ?').bind(pid)),
+    env.DB.prepare('DELETE FROM pages_fts WHERE rowid IN (SELECT rowid FROM pages WHERE id IN (SELECT value FROM json_each(?)))').bind(
+      JSON.stringify(ids)
+    ),
     env.DB.prepare('DELETE FROM pages WHERE id = ?').bind(id), // the rest follows via ON DELETE CASCADE
   ]);
   for (let i = 0; i < ids.length; i += 20) {
@@ -466,9 +494,10 @@ export async function search(env: Env, u: User | null, wid: string, q: string, s
   const user = requireUser(u);
   await requireWorkspace(env, user, wid);
   const visible = (await visibleProjects(env, user, wid)).map((p) => p.id);
+  const boundedQ = q.trim().slice(0, 200);
   if (source === 'titles') {
     // Page titles only, matched anywhere in the title (the sidebar's "Titles" filter when the tree is too big to hold in the browser).
-    const needle = q.trim().replace(/[\\%_]/g, (c) => `\\${c}`);
+    const needle = boundedQ.replace(/[\\%_]/g, (c) => `\\${c}`);
     if (!needle || visible.length === 0) return json([]);
     const { results } = await env.DB.prepare(
       `SELECT id, project_id, title, icon FROM pages
@@ -480,21 +509,19 @@ export async function search(env: Env, u: User | null, wid: string, q: string, s
     return json(results.map((r) => ({ ...r, kind: 'page', snippet: '', matches: [] })));
   }
   const searchComments = source === 'comments';
+  const rawWords = boundedQ.split(/\s+/).filter(Boolean).slice(0, 8);
   // Each word becomes a quoted prefix term, so user input can't break the FTS5 syntax.
-  const terms = q
-    .split(/\s+/)
-    .filter(Boolean)
-    .map((t) => `"${t.replace(/"/g, '""')}"*`);
+  const terms = rawWords.map((t) => `"${t.replace(/"/g, '""')}"*`);
   if (terms.length === 0 || visible.length === 0) return json([]);
   const pageRows = searchComments ? null : await env.DB.prepare(
     `SELECT page_id AS id, project_id, title, snippet(pages_fts, 3, '<mark>', '</mark>', '…', 12) AS snippet, body
-     FROM pages_fts WHERE pages_fts MATCH ? AND project_id IN (${visible.map(() => '?').join(',')})
+     FROM pages_fts WHERE pages_fts MATCH ?1 AND project_id IN (SELECT value FROM json_each(?2))
      ORDER BY rank LIMIT 20`
   )
-    .bind(terms.join(' '), ...visible)
+    .bind(terms.join(' '), JSON.stringify(visible))
     .all<{ id: string; project_id: string; title: string; snippet: string; body: string }>();
   const results = pageRows?.results ?? [];
-  const words = q.split(/\s+/).filter(Boolean).map(fold);
+  const words = rawWords.map(fold);
   // Finding the matches reads each page's whole text: do it for the best few only, and cap how much
   // of a long page is read, to stay inside the Free plan's CPU time per request.
   const pageHits = searchComments ? [] : results.map(({ body, ...hit }, index) => ({
@@ -502,7 +529,7 @@ export async function search(env: Env, u: User | null, wid: string, q: string, s
     kind: 'page' as const,
     matches: index < 10 ? findMatches(body.slice(0, 200_000), words) : [],
   }));
-  const commentHits = source === 'pages' ? [] : await searchCommentThreads(env, user.id, visible, q);
+  const commentHits = source === 'pages' ? [] : await searchCommentThreads(env, user.id, visible, boundedQ);
   return json([...pageHits, ...commentHits]);
 }
 
@@ -525,7 +552,8 @@ async function searchCommentThreads(env: Env, userId: string, projects: string[]
   const conditions = words.map(() => "lower(m.body || ' ' || COALESCE(root.quote, '')) LIKE ? ESCAPE '\\'").join(' AND ');
   const { results } = await env.DB.prepare(
     `SELECT root.id AS thread_id, root.page_id, p.project_id, p.title, root.author_name, root.quote,
-            substr(m.body, 1, 240) AS snippet, MAX(m.created_at) AS created_at
+            substr(MAX(printf('%015d', m.created_at) || substr(m.body, 1, 240)), 16) AS snippet,
+            MAX(m.created_at) AS created_at
      FROM comments root
      JOIN pages p ON p.id = root.page_id
      JOIN comments m ON m.thread_id = root.id
@@ -570,7 +598,7 @@ export async function graph(env: Env, u: User | null, wid: string): Promise<Resp
     env.DB.prepare(
       `SELECT p.id, p.project_id, p.title, p.graph_json,
               CASE WHEN p.graph_json = '' THEN COALESCE(f.body, '') ELSE '' END AS body
-       FROM pages p LEFT JOIN pages_fts f ON f.page_id = p.id
+       FROM pages p LEFT JOIN pages_fts f ON f.rowid = p.rowid
        WHERE p.project_id IN (SELECT value FROM json_each(?1))
        ORDER BY p.updated_at DESC LIMIT ?2`
     ).bind(JSON.stringify(projects), GRAPH_PAGE_LIMIT + 1).all<{ id: string; project_id: string; title: string; graph_json: string; body: string }>(),
@@ -800,7 +828,11 @@ export async function versionContent(req: Request, env: Env, u: User | null, id:
   const res = await storageClient(env, storage).get(row.storage_key);
   if (!res.ok) throw new HttpError(502, 'version not available from its storage');
   return new Response(res.body, {
-    headers: { 'content-type': 'application/octet-stream', 'cache-control': 'private, max-age=31536000, immutable' },
+    headers: {
+      'content-type': 'application/octet-stream',
+      'cache-control': 'private, max-age=31536000, immutable',
+      'x-content-type-options': 'nosniff',
+    },
   });
 }
 
@@ -829,13 +861,20 @@ export async function listComments(req: Request, env: Env, u: User | null, id: s
   return json(results.map(({ author_avatar_at, ...c }) => ({ ...c, author_avatar: c.author_id ? avatarUrl(c.author_id, author_avatar_at) : '' })));
 }
 
-/** Active members of the page's workspace, for mention matching. */
+/** Active members who have access to the page's project, for mention matching. */
 async function pageMembers(env: Env, pageId: string) {
   const { results } = await env.DB.prepare(
-    `SELECT u.id, u.name, u.email FROM pages pg JOIN projects p ON p.id = pg.project_id
-     JOIN workspace_members wm ON wm.workspace_id = p.workspace_id JOIN users u ON u.id = wm.user_id
-     WHERE pg.id = ? AND u.disabled = 0`
-  ).bind(pageId).all<{ id: string; name: string; email: string }>();
+    `SELECT u.id, u.name, u.email, u.avatar_at
+     FROM pages pg JOIN projects p ON p.id = pg.project_id
+     JOIN workspace_members wm ON wm.workspace_id = p.workspace_id
+     LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = wm.user_id
+     JOIN users u ON u.id = wm.user_id
+     WHERE pg.id = ? AND u.disabled = 0
+       AND (wm.role IN ('owner', 'admin') OR p.default_role IS NOT NULL OR pm.role IS NOT NULL)
+     ORDER BY u.name`
+  )
+    .bind(pageId)
+    .all<{ id: string; name: string; email: string; avatar_at: number }>();
   return results;
 }
 
@@ -860,16 +899,21 @@ function mentionedIn(body: string, members: { id: string; name: string; email?: 
   return [...ids];
 }
 
-async function notifyCommentMentions(env: Env, pageId: string, commentId: string, workspaceId: string, authorId: string, body: string, rawMentionIds?: unknown) {
+async function notifyCommentMentions(
+  env: Env,
+  pageId: string,
+  commentId: string,
+  authorId: string,
+  body: string,
+  rawMentionIds?: unknown,
+  cachedMembers?: { id: string; name: string; email: string }[]
+) {
   const requestedIds = (Array.isArray(rawMentionIds) ? rawMentionIds : []).filter((x): x is string => typeof x === 'string' && x !== authorId);
-  const members = await env.DB.prepare(
-    `SELECT u.id, u.name, u.email FROM workspace_members wm JOIN users u ON u.id = wm.user_id
-     WHERE wm.workspace_id = ? AND u.disabled = 0`
-  ).bind(workspaceId).all<{ id: string; name: string; email: string }>();
-  const mentionedFromText = mentionedIn(body, members.results).filter((id) => id !== authorId);
+  const members = cachedMembers ?? (await pageMembers(env, pageId));
+  const mentionedFromText = mentionedIn(body, members).filter((id) => id !== authorId);
   const mentioned = [...new Set([...requestedIds, ...mentionedFromText])];
   if (!mentioned.length) return;
-  const memberIds = new Set(members.results.map((m) => m.id));
+  const memberIds = new Set(members.map((m) => m.id));
   const { results: existing } = await env.DB.prepare('SELECT user_id FROM notifications WHERE comment_id = ?').bind(commentId).all<{ user_id: string }>();
   const already = new Set(existing.map((r) => r.user_id));
   const now = Date.now();
@@ -896,9 +940,15 @@ function canSeeThread(
 }
 
 /** A private thread is visible to the people mentioned in it and to everyone who posted in it. */
-async function syncThreadVisibility(env: Env, pageId: string, threadId: string, extra: string[] = []) {
+async function syncThreadVisibility(
+  env: Env,
+  pageId: string,
+  threadId: string,
+  extra: string[] = [],
+  cachedMembers?: { id: string; name: string; email: string }[]
+) {
   const { results } = await env.DB.prepare('SELECT author_id, body FROM comments WHERE thread_id = ?').bind(threadId).all<{ author_id: string; body: string }>();
-  const members = await pageMembers(env, pageId);
+  const members = cachedMembers ?? (await pageMembers(env, pageId));
   const ids = new Set<string>(extra.filter((x) => members.some((m) => m.id === x)));
   for (const row of results) {
     ids.add(row.author_id);
@@ -909,7 +959,7 @@ async function syncThreadVisibility(env: Env, pageId: string, threadId: string, 
 
 export async function addComment(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
   const user = requireUser(u);
-  await requirePage(req, env, user, id, 'commenter');
+  const access = await requirePage(req, env, user, id, 'commenter');
   const b = await readJson<{
     body?: string;
     quote?: string;
@@ -935,6 +985,9 @@ export async function addComment(req: Request, env: Env, u: User | null, id: str
   let threadId: string = commentId;
   let parentId: string | null = null;
   let visibility: 'public' | 'mentioned' = b.visibility === 'mentioned' ? 'mentioned' : 'public';
+  if (access.viaShare && visibility === 'mentioned') {
+    throw new HttpError(403, 'mentioned-only comments are not available through share links');
+  }
   let visibleTo: string[] = [];
   if (b.threadId) {
     const thread = await env.DB.prepare('SELECT id, author_id, visibility, visible_to_json FROM comments WHERE id = ? AND page_id = ? AND thread_id = id')
@@ -981,11 +1034,14 @@ export async function addComment(req: Request, env: Env, u: User | null, id: str
     await env.DB.prepare('DELETE FROM comments WHERE id = ?').bind(commentId).run();
     throw new HttpError(403, 'this workspace has reached its comment limit');
   }
+  const members = !access.viaShare ? await pageMembers(env, id) : undefined;
   if (visibility === 'mentioned') {
     const extra = Array.isArray(b.mentionIds) ? b.mentionIds.filter((x): x is string => typeof x === 'string') : [];
-    await syncThreadVisibility(env, id, threadId, [...extra, ...visibleTo]);
+    await syncThreadVisibility(env, id, threadId, [...extra, ...visibleTo], members);
   }
-  await notifyCommentMentions(env, id, commentId, commentWorkspace, user.id, body, b.mentionIds);
+  if (!access.viaShare) {
+    await notifyCommentMentions(env, id, commentId, user.id, body, b.mentionIds, members);
+  }
   await tellRoom(env, id, '/notify', { type: 'comments', from: req.headers.get('x-tab-id') });
   await syncPageCommentsToStorage(env, id).catch(() => undefined);
   return json(row ? { ...(row as Record<string, unknown>), author_avatar: user.avatar } : row, 201);
@@ -995,23 +1051,11 @@ export async function listCommentMembers(req: Request, env: Env, u: User | null,
   const user = requireUser(u);
   const access = await requirePage(req, env, user, id, 'viewer');
   if (access.viaShare) throw new HttpError(403, 'members are only available to project members');
-  const { results } = await env.DB.prepare(
-    `SELECT u.id, u.name, u.email, u.avatar_at
-     FROM pages pg JOIN projects p ON p.id = pg.project_id
-     JOIN workspace_members wm ON wm.workspace_id = p.workspace_id
-     JOIN users u ON u.id = wm.user_id
-     WHERE pg.id = ? AND u.disabled = 0 ORDER BY u.name`
-  ).bind(id).all<{ id: string; name: string; email: string; avatar_at: number }>();
-  return json(results.map(({ avatar_at, ...m }) => ({ ...m, avatar: avatarUrl(m.id, avatar_at) })), 200, { 'cache-control': 'no-store' });
+  const members = await pageMembers(env, id);
+  return json(members.map(({ avatar_at, ...m }) => ({ ...m, avatar: avatarUrl(m.id, avatar_at) })), 200, { 'cache-control': 'no-store' });
 }
 
-/** Mentions, messages and to-dos in one response, so the sidebar's poll is one request. */
-export async function inbox(env: Env, u: User | null): Promise<Response> {
-  return json({ notifications: await listNotifications(env, u).then((r) => r.json()) });
-}
-
-export async function listNotifications(env: Env, u: User | null): Promise<Response> {
-  const user = requireUser(u);
+async function fetchNotifications(env: Env, userId: string) {
   const { results } = await env.DB.prepare(
     `SELECT n.id, n.comment_id, n.page_id, n.read_at, n.created_at,
             c.thread_id, c.author_name, c.body, pg.title AS page_title,
@@ -1020,9 +1064,27 @@ export async function listNotifications(env: Env, u: User | null): Promise<Respo
      JOIN comments c ON c.id = n.comment_id
      JOIN pages pg ON pg.id = n.page_id
      JOIN projects p ON p.id = pg.project_id
-     WHERE n.user_id = ? ORDER BY n.created_at DESC LIMIT 100`
-  ).bind(user.id).all();
-  return json(results);
+     JOIN workspace_members wm ON wm.workspace_id = p.workspace_id AND wm.user_id = n.user_id
+     LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = n.user_id
+     WHERE n.user_id = ?1
+       AND (wm.role IN ('owner', 'admin') OR p.default_role IS NOT NULL OR pm.role IS NOT NULL)
+       AND (c.visibility = 'public' OR c.author_id = ?1 OR (c.visibility = 'mentioned' AND instr(c.visible_to_json, '"' || ?1 || '"') > 0))
+     ORDER BY n.created_at DESC LIMIT 100`
+  )
+    .bind(userId)
+    .all();
+  return results;
+}
+
+/** Mentions, messages and to-dos in one response, so the sidebar's poll is one request. */
+export async function inbox(env: Env, u: User | null): Promise<Response> {
+  const user = requireUser(u);
+  return json({ notifications: await fetchNotifications(env, user.id) });
+}
+
+export async function listNotifications(env: Env, u: User | null): Promise<Response> {
+  const user = requireUser(u);
+  return json(await fetchNotifications(env, user.id));
 }
 
 export async function markNotificationRead(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
@@ -1125,7 +1187,7 @@ async function loadComment(env: Env, cid: string) {
 export async function updateComment(req: Request, env: Env, u: User | null, cid: string): Promise<Response> {
   const user = requireUser(u);
   const c = await loadComment(env, cid);
-  const { role } = await requirePage(req, env, user, c.page_id, 'commenter');
+  const { role, viaShare } = await requirePage(req, env, user, c.page_id, 'commenter');
   const threadRoot = c.thread_id === c.id
     ? c
     : await env.DB.prepare('SELECT id, page_id, thread_id, author_id, visibility, visible_to_json FROM comments WHERE id = ?')
@@ -1135,21 +1197,27 @@ export async function updateComment(req: Request, env: Env, u: User | null, cid:
     throw new HttpError(404, 'no such comment');
   }
   const b = await readJson<{ body?: string; resolved?: boolean; visibility?: unknown; mentionIds?: unknown; quoteColor?: unknown; quoteShape?: unknown; quoteStart?: number; quoteEnd?: number; quote?: string }>(req);
+  const extraMentions = Array.isArray(b.mentionIds) ? b.mentionIds.filter((x): x is string => typeof x === 'string') : [];
+  let cachedMembers: { id: string; name: string; email: string }[] | undefined;
+  const stmts: D1PreparedStatement[] = [];
   if (b.body !== undefined) {
     if (c.author_id !== user.id) throw new HttpError(403, 'you can only edit your own comments');
     const nextBody = str(b.body, 'comment', 5000);
-    await env.DB.prepare('UPDATE comments SET body = ?, edited_at = ? WHERE id = ?').bind(nextBody, Date.now(), cid).run();
-    const root = await env.DB.prepare('SELECT visibility FROM comments WHERE id = ?').bind(c.thread_id).first<{ visibility: string }>();
-    if (root?.visibility === 'mentioned') await syncThreadVisibility(env, c.page_id, c.thread_id);
-    const wsRow = await env.DB.prepare('SELECT p.workspace_id FROM pages pg JOIN projects p ON p.id = pg.project_id WHERE pg.id = ?')
-      .bind(c.page_id)
-      .first<{ workspace_id: string }>();
-    if (wsRow) await notifyCommentMentions(env, c.page_id, cid, wsRow.workspace_id, user.id, nextBody, b.mentionIds);
+    stmts.push(env.DB.prepare('UPDATE comments SET body = ?, edited_at = ? WHERE id = ?').bind(nextBody, Date.now(), cid));
+    const effectiveVisibility = b.visibility !== undefined && c.thread_id === c.id ? b.visibility : threadRoot.visibility;
+    if (!viaShare) cachedMembers = await pageMembers(env, c.page_id);
+    if (effectiveVisibility === 'mentioned') {
+      await stmts.pop()?.run(); // Persist edited body before recomputing mentions across thread comments.
+      if (!cachedMembers) cachedMembers = await pageMembers(env, c.page_id);
+      await syncThreadVisibility(env, c.page_id, c.thread_id, extraMentions, cachedMembers);
+    }
+    if (!viaShare) await notifyCommentMentions(env, c.page_id, cid, user.id, nextBody, b.mentionIds, cachedMembers);
   }
   if (b.resolved !== undefined) {
-    await env.DB.prepare('UPDATE comments SET resolved_at = ?, resolved_by_name = ? WHERE id = ?')
-      .bind(b.resolved ? Date.now() : null, b.resolved ? user.name : null, c.thread_id)
-      .run();
+    stmts.push(
+      env.DB.prepare('UPDATE comments SET resolved_at = ?, resolved_by_name = ? WHERE id = ?')
+        .bind(b.resolved ? Date.now() : null, b.resolved ? user.name : null, c.thread_id)
+    );
   }
   if (b.quoteStart !== undefined && b.quoteEnd !== undefined) {
     // Highlight positions follow the document's text, which only people who can edit it change.
@@ -1157,11 +1225,9 @@ export async function updateComment(req: Request, env: Env, u: User | null, cid:
     const qStart = Number.isInteger(b.quoteStart) && Number(b.quoteStart) >= 0 ? Number(b.quoteStart) : null;
     const qEnd = Number.isInteger(b.quoteEnd) && Number(b.quoteEnd) >= 0 ? Number(b.quoteEnd) : null;
     if (typeof b.quote === 'string') {
-      await env.DB.prepare('UPDATE comments SET quote_start = ?, quote_end = ?, quote = ? WHERE id = ?')
-        .bind(qStart, qEnd, b.quote.slice(0, 500), cid).run();
+      stmts.push(env.DB.prepare('UPDATE comments SET quote_start = ?, quote_end = ?, quote = ? WHERE id = ?').bind(qStart, qEnd, b.quote.slice(0, 500), cid));
     } else {
-      await env.DB.prepare('UPDATE comments SET quote_start = ?, quote_end = ? WHERE id = ?')
-        .bind(qStart, qEnd, cid).run();
+      stmts.push(env.DB.prepare('UPDATE comments SET quote_start = ?, quote_end = ? WHERE id = ?').bind(qStart, qEnd, cid));
     }
   }
   if (b.quoteColor !== undefined || b.quoteShape !== undefined) {
@@ -1171,22 +1237,26 @@ export async function updateComment(req: Request, env: Env, u: User | null, cid:
     const shape = typeof b.quoteShape === 'string' ? b.quoteShape.toLowerCase().match(/^(highlight|underline|strike|box)$/)?.[0] : undefined;
     if (b.quoteColor !== undefined && !color) throw new HttpError(400, 'invalid highlight color');
     if (b.quoteShape !== undefined && !shape) throw new HttpError(400, 'invalid highlight shape');
-    if (color) await env.DB.prepare('UPDATE comments SET quote_color = ? WHERE id = ?').bind(color, cid).run();
-    if (shape) await env.DB.prepare('UPDATE comments SET quote_shape = ? WHERE id = ?').bind(shape, cid).run();
+    if (color && shape) {
+      stmts.push(env.DB.prepare('UPDATE comments SET quote_color = ?, quote_shape = ? WHERE id = ?').bind(color, shape, cid));
+    } else if (color) {
+      stmts.push(env.DB.prepare('UPDATE comments SET quote_color = ? WHERE id = ?').bind(color, cid));
+    } else if (shape) {
+      stmts.push(env.DB.prepare('UPDATE comments SET quote_shape = ? WHERE id = ?').bind(shape, cid));
+    }
   }
   if (b.visibility !== undefined) {
     if (c.thread_id !== c.id) throw new HttpError(400, 'visibility is set on the whole thread');
+    if (viaShare) throw new HttpError(403, 'mentioned-only comments are not available through share links');
     if (c.author_id !== user.id && !atLeast(role, 'admin')) {
       throw new HttpError(403, 'you can only change visibility of your own comments');
     }
     if (b.visibility !== 'public' && b.visibility !== 'mentioned') throw new HttpError(400, 'invalid comment visibility');
-    await env.DB.prepare('UPDATE comments SET visibility = ?, visible_to_json = ? WHERE thread_id = ?')
-      .bind(b.visibility, '[]', c.thread_id)
-      .run();
-    if (b.visibility === 'mentioned') {
-      const extra = Array.isArray(b.mentionIds) ? b.mentionIds.filter((x): x is string => typeof x === 'string') : [];
-      await syncThreadVisibility(env, c.page_id, c.thread_id, extra);
-    }
+    stmts.push(env.DB.prepare('UPDATE comments SET visibility = ?, visible_to_json = ? WHERE thread_id = ?').bind(b.visibility, '[]', c.thread_id));
+  }
+  if (stmts.length) await env.DB.batch(stmts);
+  if (b.visibility === 'mentioned') {
+    await syncThreadVisibility(env, c.page_id, c.thread_id, extraMentions, cachedMembers);
   }
   // Moving a highlight with the text changes nothing anyone else needs to reload.
   const anchorOnly = Object.keys(b).every((k) => k === 'quoteStart' || k === 'quoteEnd' || k === 'quote');
@@ -1271,72 +1341,308 @@ export async function deleteComment(req: Request, env: Env, u: User | null, cid:
 // ---------- share links ----------
 
 const SHARE_ROLES: Role[] = ['viewer', 'commenter', 'editor'];
+const SHARE_PAGE_ROLES = new Set<string>(['none', 'viewer', 'commenter', 'editor']);
+
+interface ShareRow {
+  token: string;
+  scope_type: ShareScopeType;
+  page_id: string | null;
+  project_id: string | null;
+  workspace_id: string | null;
+  role: Role;
+  include_subpages: number;
+  expires_at: number | null;
+  created_at: number;
+  created_by_name?: string | null;
+}
+
+async function assertScopeManageAccess(
+  env: Env,
+  user: User,
+  scopeType: ShareScopeType,
+  scopeId: string,
+  neededProjectRole: Role,
+  req?: Request
+): Promise<void> {
+  if (scopeType === 'page') {
+    const access = req
+      ? await requirePage(req, env, user, scopeId, 'editor')
+      : await env.DB.prepare('SELECT project_id FROM pages WHERE id = ?').bind(scopeId).first<{ project_id: string }>().then((pg) => {
+          if (!pg) throw new HttpError(404, 'no such page');
+          return { viaShare: false, page: { project_id: pg.project_id } };
+        });
+    if (access.viaShare) throw new HttpError(403, 'share links cannot manage shares');
+    await requireProject(env, user, access.page.project_id, neededProjectRole);
+    return;
+  }
+  if (scopeType === 'project') {
+    await requireProject(env, user, scopeId, neededProjectRole);
+    return;
+  }
+  await requireWorkspace(env, user, scopeId, true);
+}
+
+/** Updates a document's own shared-link permission override ('inherit'/null, 'none', 'viewer', 'commenter', or 'editor'). */
+export async function setPageShareRole(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
+  const user = requireUser(u);
+  const access = await requirePage(req, env, user, id, 'editor');
+  if (access.viaShare) throw new HttpError(403, 'share links cannot change document share permissions');
+  const b = await readJson<{ role?: string | null }>(req);
+  const nextRole: 'none' | Role | null =
+    b.role === null || b.role === undefined || b.role === 'inherit'
+      ? null
+      : typeof b.role === 'string' && SHARE_PAGE_ROLES.has(b.role)
+        ? (b.role as 'none' | Role)
+        : (() => {
+            throw new HttpError(400, 'invalid document share permission');
+          })();
+  const existing = await env.DB.prepare('SELECT share_role FROM pages WHERE id = ?').bind(id).first<{ share_role: 'none' | Role | null }>();
+  const needsAdmin = nextRole === 'editor' || existing?.share_role === 'editor';
+  await requireProject(env, user, access.page.project_id, needsAdmin ? 'admin' : 'editor');
+  await env.DB.prepare('UPDATE pages SET share_role = ? WHERE id = ?').bind(nextRole, id).run();
+  return json({ id, share_role: nextRole });
+}
 
 export async function listShares(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
-  await requirePage(req, env, requireUser(u), id, 'editor');
+  const user = requireUser(u);
+  const access = await requirePage(req, env, user, id, 'editor');
+  if (access.viaShare) throw new HttpError(403, 'share links are only visible to project editors');
   const { results } = await env.DB.prepare(
-    `SELECT s.token, s.role, s.include_subpages, s.expires_at, s.created_at, u.name AS created_by_name
-     FROM page_shares s LEFT JOIN users u ON u.id = s.created_by WHERE s.page_id = ? ORDER BY s.created_at DESC`
-  )
-    .bind(id)
-    .all();
+    `SELECT s.token, s.scope_type, s.page_id, s.project_id, s.workspace_id, s.role, s.include_subpages, s.expires_at, s.created_at, u.name AS created_by_name
+     FROM page_shares s LEFT JOIN users u ON u.id = s.created_by WHERE s.scope_type = 'page' AND s.page_id = ? ORDER BY s.created_at DESC`
+  ).bind(id).all<ShareRow>();
   return json(results);
 }
 
-/** Editors share for viewing or commenting; edit links need a project admin. */
-export async function createShare(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
+export async function listProjectShares(env: Env, u: User | null, projectId: string): Promise<Response> {
   const user = requireUser(u);
-  const { page } = await requirePage(req, env, user, id, 'editor');
+  await requireProject(env, user, projectId, 'editor');
+  const { results } = await env.DB.prepare(
+    `SELECT s.token, s.scope_type, s.page_id, s.project_id, s.workspace_id, s.role, s.include_subpages, s.expires_at, s.created_at, u.name AS created_by_name
+     FROM page_shares s LEFT JOIN users u ON u.id = s.created_by WHERE s.scope_type = 'project' AND s.project_id = ? ORDER BY s.created_at DESC`
+  ).bind(projectId).all<ShareRow>();
+  return json(results);
+}
+
+export async function listWorkspaceShares(env: Env, u: User | null, workspaceId: string): Promise<Response> {
+  const user = requireUser(u);
+  await requireWorkspace(env, user, workspaceId, true);
+  const { results } = await env.DB.prepare(
+    `SELECT s.token, s.scope_type, s.page_id, s.project_id, s.workspace_id, s.role, s.include_subpages, s.expires_at, s.created_at, u.name AS created_by_name
+     FROM page_shares s LEFT JOIN users u ON u.id = s.created_by WHERE s.scope_type = 'workspace' AND s.workspace_id = ? ORDER BY s.created_at DESC`
+  ).bind(workspaceId).all<ShareRow>();
+  return json(results);
+}
+
+/** Editors share for viewing or commenting; edit links need admin access. */
+export async function createShare(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
+  return createScopedShare(req, env, u, 'page', id);
+}
+
+export async function createScopedShare(
+  req: Request,
+  env: Env,
+  u: User | null,
+  scopeType: ShareScopeType,
+  scopeId: string
+): Promise<Response> {
+  const user = requireUser(u);
   const b = await readJson<{ role?: string; includeSubpages?: boolean; expiresInDays?: number | null }>(req);
   const role = isRole(b.role) && SHARE_ROLES.includes(b.role) ? b.role : 'viewer';
-  if (role === 'editor') await requireProject(env, user, page.project_id, 'admin');
-  else await requireProject(env, user, page.project_id, 'editor');
+  await assertScopeManageAccess(env, user, scopeType, scopeId, role === 'editor' ? 'admin' : 'editor', scopeType === 'page' ? req : undefined);
   const days = Number(b.expiresInDays);
   const expiresAt = days > 0 ? Date.now() + Math.min(days, 3650) * 86_400_000 : null;
   const token = randomToken(24);
+  const includeSubpages = scopeType === 'page' ? (b.includeSubpages === false ? 0 : 1) : 1;
+  const now = Date.now();
   await env.DB.prepare(
-    `INSERT INTO page_shares (token, page_id, role, include_subpages, expires_at, created_by, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO page_shares (token, scope_type, page_id, project_id, workspace_id, role, include_subpages, expires_at, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
-    .bind(token, id, role, b.includeSubpages === false ? 0 : 1, expiresAt, user.id, Date.now())
+    .bind(
+      token,
+      scopeType,
+      scopeType === 'page' ? scopeId : null,
+      scopeType === 'project' ? scopeId : null,
+      scopeType === 'workspace' ? scopeId : null,
+      role,
+      includeSubpages,
+      expiresAt,
+      user.id,
+      now
+    )
     .run();
-  return json({ token, role, include_subpages: b.includeSubpages === false ? 0 : 1, expires_at: expiresAt }, 201);
+  return json(
+    {
+      token,
+      scope_type: scopeType,
+      page_id: scopeType === 'page' ? scopeId : null,
+      project_id: scopeType === 'project' ? scopeId : null,
+      workspace_id: scopeType === 'workspace' ? scopeId : null,
+      role,
+      include_subpages: includeSubpages,
+      expires_at: expiresAt,
+    },
+    201
+  );
+}
+
+export async function updateShare(req: Request, env: Env, u: User | null, token: string): Promise<Response> {
+  const user = requireUser(u);
+  const share = await env.DB.prepare(
+    'SELECT token, scope_type, page_id, project_id, workspace_id, role, include_subpages, expires_at, created_at FROM page_shares WHERE token = ?'
+  )
+    .bind(token)
+    .first<ShareRow>();
+  if (!share) throw new HttpError(404, 'no such link');
+  const scopeId = share.scope_type === 'page' ? share.page_id! : share.scope_type === 'project' ? share.project_id! : share.workspace_id!;
+  const b = await readJson<{ role?: string; includeSubpages?: boolean; expiresInDays?: number | null }>(req);
+  const nextRole = b.role !== undefined ? (isRole(b.role) && SHARE_ROLES.includes(b.role) ? b.role : share.role) : share.role;
+  const needsAdmin = nextRole === 'editor' || share.role === 'editor';
+  await assertScopeManageAccess(env, user, share.scope_type, scopeId, needsAdmin ? 'admin' : 'editor');
+
+  const nextIncludeSubpages = share.scope_type === 'page' && b.includeSubpages !== undefined ? (b.includeSubpages ? 1 : 0) : share.include_subpages;
+  let nextExpiresAt = share.expires_at;
+  if (b.expiresInDays !== undefined) {
+    const days = Number(b.expiresInDays);
+    nextExpiresAt = b.expiresInDays === null ? null : days > 0 ? Date.now() + Math.min(days, 3650) * 86_400_000 : null;
+  }
+  await env.DB.prepare('UPDATE page_shares SET role = ?, include_subpages = ?, expires_at = ? WHERE token = ?')
+    .bind(nextRole, nextIncludeSubpages, nextExpiresAt, token)
+    .run();
+  return json({ ...share, role: nextRole, include_subpages: nextIncludeSubpages, expires_at: nextExpiresAt });
 }
 
 export async function deleteShare(req: Request, env: Env, u: User | null, token: string): Promise<Response> {
   const user = requireUser(u);
-  const share = await env.DB.prepare('SELECT page_id FROM page_shares WHERE token = ?').bind(token).first<{ page_id: string }>();
+  const share = await env.DB.prepare('SELECT scope_type, page_id, project_id, workspace_id, role FROM page_shares WHERE token = ?')
+    .bind(token)
+    .first<ShareRow>();
   if (!share) throw new HttpError(404, 'no such link');
-  const { page } = await requirePage(req, env, user, share.page_id, 'editor');
-  await requireProject(env, user, page.project_id, 'editor');
+  const scopeId = share.scope_type === 'page' ? share.page_id! : share.scope_type === 'project' ? share.project_id! : share.workspace_id!;
+  await assertScopeManageAccess(env, user, share.scope_type, scopeId, share.role === 'editor' ? 'admin' : 'editor', share.scope_type === 'page' ? req : undefined);
   await env.DB.prepare('DELETE FROM page_shares WHERE token = ?').bind(token).run();
   return noContent();
 }
 
 /**
  * Opens a share link: remembers the token in a cookie (so page data, images
- * and live sync all carry it) and returns the pages it covers.
+ * and live sync all carry it) and returns the scoped tree with effective document permissions.
  */
 export async function openShare(env: Env, u: User | null, token: string): Promise<Response> {
   const share = await env.DB.prepare(
-    'SELECT page_id, role, include_subpages, expires_at FROM page_shares WHERE token = ? AND (expires_at IS NULL OR expires_at > ?)'
+    'SELECT token, scope_type, page_id, project_id, workspace_id, role, include_subpages, expires_at FROM page_shares WHERE token = ? AND (expires_at IS NULL OR expires_at > ?)'
   )
     .bind(token, Date.now())
-    .first<{ page_id: string; role: Role; include_subpages: number; expires_at: number | null }>();
+    .first<ShareRow>();
   if (!share) throw new HttpError(404, 'this link has expired or was removed');
-  const pages = share.include_subpages
-    ? (
-        await env.DB.prepare(
-          `WITH RECURSIVE sub(id) AS (SELECT ? UNION ALL SELECT p.id FROM pages p JOIN sub ON p.parent_id = sub.id)
-           SELECT ${PAGE_COLS} FROM pages WHERE id IN (SELECT id FROM sub) ORDER BY position`
-        )
-          .bind(share.page_id)
-          .all()
-      ).results
-    : [await env.DB.prepare(`SELECT ${PAGE_COLS} FROM pages WHERE id = ?`).bind(share.page_id).first()];
+
+  type SharedPageRow = {
+    id: string;
+    project_id: string;
+    parent_id: string | null;
+    title: string;
+    icon: string;
+    position: number;
+    share_role: 'none' | Role | null;
+    updated_at: number;
+  };
+  let scopeName = '';
+  let workspaceStyle = parseWorkspaceStyle(null);
+  let projects: { id: string; name: string }[] = [];
+  let rawPages: SharedPageRow[] = [];
+
+  if (share.scope_type === 'page') {
+    const info = await env.DB.prepare(
+      'SELECT pr.workspace_id, w.style_json, pg.title FROM pages pg JOIN projects pr ON pr.id = pg.project_id JOIN workspaces w ON w.id = pr.workspace_id WHERE pg.id = ?'
+    )
+      .bind(share.page_id)
+      .first<{ workspace_id: string; style_json: string; title: string }>();
+    if (!info) throw new HttpError(404, 'this link was removed');
+    scopeName = info.title || 'Untitled';
+    workspaceStyle = parseWorkspaceStyle(info.style_json);
+    rawPages = share.include_subpages
+      ? (
+          await env.DB.prepare(
+            `WITH RECURSIVE sub(id) AS (SELECT ? UNION ALL SELECT p.id FROM pages p JOIN sub ON p.parent_id = sub.id)
+             SELECT ${PAGE_COLS} FROM pages WHERE id IN (SELECT id FROM sub) ORDER BY position`
+          )
+            .bind(share.page_id)
+            .all<SharedPageRow>()
+        ).results
+      : (await env.DB.prepare(`SELECT ${PAGE_COLS} FROM pages WHERE id = ?`).bind(share.page_id).all<SharedPageRow>()).results;
+  } else if (share.scope_type === 'project') {
+    const proj = await env.DB.prepare(
+      'SELECT p.id, p.name, w.style_json FROM projects p JOIN workspaces w ON w.id = p.workspace_id WHERE p.id = ?'
+    )
+      .bind(share.project_id)
+      .first<{ id: string; name: string; style_json: string }>();
+    if (!proj) throw new HttpError(404, 'this link was removed');
+    scopeName = proj.name;
+    workspaceStyle = parseWorkspaceStyle(proj.style_json);
+    projects = [{ id: proj.id, name: proj.name }];
+    rawPages = (
+      await env.DB.prepare(`SELECT ${PAGE_COLS} FROM pages WHERE project_id = ? ORDER BY position`).bind(proj.id).all<SharedPageRow>()
+    ).results;
+  } else {
+    const wsRow = await env.DB.prepare('SELECT id, name, style_json FROM workspaces WHERE id = ?')
+      .bind(share.workspace_id)
+      .first<{ id: string; name: string; style_json: string }>();
+    if (!wsRow) throw new HttpError(404, 'this link was removed');
+    scopeName = wsRow.name;
+    workspaceStyle = parseWorkspaceStyle(wsRow.style_json);
+    projects = (
+      await env.DB.prepare('SELECT id, name FROM projects WHERE workspace_id = ? ORDER BY created_at').bind(wsRow.id).all<{ id: string; name: string }>()
+    ).results;
+    rawPages = (
+      await env.DB.prepare(
+        'SELECT p.id, p.project_id, p.parent_id, p.title, p.icon, p.position, p.share_role, p.updated_at FROM pages p JOIN projects pr ON pr.id = p.project_id WHERE pr.workspace_id = ? ORDER BY p.position'
+      )
+        .bind(wsRow.id)
+        .all<SharedPageRow>()
+    ).results;
+  }
+
+  const byId = new Map(rawPages.map((p) => [p.id, p]));
+  const effectiveFor = (p: SharedPageRow): 'none' | Role => {
+    let cur: SharedPageRow | undefined = p;
+    for (let depth = 0; cur && depth < 64; depth++) {
+      if (cur.share_role) return cur.share_role;
+      if (share.scope_type === 'page' && cur.id === share.page_id) break;
+      cur = cur.parent_id ? byId.get(cur.parent_id) : undefined;
+    }
+    return share.role;
+  };
+
+  const allowedPages = rawPages
+    .map((p) => ({ ...p, shareRole: effectiveFor(p) }))
+    .filter((p): p is SharedPageRow & { shareRole: Role } => p.shareRole !== 'none');
+  const hasInteractiveRole =
+    atLeast(share.role, 'commenter') || allowedPages.some((p) => p.shareRole === 'commenter' || p.shareRole === 'editor');
+  const visiblePages = allowedPages.map((p) => ({ ...p, shareRole: (u ? p.shareRole : 'viewer') as Role }));
+
+  const visibleSet = new Set(visiblePages.map((p) => p.id));
+  const rootPageId =
+    share.scope_type === 'page'
+      ? visibleSet.has(share.page_id!)
+        ? share.page_id!
+        : visiblePages[0]?.id ?? null
+      : (visiblePages.find((p) => !p.parent_id || !visibleSet.has(p.parent_id)) ?? visiblePages[0])?.id ?? null;
+
   const maxAge = share.expires_at ? Math.floor((share.expires_at - Date.now()) / 1000) : 30 * 86_400;
   return json(
-    { rootPageId: share.page_id, linkRole: share.role, role: u ? share.role : 'viewer', signedIn: !!u, pages },
+    {
+      scopeType: share.scope_type,
+      scopeName,
+      rootPageId,
+      linkRole: share.role,
+      role: u ? share.role : 'viewer',
+      signedIn: !!u,
+      hasInteractiveRole,
+      workspaceStyle,
+      projects,
+      pages: visiblePages,
+    },
     200,
     { 'set-cookie': cookie(SHARE_COOKIE, token, maxAge) }
   );

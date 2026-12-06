@@ -38,8 +38,43 @@ export function mapFileUrls(text: string, map: Map<string, string>, links?: Rewr
   return next;
 }
 
-/** Every file id a piece of text links to. */
-export const fileIdsInText = (text: string): string[] => [...new Set([...text.matchAll(FILE_URL_G)].map((m) => m[1]!))];
+/** Every file id a piece of text links to (bounded to prevent excessive matches on huge strings). */
+export function fileIdsInText(text: string): string[] {
+  const seen = new Set<string>();
+  const slice = text.length > 500_000 ? text.slice(0, 500_000) : text;
+  for (const m of slice.matchAll(FILE_URL_G)) {
+    seen.add(m[1]!);
+    if (seen.size >= 1000) break;
+  }
+  return [...seen];
+}
+
+function rewriteAttrValue(val: unknown, fileMap: Map<string, string>, links?: RewriteLinks): { next: unknown; changed: boolean } {
+  if (typeof val === 'string') {
+    const next = mapFileUrls(val, fileMap, links);
+    return { next, changed: next !== val };
+  }
+  if (Array.isArray(val)) {
+    let changed = false;
+    const out = val.map((item) => {
+      const r = rewriteAttrValue(item, fileMap, links);
+      if (r.changed) changed = true;
+      return r.next;
+    });
+    return { next: changed ? out : val, changed };
+  }
+  if (val && typeof val === 'object') {
+    let changed = false;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      const r = rewriteAttrValue(v, fileMap, links);
+      if (r.changed) changed = true;
+      out[k] = r.next;
+    }
+    return { next: changed ? out : val, changed };
+  }
+  return { next: val, changed: false };
+}
 
 /**
  * Points an imported or copied document at its new files and page ids: block attributes (image, video,
@@ -53,7 +88,9 @@ export function rewriteDocument(
   newPageId: string,
   links?: RewriteLinks
 ): void {
-  const walk = (node: Y.XmlFragment | Y.XmlElement): void => {
+  const stack: (Y.XmlFragment | Y.XmlElement)[] = [doc.getXmlFragment(fragmentName)];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
     if (node instanceof Y.XmlElement) {
       for (const [key, value] of Object.entries(node.getAttributes() as Record<string, unknown>)) {
         if (key === 'pageId' && typeof value === 'string') {
@@ -66,20 +103,18 @@ export function rewriteDocument(
       }
     }
     for (const child of node.toArray()) {
-      if (child instanceof Y.XmlElement) walk(child);
+      if (child instanceof Y.XmlElement) stack.push(child);
       else if (child instanceof Y.XmlText) {
         let pos = 0;
         for (const op of child.toDelta() as { insert: unknown; attributes?: Record<string, unknown> }[]) {
           const len = typeof op.insert === 'string' ? op.insert.length : 1;
           if (op.attributes) {
-            const before = JSON.stringify(op.attributes);
-            const after = mapFileUrls(before, fileMap, links);
-            if (after !== before) child.format(pos, len, JSON.parse(after));
+            const rewritten = rewriteAttrValue(op.attributes, fileMap, links);
+            if (rewritten.changed) child.format(pos, len, rewritten.next as Record<string, unknown>);
           }
           pos += len;
         }
       }
     }
-  };
-  walk(doc.getXmlFragment(fragmentName));
+  }
 }

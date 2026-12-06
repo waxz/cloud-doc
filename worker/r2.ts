@@ -11,25 +11,35 @@ export interface StorageBackend {
 }
 
 const cleanJoin = (prefix: string, key: string): string => {
+  const parts = key.split('/').filter(Boolean);
+  if (parts.some((s) => s === '.' || s === '..')) throw new HttpError(400, 'invalid storage key');
   const p = prefix.replace(/^\/+|\/+$/g, '');
   const k = key.replace(/^\/+/, '');
   return p ? (k ? `${p}/${k}` : `${p}/`) : k;
 };
 
 /** Parses HTTP `Range: bytes=start-end` into R2 range parameters. */
-function parseRange(range: string | null | undefined): R2Range | undefined {
+function parseRange(range: string | null | undefined): { parsed: R2Range; invalid?: false } | { invalid: true } | undefined {
   if (!range) return undefined;
   const m = /^bytes=(\d*)-(\d*)$/i.exec(range.trim());
-  if (!m) return undefined;
+  if (!m) return { invalid: true };
   const [, a, b] = m;
-  if (a === '' && b !== '') return { suffix: Number(b) };
-  if (a !== '' && b === '') return { offset: Number(a) };
+  if (a === '' && b !== '') {
+    const suffix = Number(b);
+    return Number.isFinite(suffix) && suffix > 0 ? { parsed: { suffix } } : { invalid: true };
+  }
+  if (a !== '' && b === '') {
+    const offset = Number(a);
+    return Number.isFinite(offset) && offset >= 0 ? { parsed: { offset } } : { invalid: true };
+  }
   if (a !== '' && b !== '') {
     const start = Number(a);
     const end = Number(b);
-    if (end >= start) return { offset: start, length: end - start + 1 };
+    if (Number.isFinite(start) && Number.isFinite(end) && end >= start) {
+      return { parsed: { offset: start, length: end - start + 1 } };
+    }
   }
-  return undefined;
+  return { invalid: true };
 }
 
 /**
@@ -50,18 +60,25 @@ export class R2BindingBackend implements StorageBackend {
   }
 
   async get(key: string, range?: string | null): Promise<Response> {
-    const parsedRange = parseRange(range);
+    const rangeCheck = parseRange(range);
+    if (rangeCheck?.invalid) return new Response(null, { status: 416 });
+    const parsedRange = rangeCheck?.parsed;
     const obj = await this.bucket.get(this.fullKey(key), parsedRange ? { range: parsedRange } : undefined);
     if (!obj) return new Response(null, { status: 404 });
     const headers = new Headers();
     obj.writeHttpMetadata(headers);
     if (!headers.has('content-type')) headers.set('content-type', 'application/octet-stream');
     headers.set('etag', obj.httpEtag);
+    headers.set('accept-ranges', 'bytes');
     if (obj.range && 'offset' in obj.range && 'length' in obj.range) {
       const offset = obj.range.offset ?? 0;
       const len = obj.range.length ?? 0;
+      if (obj.size === 0 || offset >= obj.size || len <= 0) {
+        await obj.body?.cancel?.().catch(() => undefined);
+        return new Response(null, { status: 416, headers: { 'content-range': `bytes */${obj.size}` } });
+      }
       headers.set('content-length', String(len));
-      headers.set('content-range', `bytes ${offset}-${Math.max(offset, offset + len - 1)}/${obj.size}`);
+      headers.set('content-range', `bytes ${offset}-${Math.min(obj.size - 1, offset + len - 1)}/${obj.size}`);
       return new Response(obj.body, { status: 206, headers });
     }
     headers.set('content-length', String(obj.size));
@@ -125,11 +142,16 @@ async function sha256HexBytes(msg: string): Promise<string> {
   return hex(await crypto.subtle.digest('SHA-256', enc.encode(msg)));
 }
 
+function encodeRfc3986(v: string): string {
+  return encodeURIComponent(v).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
 function encodeRfc3986Path(path: string): string {
-  return path
-    .split('/')
-    .map((seg) => encodeURIComponent(seg).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`))
-    .join('/');
+  return path.split('/').map(encodeRfc3986).join('/');
+}
+
+function escapeXml(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
 }
 
 /**
@@ -141,7 +163,8 @@ export class R2S3Backend implements StorageBackend {
     private readonly bucketUrl: string,
     private readonly prefix: string,
     private readonly accessKeyId: string,
-    private readonly encryptedSecretKey: string
+    private readonly encryptedSecretKey: string,
+    private readonly plainSecretKey = false
   ) {}
 
   private objectTarget(key: string): { origin: string; pathname: string } {
@@ -168,14 +191,14 @@ export class R2S3Backend implements StorageBackend {
     query: Record<string, string> = {},
     init: { body?: BodyInit | null; headers?: Record<string, string> } = {}
   ): Promise<Response> {
-    const secretKey = await openPassword(this.encryptedSecretKey);
+    const secretKey = this.plainSecretKey ? this.encryptedSecretKey : await openPassword(this.encryptedSecretKey);
     if (!this.accessKeyId || !secretKey) {
       throw new HttpError(400, 'R2 S3 storage requires an Access Key ID and Secret Access Key');
     }
     const { origin, pathname } = key === null ? this.bucketRootTarget() : this.objectTarget(key);
     const canonicalQuery = Object.entries(query)
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-      .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+      .map(([k, v]) => `${encodeRfc3986(k)}=${v === '' ? '' : encodeRfc3986(v)}`)
       .join('&');
     const url = `${origin}${pathname}${canonicalQuery ? `?${canonicalQuery}` : ''}`;
     const host = new URL(origin).host;
@@ -195,7 +218,7 @@ export class R2S3Backend implements StorageBackend {
       if (v !== undefined && v !== '') rawHeaders[k.toLowerCase()] = v;
     }
     const signedNames = Object.keys(rawHeaders)
-      .filter((k) => k === 'host' || k.startsWith('x-amz-') || k === 'content-type')
+      .filter((k) => k === 'host' || k.startsWith('x-amz-') || k === 'content-type' || k === 'content-md5')
       .sort();
     const canonicalHeaders = signedNames.map((k) => `${k}:${rawHeaders[k]!.trim()}\n`).join('');
     const signedHeaders = signedNames.join(';');
@@ -212,11 +235,17 @@ export class R2S3Backend implements StorageBackend {
     reqHeaders.set('x-amz-date', amzDate);
     reqHeaders.set('x-amz-content-sha256', payloadHash);
     reqHeaders.set('authorization', `AWS4-HMAC-SHA256 Credential=${this.accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`);
+    let res: Response;
     try {
-      return await fetch(url, { method, headers: reqHeaders, body: init.body });
-    } catch (err) {
-      throw new HttpError(502, `R2 endpoint "${this.bucketUrl}" is unreachable: ${(err as Error).message}`);
+      res = await fetch(url, { method, headers: reqHeaders, body: init.body, redirect: 'manual', signal: AbortSignal.timeout(30_000) });
+    } catch {
+      throw new HttpError(502, 'R2 storage endpoint is unreachable');
     }
+    if (res.status >= 300 && res.status < 400) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new HttpError(502, 'R2 storage redirect rejected');
+    }
+    return res;
   }
 
   async put(key: string, body: BodyInit | null, contentType: string, length?: string | null): Promise<void> {
@@ -224,6 +253,7 @@ export class R2S3Backend implements StorageBackend {
       body,
       headers: { 'content-type': contentType, ...(length ? { 'content-length': length } : {}) },
     });
+    await res.body?.cancel().catch(() => undefined);
     if (!res.ok) throw new HttpError(502, `R2 upload failed (${res.status})`);
   }
 
@@ -237,7 +267,10 @@ export class R2S3Backend implements StorageBackend {
     if (delimiter) q.delimiter = delimiter;
     if (token) q['continuation-token'] = token;
     const res = await this.signedFetch('GET', null, q);
-    if (!res.ok) throw new HttpError(502, `R2 list failed (${res.status})`);
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new HttpError(502, `R2 list failed (${res.status})`);
+    }
     return res.text();
   }
 
@@ -245,14 +278,35 @@ export class R2S3Backend implements StorageBackend {
     if (key.endsWith('/')) {
       const rootPrefix = cleanJoin(this.prefix, key);
       let token: string | undefined;
-      for (let page = 0; page < 25; page++) {
+      for (let page = 0; page < 50; page++) {
         const xml = await this.listXml(rootPrefix, undefined, token);
         const keys = [...xml.matchAll(/<Key>([^<]+)<\/Key>/g)].map((m) => decodeXml(m[1]!));
-        const base = this.prefix.replace(/^\/+|\/+$/g, '');
-        for (const k of keys) {
-          const rel = base && k.startsWith(`${base}/`) ? k.slice(base.length + 1) : k;
-          const del = await this.signedFetch('DELETE', rel);
-          if (!del.ok && del.status !== 404) throw new HttpError(502, `R2 delete failed (${del.status})`);
+        if (keys.length) {
+          const base = this.prefix.replace(/^\/+|\/+$/g, '');
+          let batchSupported = true;
+          for (let i = 0; i < keys.length && batchSupported; i += 1000) {
+            const slice = keys.slice(i, i + 1000);
+            const bodyXml = `<Delete><Quiet>true</Quiet>${slice.map((k) => `<Object><Key>${escapeXml(k)}</Key></Object>`).join('')}</Delete>`;
+            const md5 = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('MD5', enc.encode(bodyXml)))));
+            const batchRes = await this.signedFetch('POST', null, { delete: '' }, {
+              body: bodyXml,
+              headers: { 'content-type': 'application/xml', 'content-md5': md5 },
+            });
+            await batchRes.body?.cancel().catch(() => undefined);
+            if (batchRes.status === 405 || batchRes.status === 501) {
+              batchSupported = false;
+              break;
+            }
+            if (!batchRes.ok) throw new HttpError(502, `R2 delete failed (${batchRes.status})`);
+          }
+          if (!batchSupported) {
+            for (const k of keys) {
+              const rel = base && k.startsWith(`${base}/`) ? k.slice(base.length + 1) : k;
+              const del = await this.signedFetch('DELETE', rel);
+              await del.body?.cancel().catch(() => undefined);
+              if (!del.ok && del.status !== 404) throw new HttpError(502, `R2 delete failed (${del.status})`);
+            }
+          }
         }
         const next = /<NextContinuationToken>([^<]+)<\/NextContinuationToken>/.exec(xml)?.[1];
         if (!next || !/<IsTruncated>true<\/IsTruncated>/i.test(xml)) break;
@@ -261,6 +315,7 @@ export class R2S3Backend implements StorageBackend {
       return;
     }
     const res = await this.signedFetch('DELETE', key);
+    await res.body?.cancel().catch(() => undefined);
     if (!res.ok && res.status !== 404) throw new HttpError(502, `R2 delete failed (${res.status})`);
   }
 
@@ -278,18 +333,27 @@ export class R2S3Backend implements StorageBackend {
 
   async listObjects(key: string): Promise<string[]> {
     const basePrefix = cleanJoin(this.prefix, key);
-    const xml = await this.listXml(basePrefix);
     const base = this.prefix.replace(/^\/+|\/+$/g, '');
-    return [...xml.matchAll(/<Key>([^<]+)<\/Key>/g)].map((m) => {
-      const k = decodeXml(m[1]!);
-      return base && k.startsWith(`${base}/`) ? k.slice(base.length + 1) : k;
-    });
+    const out: string[] = [];
+    let token: string | undefined;
+    for (let page = 0; page < 20; page++) {
+      const xml = await this.listXml(basePrefix, undefined, token);
+      for (const m of xml.matchAll(/<Key>([^<]+)<\/Key>/g)) {
+        const k = decodeXml(m[1]!);
+        out.push(base && k.startsWith(`${base}/`) ? k.slice(base.length + 1) : k);
+      }
+      const next = /<NextContinuationToken>([^<]+)<\/NextContinuationToken>/.exec(xml)?.[1];
+      if (!next || !/<IsTruncated>true<\/IsTruncated>/i.test(xml)) break;
+      token = decodeXml(next);
+    }
+    return out;
   }
 
   async check(): Promise<{ ok: boolean; message: string }> {
     try {
       const prefix = cleanJoin(this.prefix, '');
       const res = await this.signedFetch('GET', null, { 'list-type': '2', 'max-keys': '1', ...(prefix ? { prefix } : {}) });
+      await res.body?.cancel().catch(() => undefined);
       if (res.ok) return { ok: true, message: 'Connected (R2 S3 API)' };
       if (res.status === 401 || res.status === 403) return { ok: false, message: 'Invalid R2 access key or signature' };
       if (res.status === 404) return { ok: false, message: 'R2 bucket not found' };
@@ -306,5 +370,7 @@ function decodeXml(s: string): string {
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'");
+    .replace(/&apos;|&#39;/g, "'")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)));
 }

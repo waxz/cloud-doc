@@ -1,3 +1,5 @@
+import { clearCachedPages } from './cache';
+
 export type Role = 'viewer' | 'commenter' | 'editor' | 'admin';
 export type WorkspaceRole = 'owner' | 'admin' | 'member';
 
@@ -17,12 +19,20 @@ export interface User {
   role: 'admin' | 'member';
   avatar?: string;
 }
+export interface WorkspaceStyle {
+  font: 'sans' | 'serif' | 'mono';
+  margin: 'narrow' | 'medium' | 'wide';
+  banner: 'none' | 'tint' | 'mist' | 'sunset' | 'forest' | 'slate';
+  background: 'default' | 'warm' | 'cool' | 'paper';
+}
+
 export interface Workspace {
   id: string;
   name: string;
   displayName: string;
   ownerName: string;
   role: WorkspaceRole;
+  style?: WorkspaceStyle;
 }
 export interface Me {
   user: User;
@@ -44,6 +54,7 @@ export interface Page {
   title: string;
   icon: string;
   position: number;
+  share_role?: SharePageRole | null;
   updated_at: number;
   /** Sent when the tree is loaded a level at a time: whether the page has children that are not loaded yet. */
   has_children?: number;
@@ -278,6 +289,7 @@ export interface PageInfo {
   role: Role;
   viaShare: boolean;
   project: { id: string; name: string; workspace_id: string } | null;
+  workspaceStyle?: WorkspaceStyle;
   path: { id: string; title: string }[];
 }
 export interface SearchHit {
@@ -402,19 +414,31 @@ export interface Todo {
   completed_at: number | null;
   created_at: number;
 }
+export type ShareScopeType = 'page' | 'project' | 'workspace';
+export type SharePageRole = 'none' | Role;
+
 export interface Share {
   token: string;
+  scope_type?: ShareScopeType;
+  page_id?: string | null;
+  project_id?: string | null;
+  workspace_id?: string | null;
   role: Role;
   include_subpages: number;
   expires_at: number | null;
   created_by_name?: string | null;
 }
 export interface OpenedShare {
-  rootPageId: string;
+  scopeType?: ShareScopeType;
+  scopeName?: string;
+  rootPageId: string | null;
   linkRole: Role;
   role: Role;
   signedIn: boolean;
-  pages: Page[];
+  hasInteractiveRole?: boolean;
+  workspaceStyle?: WorkspaceStyle;
+  projects?: { id: string; name: string }[];
+  pages: (Page & { shareRole?: Role })[];
 }
 
 export class ApiError extends Error {
@@ -433,15 +457,27 @@ export const TAB_ID = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? 
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   // A request that hangs (a stalled connection, a Worker that never answers) must end in an error the page can show,
-  // not an endless spinner.
-  const res = await fetch(path, {
-    method,
-    headers: { 'x-tab-id': TAB_ID, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(60_000),
-  }).catch((err: Error) => {
-    throw new ApiError(0, err.name === 'TimeoutError' ? 'the server took too long to answer: check your connection and try again' : `could not reach the server (${err.message})`);
-  });
+  // not an endless spinner. Uses AbortController for Safari 15 compatibility.
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 60_000);
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method,
+      headers: { 'x-tab-id': TAB_ID, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new ApiError(0, timedOut ? 'the server took too long to answer: check your connection and try again' : `could not reach the server (${msg})`);
+  } finally {
+    clearTimeout(timer);
+  }
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     throw new ApiError(res.status, body.error ?? res.statusText, body);
@@ -476,12 +512,18 @@ const afterWrite = <T>(prefix: string, promise: Promise<T>) =>
     if (prefix === 'members:' && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('cloud-doc-members-changed'));
   });
 
+const afterAuthChange = <T>(promise: Promise<T>) =>
+  promise.finally(() => {
+    forget('');
+    void clearCachedPages();
+  });
+
 export const api = {
   me: () => call<Me>('GET', '/api/me'),
   authStatus: () => call<{ setup: boolean; adminEmail: string; recovery: boolean; storageEncryption: boolean; openSignup: boolean }>('GET', '/api/auth/status'),
-  recover: (secret: string, email: string, newPassword: string) => afterWrite('', call<Me>('POST', '/api/auth/recover', { secret, email, newPassword })),
+  recover: (secret: string, email: string, newPassword: string) => afterAuthChange(call<Me>('POST', '/api/auth/recover', { secret, email, newPassword })),
   recoverWithLink: (token: string, newPassword: string) =>
-    afterWrite('', call<Me>('POST', '/api/auth/recover-link', { token, newPassword })),
+    afterAuthChange(call<Me>('POST', '/api/auth/recover-link', { token, newPassword })),
   adminSettings: () => call<InstanceSettings>('GET', '/api/admin/settings'),
   setAdminSettings: (
     patch: Partial<{
@@ -505,16 +547,18 @@ export const api = {
   registration: (token: string) => call<{ email: string | null; workspace: string | null; storage: string | null }>('GET', `/api/register/${enc(token)}`),
   recoveryLink: (token: string) => call<{ name: string; email: string; expiresAt: number }>('GET', `/api/recover/${enc(token)}`),
   signup: (email: string, name: string, password: string, token?: string, secret?: string) =>
-    afterWrite('', call<Me>('POST', '/api/auth/signup', { email, name, password, token, ...(secret ? { secret } : {}) })),
+    afterAuthChange(call<Me>('POST', '/api/auth/signup', { email, name, password, token, ...(secret ? { secret } : {}) })),
   // Shared reads are per page and kept briefly: never carry them from one account to the next.
-  login: (email: string, password: string) => afterWrite('', call<Me>('POST', '/api/auth/login', { email, password })),
-  logout: () => afterWrite('', call<void>('POST', '/api/auth/logout')),
+  login: (email: string, password: string) => afterAuthChange(call<Me>('POST', '/api/auth/login', { email, password })),
+  logout: () => afterAuthChange(call<void>('POST', '/api/auth/logout')),
   mcpTokens: () => call<McpToken[]>('GET', '/api/mcp-tokens'),
   createMcpToken: (name: string) => call<McpToken & { token: string }>('POST', '/api/mcp-tokens', { name }),
   revokeMcpToken: (id: string) => call<void>('DELETE', `/api/mcp-tokens/${enc(id)}`),
 
   createWorkspace: (name: string, storageId: string) => afterWrite('', call<Workspace>('POST', '/api/workspaces', { name, storageId })),
   renameWorkspace: (wid: string, name: string) => call<void>('PATCH', `/api/workspaces/${wid}`, { name }),
+  updateWorkspace: (wid: string, patch: { name?: string; style?: Partial<WorkspaceStyle> }) =>
+    call<{ id: string; name: string; style: WorkspaceStyle }>('PATCH', `/api/workspaces/${wid}`, patch),
   deleteWorkspace: (wid: string) => call<void>('DELETE', `/api/workspaces/${wid}`),
   members: (wid: string) => call<{ members: Member[]; invites: Invite[] }>('GET', `/api/workspaces/${wid}/members`),
   availableMembers: (wid: string, q = '') =>
@@ -619,9 +663,27 @@ export const api = {
   addTodo: (title: string, sourceType?: string, sourceId?: string, references?: Todo['references']) => call<Todo>('POST', '/api/todos', { title, sourceType, sourceId, references }),
   setTodoCompleted: (id: string, completed: boolean) => call<void>('PATCH', `/api/todos/${id}`, { completed }),
 
-  shares: (id: string) => call<Share[]>('GET', `/api/pages/${id}/shares`),
-  createShare: (id: string, role: Role, includeSubpages: boolean, expiresInDays: number | null) =>
-    call<Share>('POST', `/api/pages/${id}/shares`, { role, includeSubpages, expiresInDays }),
+  shares: (id: string, scopeType: ShareScopeType = 'page') =>
+    call<Share[]>(
+      'GET',
+      scopeType === 'page' ? `/api/pages/${id}/shares` : scopeType === 'project' ? `/api/projects/${id}/shares` : `/api/workspaces/${id}/shares`
+    ),
+  createShare: (
+    id: string,
+    role: Role,
+    includeSubpages: boolean,
+    expiresInDays: number | null,
+    opts?: { scopeType?: ShareScopeType }
+  ) => {
+    const scopeType = opts?.scopeType ?? 'page';
+    const path =
+      scopeType === 'page' ? `/api/pages/${id}/shares` : scopeType === 'project' ? `/api/projects/${id}/shares` : `/api/workspaces/${id}/shares`;
+    return call<Share>('POST', path, { role, includeSubpages, expiresInDays });
+  },
+  updateShare: (token: string, patch: { role?: Role; includeSubpages?: boolean; expiresInDays?: number | null }) =>
+    call<Share>('PATCH', `/api/shares/${token}`, patch),
+  setPageShareRole: (id: string, role: 'inherit' | SharePageRole) =>
+    call<{ id: string; share_role: SharePageRole | null }>('PATCH', `/api/pages/${id}/share-role`, { role }),
   deleteShare: (token: string) => call<void>('DELETE', `/api/shares/${token}`),
   openShare: (token: string) => call<OpenedShare>('GET', `/api/share/${token}`),
 

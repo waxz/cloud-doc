@@ -33,7 +33,7 @@ export async function usableStorage(env: Env, userId: string, storageId: string)
   return null;
 }
 
-function cleanUrl(v: unknown): string {
+function cleanUrl(v: unknown, reqUrl?: string): string {
   const raw = str(v, 'WebDAV URL', 500);
   let u: URL;
   try {
@@ -41,8 +41,10 @@ function cleanUrl(v: unknown): string {
   } catch {
     throw new HttpError(400, 'the WebDAV URL is not valid');
   }
+  const reqOrigin = reqUrl ? (() => { try { return new URL(reqUrl); } catch { return null; } })() : null;
+  const allowLocal = !!reqOrigin && reqOrigin.protocol === 'http:' && (reqOrigin.hostname === 'localhost' || reqOrigin.hostname === '127.0.0.1' || reqOrigin.hostname === '[::1]');
   const isLocal = u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]' || u.hostname === '::1';
-  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && isLocal)) {
+  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && isLocal && allowLocal)) {
     throw new HttpError(400, 'the WebDAV URL must start with https://');
   }
   if (u.username || u.password) throw new HttpError(400, 'put the username and password in their own fields, not in the URL');
@@ -84,15 +86,15 @@ interface StorageInput {
 }
 
 /** Where a storage points: server URL + folder path (or one whole URL), falling back to what's saved. */
-function addressOf(b: StorageInput, saved?: { url: string; root_path?: string }): { url: string; rootPath: string; split: boolean } {
+function addressOf(b: StorageInput, saved?: { url: string; root_path?: string }, reqUrl?: string): { url: string; rootPath: string; split: boolean } {
   if (b.baseUrl !== undefined || b.path !== undefined) {
     const cur = saved ? splitUrl(saved.url, saved.root_path ?? '') : { baseUrl: '', path: '' };
     const parts = cleanPath(b.path ?? cur.path);
-    return { url: joinUrl(cleanUrl(b.baseUrl ?? cur.baseUrl), parts), rootPath: parts.join('/'), split: true };
+    return { url: joinUrl(cleanUrl(b.baseUrl ?? cur.baseUrl, reqUrl), parts), rootPath: parts.join('/'), split: true };
   }
-  if (b.url !== undefined) return { url: cleanUrl(b.url), rootPath: '', split: false };
+  if (b.url !== undefined) return { url: cleanUrl(b.url, reqUrl), rootPath: '', split: false };
   if (saved) return { url: saved.url, rootPath: saved.root_path ?? '', split: false };
-  return { url: cleanUrl(undefined), rootPath: '', split: false };
+  return { url: cleanUrl(undefined, reqUrl), rootPath: '', split: false };
 }
 
 function resolveKind(b: StorageInput, u: User, saved?: { kind?: StorageKind }): StorageKind {
@@ -108,7 +110,8 @@ function resolveAddressForKind(
   env: Env,
   kind: StorageKind,
   b: StorageInput,
-  saved?: { url: string; root_path?: string }
+  saved?: { url: string; root_path?: string },
+  reqUrl?: string
 ): { url: string; rootPath: string; split: boolean } {
   if (kind === 'r2_binding') {
     if (!env.R2) throw new HttpError(400, 'R2 Worker binding (R2) is not configured in wrangler.toml');
@@ -116,7 +119,7 @@ function resolveAddressForKind(
     const parts = cleanPath(b.path ?? curPath);
     return { url: joinUrl('r2://binding', parts), rootPath: parts.join('/'), split: false };
   }
-  return addressOf(b, saved);
+  return addressOf(b, saved, reqUrl);
 }
 
 /** Before saving an address that has a folder path: the server must answer and the folder is created if missing. */
@@ -125,10 +128,11 @@ async function prepareFolder(
   kind: StorageKind,
   a: { url: string; rootPath: string; split: boolean },
   username: string,
-  password: string
+  password: string,
+  plainPassword: boolean
 ): Promise<void> {
   if (kind !== 'webdav' || !a.split || !a.rootPath) return;
-  const r = await probeStorage(env, { id: 'new', kind, url: a.url, username, password }, a.rootPath, true);
+  const r = await probeStorage(env, { id: 'new', kind, url: a.url, username, password }, a.rootPath, true, plainPassword);
   if (!r.ok) throw new HttpError(400, `can't use this storage: ${r.message}`);
 }
 
@@ -137,7 +141,7 @@ export async function createStorage(req: Request, env: Env, user: User | null, u
   const u = requireUser(user);
   const b = await readJson<StorageInput>(req);
   const kind = resolveKind(b, u);
-  const addr = resolveAddressForKind(env, kind, b);
+  const addr = resolveAddressForKind(env, kind, b, undefined, req.url);
   const row = {
     id: newId(),
     name: str(b.name, 'name', 80),
@@ -147,7 +151,7 @@ export async function createStorage(req: Request, env: Env, user: User | null, u
     username: kind === 'r2_binding' ? '' : typeof b.username === 'string' ? b.username.trim() : '',
     password: kind === 'r2_binding' ? '' : typeof b.password === 'string' ? b.password : '',
   };
-  await prepareFolder(env, kind, addr, row.username, row.password);
+  await prepareFolder(env, kind, addr, row.username, row.password, true);
   await env.DB.prepare('INSERT INTO storages (id, user_id, name, kind, url, root_path, username, password, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .bind(row.id, owner, row.name, row.kind, row.url, row.root_path, row.username, await sealPassword(row.password), Date.now())
     .run();
@@ -162,17 +166,18 @@ export async function updateStorage(req: Request, env: Env, user: User | null, s
   const s = await ownedStorage(env, u, sid);
   const b = await readJson<StorageInput>(req);
   const kind = resolveKind(b, u, s);
-  const addr = resolveAddressForKind(env, kind, b, s);
-  const rawPass = kind === 'r2_binding' ? '' : typeof b.password === 'string' && b.password !== '' ? b.password : s.password;
+  const addr = resolveAddressForKind(env, kind, b, s, req.url);
+  const hasNewPassword = kind !== 'r2_binding' && typeof b.password === 'string' && b.password !== '';
+  const rawPass = kind === 'r2_binding' ? '' : hasNewPassword ? b.password! : s.password;
   const next = {
     name: b.name !== undefined ? str(b.name, 'name', 80) : s.name,
     kind,
     url: addr.url,
     root_path: addr.rootPath,
     username: kind === 'r2_binding' ? '' : typeof b.username === 'string' ? b.username.trim() : s.username,
-    password: kind === 'r2_binding' ? '' : typeof b.password === 'string' && b.password !== '' ? await sealPassword(b.password) : s.password,
+    password: kind === 'r2_binding' ? '' : hasNewPassword ? await sealPassword(b.password!) : s.password,
   };
-  await prepareFolder(env, kind, addr, next.username, rawPass);
+  await prepareFolder(env, kind, addr, next.username, rawPass, hasNewPassword);
   await env.DB.prepare('UPDATE storages SET name = ?, kind = ?, url = ?, root_path = ?, username = ?, password = ? WHERE id = ?')
     .bind(next.name, next.kind, next.url, next.root_path, next.username, next.password, sid)
     .run();
@@ -211,15 +216,16 @@ export async function testStorage(req: Request, env: Env, user: User | null, sid
   const b = await readJson<StorageInput>(req);
   const saved = sid ? await ownedStorage(env, u, sid) : null;
   const kind = resolveKind(b, u, saved ?? undefined);
-  const addr = resolveAddressForKind(env, kind, b, saved ?? undefined);
+  const addr = resolveAddressForKind(env, kind, b, saved ?? undefined, req.url);
+  const hasNewPassword = kind !== 'r2_binding' && typeof b.password === 'string' && b.password !== '';
   const target = {
     id: saved?.id ?? 'test',
     kind,
     url: addr.url,
     username: kind === 'r2_binding' ? '' : typeof b.username === 'string' ? b.username.trim() : (saved?.username ?? ''),
-    password: kind === 'r2_binding' ? '' : typeof b.password === 'string' && b.password !== '' ? b.password : (saved?.password ?? ''),
+    password: kind === 'r2_binding' ? '' : hasNewPassword ? b.password! : (saved?.password ?? ''),
   };
-  return json(await probeStorage(env, target, addr.rootPath, b.create === true));
+  return json(await probeStorage(env, target, addr.rootPath, b.create === true, hasNewPassword));
 }
 
 async function requireOwnStorage(env: Env, owner: string, storageId: string): Promise<void> {
@@ -609,7 +615,7 @@ export async function adminCreateSharedStorage(req: Request, env: Env, user: Use
   const admin = requireAdmin(user);
   const b = await readJson<StorageInput>(req);
   const kind = resolveKind(b, admin);
-  const addr = resolveAddressForKind(env, kind, b);
+  const addr = resolveAddressForKind(env, kind, b, undefined, req.url);
   const row = {
     id: newId(),
     name: str(b.name, 'name', 80),
@@ -619,7 +625,7 @@ export async function adminCreateSharedStorage(req: Request, env: Env, user: Use
     username: kind === 'r2_binding' ? '' : typeof b.username === 'string' ? b.username.trim() : '',
     password: kind === 'r2_binding' ? '' : typeof b.password === 'string' ? b.password : '',
   };
-  await prepareFolder(env, kind, addr, row.username, row.password);
+  await prepareFolder(env, kind, addr, row.username, row.password, true);
   await env.DB.prepare('INSERT INTO storages (id, user_id, name, kind, url, root_path, username, password, shared, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)')
     .bind(row.id, admin.id, row.name, row.kind, row.url, row.root_path, row.username, await sealPassword(row.password), Date.now())
     .run();
@@ -631,17 +637,18 @@ export async function adminUpdateSharedStorage(req: Request, env: Env, user: Use
   const s = await sharedStorageOrThrow(env, sid);
   const b = await readJson<StorageInput>(req);
   const kind = resolveKind(b, admin, s);
-  const addr = resolveAddressForKind(env, kind, b, s);
-  const rawPass = kind === 'r2_binding' ? '' : typeof b.password === 'string' && b.password !== '' ? b.password : s.password;
+  const addr = resolveAddressForKind(env, kind, b, s, req.url);
+  const hasNewPassword = kind !== 'r2_binding' && typeof b.password === 'string' && b.password !== '';
+  const rawPass = kind === 'r2_binding' ? '' : hasNewPassword ? b.password! : s.password;
   const next = {
     name: b.name !== undefined ? str(b.name, 'name', 80) : s.name,
     kind,
     url: addr.url,
     root_path: addr.rootPath,
     username: kind === 'r2_binding' ? '' : typeof b.username === 'string' ? b.username.trim() : s.username,
-    password: kind === 'r2_binding' ? '' : typeof b.password === 'string' && b.password !== '' ? await sealPassword(b.password) : s.password,
+    password: kind === 'r2_binding' ? '' : hasNewPassword ? await sealPassword(b.password!) : s.password,
   };
-  await prepareFolder(env, kind, addr, next.username, rawPass);
+  await prepareFolder(env, kind, addr, next.username, rawPass, hasNewPassword);
   await env.DB.prepare('UPDATE storages SET name = ?, kind = ?, url = ?, root_path = ?, username = ?, password = ? WHERE id = ?')
     .bind(next.name, next.kind, next.url, next.root_path, next.username, next.password, sid)
     .run();
@@ -661,7 +668,8 @@ export async function adminTestSharedStorage(req: Request, env: Env, user: User 
   const saved = sid ? await sharedStorageOrThrow(env, sid) : null;
   const b = await readJson<StorageInput>(req);
   const kind = resolveKind(b, admin, saved ?? undefined);
-  const addr = resolveAddressForKind(env, kind, b, saved ?? undefined);
+  const addr = resolveAddressForKind(env, kind, b, saved ?? undefined, req.url);
+  const hasNewPassword = kind !== 'r2_binding' && typeof b.password === 'string' && b.password !== '';
   return json(
     await probeStorage(
       env,
@@ -670,10 +678,11 @@ export async function adminTestSharedStorage(req: Request, env: Env, user: User 
         kind,
         url: addr.url,
         username: kind === 'r2_binding' ? '' : typeof b.username === 'string' ? b.username.trim() : (saved?.username ?? ''),
-        password: kind === 'r2_binding' ? '' : typeof b.password === 'string' && b.password !== '' ? b.password : (saved?.password ?? ''),
+        password: kind === 'r2_binding' ? '' : hasNewPassword ? b.password! : (saved?.password ?? ''),
       },
       addr.rootPath,
-      b.create === true
+      b.create === true,
+      hasNewPassword
     )
   );
 }

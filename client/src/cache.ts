@@ -95,3 +95,19 @@ export async function writeCachedPage(
     // Ignore background prune errors.
   }
 }
+
+/** Clears all cached page snapshots and metadata (e.g., on sign-out or account switch). */
+export async function clearCachedPages(): Promise<void> {
+  const db = await openCacheDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}

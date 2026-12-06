@@ -55,6 +55,8 @@ export interface SyncOptions {
   force?: boolean;
 }
 
+export type SyncDocStatus = 'synced' | 'rate_limited' | 'no_storage' | 'missing_page';
+
 export interface LiveWorkspaceManifest {
   format: 'cloud-doc-live';
   version: 1;
@@ -149,7 +151,12 @@ export async function syncWorkspaceManifest(env: Env, wid: string, opts: SyncOpt
   const owner = members.results.find((m) => m.role === 'owner');
   const refsByFile = new Map<string, string[]>();
   for (const r of refs.results) {
-    refsByFile.set(r.file_id, [...(refsByFile.get(r.file_id) ?? []), r.page_id]);
+    let list = refsByFile.get(r.file_id);
+    if (!list) {
+      list = [];
+      refsByFile.set(r.file_id, list);
+    }
+    list.push(r.page_id);
   }
   const manifest: LiveWorkspaceManifest = {
     format: 'cloud-doc-live',
@@ -170,14 +177,14 @@ export async function syncWorkspaceManifest(env: Env, wid: string, opts: SyncOpt
 }
 
 /** Mirrors one page's Yjs document bytes to workspace storage (`cloud-doc/<wid>/pages/<pageId>.ydoc`). */
-export async function syncPageDocToStorage(env: Env, pageId: string, state: Uint8Array, opts: SyncOptions = {}): Promise<boolean> {
+export async function syncPageDocToStorage(env: Env, pageId: string, state: Uint8Array, opts: SyncOptions = {}): Promise<SyncDocStatus> {
   const wid = await workspaceOfPage(env, pageId).catch(() => '');
-  if (!wid) return false;
-  if (!allowAutoSync(wid, 'doc', pageId, opts.force)) return false;
+  if (!wid) return 'missing_page';
+  if (!allowAutoSync(wid, 'doc', pageId, opts.force)) return 'rate_limited';
   const storage = await workspacePrimaryStorage(env, wid);
-  if (!storage) return false;
+  if (!storage) return 'no_storage';
   await storageClient(env, storage).put(pageDocKey(wid, pageId), state as Uint8Array<ArrayBuffer>, 'application/octet-stream', String(state.byteLength));
-  return true;
+  return 'synced';
 }
 
 /** Mirrors all comments and discussions for a page into `cloud-doc/<wid>/pages/<pageId>.comments.json`. */
