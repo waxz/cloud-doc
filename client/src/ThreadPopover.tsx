@@ -25,17 +25,28 @@ export function ThreadPopover({ pageId, me, role, dark = false, onOpenPanel, onE
 }) {
   const [anchor, setAnchor] = useState<Anchor | null>(null);
   const [comments, setComments] = useState<Comment[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [members, setMembers] = useState<RegisteredMember[]>([]);
   const box = useRef<HTMLDivElement>(null);
   const [place, setPlace] = useState<{ left: number; top: number; width: number } | null>(null);
 
-  const load = useCallback(() => api.comments(pageId).then(setComments, (e) => onError(errorText(e))), [pageId, onError]);
+  const load = useCallback(() => {
+    setLoaded(false);
+    return api.comments(pageId).then(
+      (rows) => {
+        setComments(rows);
+        setLoaded(true);
+      },
+      (e) => onError(errorText(e))
+    );
+  }, [pageId, onError]);
 
   useEffect(() => {
     const peek = (event: Event) => {
       const detail = (event as CustomEvent<Anchor>).detail;
       if (!detail?.id) return;
-      // the same marker again closes it
+      // the same marker again closes it; clear loaded synchronously so stale comments from an earlier open never dismiss a new thread
+      setLoaded(false);
       setAnchor((current) => (current && current.id === detail.id ? null : detail));
     };
     window.addEventListener('cloud-doc-peek-comment', peek);
@@ -43,7 +54,10 @@ export function ThreadPopover({ pageId, me, role, dark = false, onOpenPanel, onE
   }, []);
 
   useEffect(() => {
-    if (!anchor) return;
+    if (!anchor) {
+      setLoaded(false);
+      return;
+    }
     void load();
     const loadMembers = () => api.commentMembers(pageId).then(setMembers, () => undefined);
     loadMembers();
@@ -83,14 +97,14 @@ export function ThreadPopover({ pageId, me, role, dark = false, onOpenPanel, onE
     setPlace({ left, top, width });
   }, [anchor, comments]);
 
-  if (!anchor) return null;
-  const root = comments.find((c) => c.id === anchor.id && c.id === c.thread_id) ?? comments.find((c) => c.id === anchor.id);
+  const root = anchor ? (comments.find((c) => c.id === anchor.id && c.id === c.thread_id) ?? comments.find((c) => c.id === anchor.id)) : undefined;
   const thread = root && comments.find((c) => c.id === root.thread_id);
-  if (comments.length && !thread) {
-    // deleted meanwhile
-    setTimeout(() => setAnchor(null), 0);
-    return null;
-  }
+  useEffect(() => {
+    if (anchor && loaded && !thread) setAnchor(null);
+  }, [anchor, loaded, thread]);
+
+  if (!anchor) return null;
+  if (loaded && !thread) return null;
   const run = async (action: () => Promise<unknown>) => {
     try {
       await action();

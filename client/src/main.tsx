@@ -5,6 +5,9 @@ import './styles.css';
 import { MantineProvider, createTheme } from '@mantine/core';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import { syncVisualViewport } from './viewport';
+
+syncVisualViewport();
 
 const SITE_FONT = "'Charter', 'Source Serif 4', Georgia, 'Iowan Old Style', Cambria, 'Noto Serif', serif";
 

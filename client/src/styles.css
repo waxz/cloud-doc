@@ -470,7 +470,7 @@ button.page-icon:hover { background: var(--hover); }
 @media print {
   /* Only the article: no sidebar, header, panels, menus or other floating UI. */
   .navbar, .mantine-AppShell-navbar, .mantine-AppShell-header, .page-header, .page-bar, .side-panel,
-  .editor-highlight-layer, .selection-comment, .bn-side-menu, .bn-formatting-toolbar, .bn-suggestion-menu,
+  .editor-highlight-layer, .selection-comment, .bn-side-menu, .bn-formatting-toolbar, .quick-edit-bar, .bn-suggestion-menu,
   .mantine-Menu-dropdown, .mantine-Popover-dropdown, .mantine-Tooltip-tooltip, .mantine-Modal-root, .mantine-Drawer-root,
   .mantine-Notifications-root, [data-portal], .pdf-reader-bar, .add-icon, .page-loading { display: none !important; }
   html, body, #root, .mantine-AppShell-root, .mantine-AppShell-main, .main, .page-layout, .page-main {
@@ -758,25 +758,69 @@ button.page-icon:hover { background: var(--hover); }
 
 /* The formatting toolbar is wider than a phone: keep it on screen, let it scroll sideways, and keep keyboard accessory bars clear of the active line. */
 @media (max-width: 48em), (pointer: coarse) {
-  .main {
+  .main, .shared-main {
     height: var(--bn-vv-height, 100dvh);
     scroll-padding-top: 64px;
-    scroll-padding-bottom: 72px;
+    scroll-padding-bottom: 108px;
   }
   .bn-mantine .bn-select.mantine-Menu-dropdown {
     max-height: min(240px, calc(var(--bn-vv-height, 100dvh) - 88px)) !important;
     overflow-y: auto !important;
     -webkit-overflow-scrolling: touch;
   }
+  .bn-suggestion-menu {
+    max-width: calc(100vw - 16px) !important;
+    max-height: min(230px, calc(var(--bn-vv-height, 100dvh) - 116px)) !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch;
+  }
 }
 @media (max-width: 48em) {
-  .page { padding-bottom: 240px; }
+  /* Lock root page scrolling on iOS Safari so opening the virtual keyboard cannot pan the header or toolbar out of alignment. */
+  html, body, #root { height: 100%; overflow: hidden; overscroll-behavior: none; }
+  .main {
+    position: fixed;
+    top: var(--bn-vv-top, 0px);
+    left: var(--bn-vv-left, 0px);
+    right: 0;
+    width: var(--bn-vv-width, 100%);
+    height: var(--bn-vv-height, 100dvh);
+    min-height: 0 !important;
+    padding-inline-start: 0 !important;
+    overflow-y: auto;
+    overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: contain;
+  }
+  .shared {
+    position: fixed;
+    top: var(--bn-vv-top, 0px);
+    left: var(--bn-vv-left, 0px);
+    right: 0;
+    width: var(--bn-vv-width, 100%);
+    height: var(--bn-vv-height, 100dvh);
+  }
+  .shared-main {
+    height: 100%;
+    overflow-y: auto;
+    overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: contain;
+  }
+  .page { padding-bottom: max(260px, 55dvh); }
+  html[data-keyboard-open="true"] .page { padding-bottom: max(320px, 65dvh); }
   .bn-mobile-formatting-toolbar {
     background: color-mix(in srgb, var(--mantine-color-body) 96%, transparent);
     backdrop-filter: blur(8px);
     border-top: 1px solid var(--line);
     box-shadow: 0 -4px 16px rgb(0 0 0 / 8%);
-    padding: 4px 8px calc(4px + env(safe-area-inset-bottom, 0px));
+    /* Docked directly above the virtual keyboard: skip safe-area-inset-bottom so Face ID bezel padding does not cover text. */
+    box-sizing: border-box;
+    width: var(--bn-vv-width, 100vw);
+    max-width: 100vw;
+    padding: 4px 8px !important;
+    align-items: center;
+    gap: 4px;
   }
   .bn-mobile-formatting-toolbar .bn-formatting-toolbar {
     border: 0 !important;
@@ -784,12 +828,58 @@ button.page-icon:hover { background: var(--hover); }
     background: transparent !important;
     border-radius: 0 !important;
     padding: 0 !important;
-    max-width: 100% !important;
-    width: 100%;
+    flex: 1 1 0%;
+    min-width: 0;
+    max-width: none !important;
+    width: auto;
+    gap: 2px;
+  }
+  .bn-mobile-formatting-toolbar .bn-button {
+    min-width: 34px;
+    height: 34px;
+  }
+  .bn-mobile-formatting-toolbar .bn-mobile-kb-dismiss {
+    flex: none;
+    color: var(--bn-colors-menu-text, var(--ink)) !important;
+    background-color: var(--bn-colors-menu-background, var(--mantine-color-body)) !important;
+    border: none !important;
+    border-left: 1px solid var(--line) !important;
+    border-radius: 6px !important;
   }
   .bn-formatting-toolbar, .bn-link-toolbar { max-width: calc(100vw - 16px); overflow-x: auto; flex-wrap: nowrap; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
   .bn-formatting-toolbar::-webkit-scrollbar, .bn-link-toolbar::-webkit-scrollbar { display: none; }
   .bn-formatting-toolbar > *, .bn-link-toolbar > * { flex: none; }
+  .bn-menu-dropdown, .bn-color-picker-dropdown, .bn-popover-content {
+    max-width: calc(100vw - 16px);
+    max-height: calc(var(--bn-vv-height, 100dvh) - 68px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+}
+
+/* ---- desktop quick-edit dock ---- */
+.quick-edit-bar {
+  position: sticky;
+  bottom: 14px;
+  z-index: 25;
+  display: flex;
+  justify-content: center;
+  max-width: calc(100% - 32px);
+  margin: 18px auto 0;
+  pointer-events: none;
+}
+.quick-edit-bar .quick-edit-toolbar {
+  pointer-events: auto;
+  max-width: 100%;
+  flex-wrap: wrap !important;
+  justify-content: center;
+  gap: 2px;
+  padding: 4px 6px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--mantine-color-body) 95%, transparent) !important;
+  backdrop-filter: blur(10px);
+  overflow: visible;
 }
 
 /* ---- block layout: floats, widths and columns come from per-block rules the editor writes (see layoutCss in Editor.tsx) ---- */

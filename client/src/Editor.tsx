@@ -5,18 +5,21 @@ import { BlockNoteView } from '@blocknote/mantine';
 import {
   BasicTextStyleButton,
   blockTypeSelectItems,
+  ComponentsContext,
   FormattingToolbar,
   FormattingToolbarController,
   getDefaultReactSlashMenuItems,
   getFormattingToolbarItems,
   useBlockNoteEditor,
+  useEditorState,
+  usePortalElement,
   useSelectedBlocks,
   SuggestionMenuController,
   useComponentsContext,
   useCreateBlockNote,
   useUIMode,
 } from '@blocknote/react';
-import { ActionIcon, Alert, Avatar, Button, Checkbox, Group, Loader, Modal, Popover, SegmentedControl, Slider, Stack, Switch, Text, Textarea, Tooltip, UnstyledButton } from '@mantine/core';
+import { ActionIcon, Alert, Avatar, Button, Checkbox, Group, Loader, Menu, Modal, Popover, SegmentedControl, Slider, Stack, Switch, Text, Textarea, TextInput, Tooltip, UnstyledButton } from '@mantine/core';
 import { EmojiGrid } from './EmojiPicker';
 import { blocksToMarkdown, RichText } from './richText';
 import {
@@ -45,7 +48,7 @@ import {
   IconPilcrow,
 } from '@tabler/icons-react';
 import { useMediaQuery } from '@mantine/hooks';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import YProvider from 'y-partyserver/provider';
 import { Awareness } from 'y-protocols/awareness';
 import * as Y from 'yjs';
@@ -53,7 +56,7 @@ import { api, TAB_ID, type Comment, type WorkspaceStyle } from './api';
 import { readCachedPage, writeCachedPage } from './cache';
 import { attachLiveMode } from './liveMode';
 import { href, navigate } from './route';
-import { IconArticle, IconEyeOff, IconLayoutColumns, IconMessageCircle, IconTextSize } from '@tabler/icons-react';
+import { IconArticle, IconEyeOff, IconKeyboardHide, IconLayoutColumns, IconLink, IconMessageCircle, IconTextSize } from '@tabler/icons-react';
 import { COMMENT_COLORS, HIGHLIGHT_SHAPES, PageContext, type HighlightShape, schema, type Schema } from './blocks';
 import { createCodeHighlighter } from './codeHighlight';
 import { startBackgroundTask } from './tasks';
@@ -668,7 +671,7 @@ function snapshotProvider(doc: Y.Doc, pageId: string, getUpdatedAt: () => number
  * body. Mount with `key={pageId}` so each page gets a fresh connection.
  */
 export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pageId, knownUpdatedAt, me, canEdit, canAdmin, canComment, dark, hideAnnotations, onToggleHideAnnotations, onOpenComments, onTitle, onIcon, onMessage, onEditor, onComment, onError }: Props) {
-  const phone = useMediaQuery('(max-width: 48em)');
+  const phone = useMediaQuery('(max-width: 48em)', undefined, { getInitialValueInEffect: false });
   // A guest (not signed in) reads a snapshot fetched over HTTP and opens no live connection, so they send
   // nothing to the room and never show up in anyone's list of who is on the page.
   const guest = !me.accountId;
@@ -705,6 +708,7 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
   const [markdownOpen, setMarkdownOpen] = useState(false);
   const [markdownDraft, setMarkdownDraft] = useState('');
   const [markdownTab, setMarkdownTab] = useState<'edit' | 'preview'>('edit');
+  const [linkDraft, setLinkDraft] = useState<{ url: string; existingUrl: string; text: string; from: number; to: number } | null>(null);
   const [markdownBusy, setMarkdownBusy] = useState(false);
   const [highlightComments, setHighlightComments] = useState<Comment[]>([]);
   const [activeThread, setActiveThread] = useState<string | null>(null);
@@ -1047,48 +1051,99 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
     if (!editable || !synced) return;
     if (!window.matchMedia('(max-width: 48em), (pointer: coarse)').matches) return;
     let raf = 0;
+    const timers: number[] = [];
+
     const keepLineClear = () => {
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
-        if (!editor.isFocused()) return;
-        const main = document.querySelector<HTMLElement>('.main');
-        if (!main) return;
+        if (window.matchMedia('(max-width: 48em)').matches && (window.scrollY !== 0 || window.scrollX !== 0)) {
+          window.scrollTo(0, 0);
+        }
+        const scroller = document.querySelector<HTMLElement>('.main, .shared-main');
+        if (!scroller) return;
+        const activeEl = document.activeElement;
+        const isPageInput = activeEl instanceof HTMLElement && !!activeEl.closest('.page') && (activeEl.matches('textarea, input') || activeEl.classList.contains('title'));
+        if (!isPageInput && !editor.isFocused()) return;
+
         let rect: { top: number; bottom: number } | null = null;
-        try {
-          rect = editor.prosemirrorView.coordsAtPos(editor.prosemirrorState.selection.head);
-        } catch {
-          return;
+        if (isPageInput) {
+          rect = activeEl.getBoundingClientRect();
+        } else {
+          try {
+            rect = editor.prosemirrorView.coordsAtPos(editor.prosemirrorState.selection.head);
+          } catch {
+            return;
+          }
         }
         if (!rect) return;
-        const headerBottom = document.querySelector<HTMLElement>('.page-header')?.getBoundingClientRect().bottom ?? 52;
+
+        const scrollerRect = scroller.getBoundingClientRect();
+        const headerBottom = scroller.querySelector<HTMLElement>('.page-header')?.getBoundingClientRect().bottom ?? scrollerRect.top;
         const mobileBar = document.querySelector<HTMLElement>('.bn-mobile-formatting-toolbar');
-        const desktopBar = !mobileBar ? document.querySelector<HTMLElement>('.bn-formatting-toolbar') : null;
+        const floatingBar = !mobileBar
+          ? document.querySelector<HTMLElement>('.bn-formatting-toolbar, .bn-link-toolbar, .bn-suggestion-menu')
+          : null;
         const vv = window.visualViewport;
         const vvBottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
-        const bottomLimit = mobileBar ? mobileBar.getBoundingClientRect().top - 12 : vvBottom - 16;
-        const topLimit = headerBottom + 8;
+        const bottomLimit = mobileBar ? Math.min(mobileBar.getBoundingClientRect().top, vvBottom) - 20 : vvBottom - 24;
+        const topLimit = headerBottom + 10;
+
         if (rect.bottom > bottomLimit) {
-          main.scrollTop += rect.bottom - bottomLimit;
+          scroller.scrollTop += rect.bottom - bottomLimit;
         } else if (rect.top < topLimit) {
-          main.scrollTop -= topLimit - rect.top;
+          scroller.scrollTop -= topLimit - rect.top;
         }
-        if (desktopBar && !editor.prosemirrorState.selection.empty) {
-          const barRect = desktopBar.getBoundingClientRect();
-          if (rect.bottom > barRect.top - 4 && rect.top < barRect.bottom + 4) {
-            main.scrollTop += Math.max(48, rect.bottom - barRect.top + 8);
+
+        if (floatingBar) {
+          const barRect = floatingBar.getBoundingClientRect();
+          if (barRect.width > 0 && barRect.height > 0 && rect.bottom > barRect.top - 6 && rect.top < barRect.bottom + 6) {
+            const needed = rect.bottom - barRect.top + 12;
+            if (needed > 0 && rect.top - needed >= topLimit) {
+              scroller.scrollTop += needed;
+            }
           }
         }
       });
     };
+
+    const scheduleSettle = () => {
+      keepLineClear();
+      timers.push(window.setTimeout(keepLineClear, 100));
+      timers.push(window.setTimeout(keepLineClear, 320));
+    };
+
+    const pageEl = document.querySelector<HTMLElement>('.page');
+    const onFocusIn = () => scheduleSettle();
+    pageEl?.addEventListener('focusin', onFocusIn);
+
+    const observer = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        for (const node of m.addedNodes) {
+          if (
+            node instanceof HTMLElement &&
+            (node.matches('.bn-mobile-formatting-toolbar, .bn-formatting-toolbar, .bn-link-toolbar, .bn-suggestion-menu') ||
+              node.querySelector('.bn-mobile-formatting-toolbar, .bn-formatting-toolbar, .bn-link-toolbar, .bn-suggestion-menu'))
+          ) {
+            keepLineClear();
+            return;
+          }
+        }
+      }
+    });
+    observer.observe(document.body, { childList: true });
+
     const offChange = editor.onChange(keepLineClear);
     const offSel = editor.onSelectionChange(keepLineClear);
-    window.visualViewport?.addEventListener('resize', keepLineClear);
+    window.visualViewport?.addEventListener('resize', scheduleSettle);
     window.visualViewport?.addEventListener('scroll', keepLineClear);
     return () => {
       cancelAnimationFrame(raf);
+      for (const id of timers) clearTimeout(id);
+      pageEl?.removeEventListener('focusin', onFocusIn);
+      observer.disconnect();
       offChange();
       offSel();
-      window.visualViewport?.removeEventListener('resize', keepLineClear);
+      window.visualViewport?.removeEventListener('resize', scheduleSettle);
       window.visualViewport?.removeEventListener('scroll', keepLineClear);
     };
   }, [editor, editable, synced]);
@@ -1100,6 +1155,27 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
   const errorRef = useRef(onError);
   errorRef.current = onError;
   const hasComment = !!onComment;
+  const handleToolbarComment = useCallback(() => {
+    const text = editor.getSelectedText();
+    if (text) {
+      const sel = window.getSelection();
+      const editorEl = document.querySelector<HTMLElement>('.page .bn-editor');
+      const offsets = sel?.rangeCount && editorEl ? getSelectionOffsets(editorEl, sel.getRangeAt(0)) : null;
+      return commentRef.current?.(
+        (offsets?.text || text).slice(0, 2000),
+        offsets ? { start: offsets.start, end: offsets.end } : undefined,
+        'yellow',
+        'highlight'
+      );
+    }
+    const selected = editor.getSelection()?.blocks ?? [editor.getTextCursorPosition().block];
+    const imgBlock = selected.find((b) => b.type === 'image' && String((b.props as { url?: string }).url ?? '').trim());
+    if (imgBlock) {
+      const props = imgBlock.props as { url?: string; caption?: string; name?: string };
+      const label = (props.caption || props.name || 'image').trim();
+      commentRef.current?.(`Image: ${label}`.slice(0, 2000), { pdfUrl: String(props.url ?? '') }, 'yellow', 'box');
+    }
+  }, [editor]);
   const toolbar = useCallback(
     () => (
       <ToolbarContent
@@ -1108,30 +1184,12 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
         pageId={pageId}
         hasComment={hasComment}
         onError={(m) => errorRef.current?.(m)}
-        onComment={() => {
-          const text = editor.getSelectedText();
-          if (text) {
-            const sel = window.getSelection();
-            const editorEl = document.querySelector<HTMLElement>('.page .bn-editor');
-            const offsets = sel?.rangeCount && editorEl ? getSelectionOffsets(editorEl, sel.getRangeAt(0)) : null;
-            return commentRef.current?.(
-              (offsets?.text || text).slice(0, 2000),
-              offsets ? { start: offsets.start, end: offsets.end } : undefined,
-              'yellow',
-              'highlight'
-            );
-          }
-          const selected = editor.getSelection()?.blocks ?? [editor.getTextCursorPosition().block];
-          const imgBlock = selected.find((b) => b.type === 'image' && String((b.props as { url?: string }).url ?? '').trim());
-          if (imgBlock) {
-            const props = imgBlock.props as { url?: string; caption?: string; name?: string };
-            const label = (props.caption || props.name || 'image').trim();
-            commentRef.current?.(`Image: ${label}`.slice(0, 2000), { pdfUrl: String(props.url ?? '') }, 'yellow', 'box');
-          }
-        }}
+        onOpenLink={(draft) => setLinkDraft(draft)}
+        onComment={handleToolbarComment}
+        phone={phone}
       />
     ),
-    [editor, hasComment, doc, pageId]
+    [editor, hasComment, doc, pageId, handleToolbarComment, phone]
   );
 
   const members = useMemo(() => {
@@ -2227,7 +2285,12 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
       })()}
       <PageContext.Provider value={{ pageId, canComment: canComment && !!onComment }}>
       <BlockNoteView editor={editor} theme={dark ? 'dark' : 'light'} editable={editable} formattingToolbar={false} slashMenu={false}>
-        {editable && <FormattingToolbarController formattingToolbar={toolbar} />}
+        {editable && (
+          <FormattingToolbarController
+            formattingToolbar={toolbar}
+            floatingUIOptions={phone ? { useFloatingOptions: { placement: 'bottom-start' } } : undefined}
+          />
+        )}
         <SuggestionMenuController
           triggerCharacter="/"
           shouldOpen={shouldOpenSlashMenu}
@@ -2315,12 +2378,98 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
             getItems={getCitationItems}
           />
         )}
+        {editable && !phone && synced && (
+          <DesktopQuickEditBar
+            editor={editor}
+            doc={doc}
+            pageId={pageId}
+            hasComment={hasComment}
+            onError={(m) => errorRef.current?.(m)}
+            onOpenLink={(draft) => setLinkDraft(draft)}
+            onComment={handleToolbarComment}
+          />
+        )}
       </BlockNoteView>
       </PageContext.Provider>
       {synced && <ColumnsLayer editor={editor} doc={doc} canEdit={editable} />}
       {canComment && onComment && (!canEdit || viewMode === 'read') && (
         <SelectionComment editor={editor} onComment={onComment} pageId={pageId} onError={onError} />
       )}
+      <Modal
+        opened={!!linkDraft}
+        onClose={() => setLinkDraft(null)}
+        title="Link"
+        size="sm"
+        centered
+      >
+        {linkDraft && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const href = normalizeLinkHref(linkDraft.url);
+              if (!href) return;
+              const nextText = linkDraft.text || href;
+              const { from, to } = linkDraft;
+              setLinkDraft(null);
+              editor.focus();
+              editor._tiptapEditor.commands.setTextSelection({ from, to });
+              editor.editLink(href, nextText, from);
+            }}
+          >
+            <Stack gap="sm">
+              <TextInput
+                label="URL"
+                placeholder="https://example.com"
+                value={linkDraft.url}
+                onChange={(e) => {
+                  const v = e.currentTarget.value;
+                  setLinkDraft((d) => (d ? { ...d, url: v } : d));
+                }}
+                autoFocus
+                data-autofocus
+              />
+              <TextInput
+                label="Text"
+                placeholder="Link text"
+                value={linkDraft.text}
+                onChange={(e) => {
+                  const v = e.currentTarget.value;
+                  setLinkDraft((d) => (d ? { ...d, text: v } : d));
+                }}
+              />
+              <Group justify="space-between" mt={4}>
+                {linkDraft.existingUrl ? (
+                  <Button
+                    type="button"
+                    variant="subtle"
+                    color="red"
+                    size="xs"
+                    onClick={() => {
+                      const { from, to } = linkDraft;
+                      setLinkDraft(null);
+                      editor.focus();
+                      editor._tiptapEditor.commands.setTextSelection({ from, to });
+                      editor.deleteLink(from);
+                    }}
+                  >
+                    Remove
+                  </Button>
+                ) : (
+                  <span />
+                )}
+                <Group gap="xs">
+                  <Button type="button" variant="subtle" color="gray" size="xs" onClick={() => setLinkDraft(null)}>
+                    Cancel
+                  </Button>
+                  <Button type="submit" size="xs" disabled={!normalizeLinkHref(linkDraft.url)}>
+                    Apply
+                  </Button>
+                </Group>
+              </Group>
+            </Stack>
+          </form>
+        )}
+      </Modal>
       <Modal
         opened={markdownOpen}
         onClose={() => setMarkdownOpen(false)}
@@ -2404,13 +2553,231 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
   );
 }
 
-/** Toolbar items: replaces the tall block-type dropdown with direct one-tap style buttons on mobile, and keeps clear of the left sidebar. */
-function ToolbarContent({
+type LinkDraft = { url: string; existingUrl: string; text: string; from: number; to: number };
+
+function normalizeLinkHref(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^(?:https?:|mailto:|tel:|\/|#)/i.test(trimmed)) return trimmed;
+  return `https://${trimmed}`;
+}
+
+interface QuickToolbarButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children' | 'onClick'> {
+  className?: string;
+  children?: ReactNode;
+  mainTooltip?: string;
+  secondaryTooltip?: string;
+  icon?: ReactNode;
+  isSelected?: boolean;
+  isDisabled?: boolean;
+  onClick?: (e: ReactMouseEvent<HTMLButtonElement>) => void;
+  label?: string;
+  variant?: 'compact';
+  'data-test'?: string;
+}
+
+/**
+ * Toolbar button wrapper preserving editor focus/selection across pointer clicks (`mousedown` preventDefault)
+ * and omitting hover Tooltips on touch devices where Safari cancels first taps on tooltip mount.
+ */
+function makeQuickToolbarButton(showTooltip: boolean) {
+  return forwardRef<HTMLButtonElement, QuickToolbarButtonProps>(function QuickToolbarButton(
+    { className, children, mainTooltip, secondaryTooltip, icon, isSelected, isDisabled, onClick, label, variant, 'data-test': explicitTest, ...rest },
+    ref
+  ) {
+    const dataTest =
+      explicitTest ?? (mainTooltip ? mainTooltip.slice(0, 1).toLowerCase() + mainTooltip.replace(/\s+/g, '').slice(1) : undefined);
+    const prevent = (e: ReactMouseEvent<HTMLButtonElement>) => e.preventDefault();
+    const control = children ? (
+      <Button
+        ref={ref}
+        aria-label={label}
+        className={className}
+        onMouseDown={prevent}
+        onClick={onClick}
+        aria-pressed={isSelected}
+        data-selected={isSelected || undefined}
+        data-test={dataTest}
+        size={variant === 'compact' ? 'compact-xs' : 'xs'}
+        disabled={Boolean(isDisabled)}
+        {...rest}
+      >
+        {children}
+      </Button>
+    ) : (
+      <ActionIcon
+        ref={ref}
+        className={className}
+        aria-label={label}
+        onMouseDown={prevent}
+        onClick={onClick}
+        aria-pressed={isSelected}
+        data-selected={isSelected || undefined}
+        data-test={dataTest}
+        size={variant === 'compact' ? 20 : 30}
+        disabled={Boolean(isDisabled)}
+        {...rest}
+      >
+        {icon}
+      </ActionIcon>
+    );
+    if (!showTooltip || !mainTooltip) return control;
+    const tip = secondaryTooltip ? (
+      <Stack gap={0} className="bn-tooltip">
+        <Text size="sm" lineClamp={5}>{mainTooltip}</Text>
+        <Text size="xs" lineClamp={5}>{secondaryTooltip}</Text>
+      </Stack>
+    ) : (
+      mainTooltip
+    );
+    return (
+      <Tooltip label={tip} openDelay={350} withinPortal={false}>
+        {control}
+      </Tooltip>
+    );
+  });
+}
+
+const MobileToolbarButton = makeQuickToolbarButton(false);
+const DesktopQuickToolbarButton = makeQuickToolbarButton(true);
+
+function buildBottomToolbarComponents(
+  baseComponents: ReturnType<typeof useComponentsContext>,
+  { forceTopPopups, disableTooltips }: { forceTopPopups: boolean; disableTooltips: boolean }
+) {
+  if (!baseComponents) return baseComponents;
+  return {
+    ...baseComponents,
+    FormattingToolbar: {
+      ...baseComponents.FormattingToolbar,
+      Button: (disableTooltips ? MobileToolbarButton : DesktopQuickToolbarButton) as typeof baseComponents.FormattingToolbar.Button,
+    },
+    Generic: {
+      ...baseComponents.Generic,
+      Menu: {
+        ...baseComponents.Generic.Menu,
+        // Bottom-docked bars force dropdown menus upward so menus stay visible above keyboards / viewport bottom.
+        Root: ((props: any) => {
+          if (!forceTopPopups || props.sub) {
+            const Orig = baseComponents.Generic.Menu.Root;
+            return <Orig {...props} />;
+          }
+          const { children, onOpenChange, position, portalElement, preventFocusOnOpen } = props;
+          return (
+            <Menu
+              withinPortal={!!portalElement}
+              portalProps={portalElement ? { target: portalElement } : undefined}
+              trapFocus={preventFocusOnOpen ? false : undefined}
+              floatingStrategy="fixed"
+              middlewares={{ flip: false, shift: { padding: 8 }, inline: false, size: true }}
+              onChange={onOpenChange}
+              position={position ?? 'top'}
+              returnFocus={false}
+            >
+              {children}
+            </Menu>
+          );
+        }) as typeof baseComponents.Generic.Menu.Root,
+      },
+      Popover: {
+        ...baseComponents.Generic.Popover,
+        Root: ((props: any) => {
+          if (!forceTopPopups) {
+            const Orig = baseComponents.Generic.Popover.Root;
+            return <Orig {...props} />;
+          }
+          const { open, onOpenChange, position, portalElement, children } = props;
+          return (
+            <Popover
+              middlewares={{ flip: false, shift: { padding: 8 }, size: { padding: 12 } }}
+              floatingStrategy="fixed"
+              withinPortal={!!portalElement}
+              portalProps={portalElement ? { target: portalElement } : undefined}
+              trapFocus={false}
+              hideDetached={false}
+              opened={open}
+              onChange={onOpenChange}
+              position={position ?? 'top'}
+            >
+              {children}
+            </Popover>
+          );
+        }) as typeof baseComponents.Generic.Popover.Root,
+      },
+    },
+  };
+}
+
+function buildQuickToolbarContent({
+  editor,
+  doc,
+  pageId,
+  hasComment,
+  directStyles,
+  forceTopColumns,
+  columnsTestId,
+  onError,
+  onOpenLink,
+  onComment,
+}: {
+  editor: Editor;
+  doc: Y.Doc;
+  pageId: string;
+  hasComment: boolean;
+  directStyles: boolean;
+  forceTopColumns?: boolean;
+  columnsTestId?: string;
+  onError: (m: string) => void;
+  onOpenLink: (draft: LinkDraft) => void;
+  onComment: () => void;
+}) {
+  const items = getFormattingToolbarItems([
+    ...blockTypeSelectItems(editor as any),
+    { name: 'Code Block', type: 'codeBlock', icon: IconCode as any },
+  ]);
+  const filtered = directStyles
+    ? items.flatMap((item) => {
+        const key = (item as { key?: string } | null)?.key;
+        if (key === 'blockTypeSelect') return [];
+        if (key === 'createLinkButton') return [<QuickLinkButton key="createLinkButton" onOpen={onOpenLink} />];
+        return [item];
+      })
+    : items;
+
+  const extraTools = (
+    <>
+      <TableCellTools key="table-cell-tools" />
+      <BasicTextStyleButton basicTextStyle="code" key="codeStyleButton" />
+      <QuickHighlightButton key="quick-highlight" />
+      <InlineLatexButton key="inline-latex" />
+      <ClearFormattingButton key="clear-formatting" />
+      <ImageSizeButtons key="size" />
+      <SaveRemoteFileButton key="save-remote" pageId={pageId} onError={onError} />
+      <DuplicateBlockButton key="duplicate-block" />
+    </>
+  );
+
+  return (
+    <>
+      {directStyles && <QuickStyleButtons key="quick-styles" />}
+      {directStyles && <ColumnsButton key="columns" doc={doc} forceTop={forceTopColumns} testId={columnsTestId} />}
+      {directStyles && hasComment && <CommentButton key="comment" onClick={onComment} />}
+      {...filtered}
+      {extraTools}
+      {!directStyles && <ColumnsButton key="columns" doc={doc} forceTop={forceTopColumns} testId={columnsTestId} />}
+      {!directStyles && hasComment && <CommentButton key="comment" onClick={onComment} />}
+    </>
+  );
+}
+
+/** Persistent bottom quick-edit bar on laptops/desktops so one-click styles and tools stay available without selecting text. */
+function DesktopQuickEditBar({
   editor,
   doc,
   pageId,
   hasComment,
   onError,
+  onOpenLink,
   onComment,
 }: {
   editor: Editor;
@@ -2418,19 +2785,67 @@ function ToolbarContent({
   pageId: string;
   hasComment: boolean;
   onError: (m: string) => void;
+  onOpenLink: (draft: LinkDraft) => void;
   onComment: () => void;
 }) {
+  const baseComponents = useComponentsContext();
+  const quickComponents = useMemo(
+    () => buildBottomToolbarComponents(baseComponents, { forceTopPopups: true, disableTooltips: false }),
+    [baseComponents]
+  );
+  if (!baseComponents || !quickComponents) return null;
+  const ToolbarRoot = quickComponents.Generic.Toolbar.Root;
+  return (
+    <ComponentsContext.Provider value={quickComponents}>
+      <div className="quick-edit-bar">
+        <ToolbarRoot className="bn-toolbar quick-edit-toolbar" aria-label="Quick edit toolbar">
+          {buildQuickToolbarContent({
+            editor,
+            doc,
+            pageId,
+            hasComment,
+            directStyles: true,
+            forceTopColumns: true,
+            columnsTestId: 'quick-columns',
+            onError,
+            onOpenLink,
+            onComment,
+          })}
+        </ToolbarRoot>
+      </div>
+    </ComponentsContext.Provider>
+  );
+}
+
+/** Toolbar items: replaces the tall block-type dropdown with direct one-tap style buttons on mobile, and keeps clear of the left sidebar. */
+function ToolbarContent({
+  editor,
+  doc,
+  pageId,
+  hasComment,
+  onError,
+  onOpenLink,
+  onComment,
+  phone,
+}: {
+  editor: Editor;
+  doc: Y.Doc;
+  pageId: string;
+  hasComment: boolean;
+  onError: (m: string) => void;
+  onOpenLink: (draft: LinkDraft) => void;
+  onComment: () => void;
+  phone: boolean;
+}) {
   const uiMode = useUIMode();
-  const phone = useMediaQuery('(max-width: 48em)');
   const directStyles = phone || uiMode === 'mobile';
+  const baseComponents = useComponentsContext();
   const blocks = useSelectedBlocks(editor);
-  const items = getFormattingToolbarItems([
-    ...blockTypeSelectItems(editor as any),
-    { name: 'Code Block', type: 'codeBlock', icon: IconCode as any },
-  ]);
-  const filtered = directStyles
-    ? items.filter((item) => (item as { key?: string } | null)?.key !== 'blockTypeSelect')
-    : items;
+
+  const mobileComponents = useMemo(() => {
+    if (!baseComponents || !directStyles) return baseComponents;
+    return buildBottomToolbarComponents(baseComponents, { forceTopPopups: uiMode === 'mobile', disableTooltips: true });
+  }, [baseComponents, directStyles, uiMode]);
 
   useLayoutEffect(() => {
     if (directStyles) return;
@@ -2452,29 +2867,52 @@ function ToolbarContent({
     return () => cancelAnimationFrame(id);
   }, [directStyles, blocks]);
 
-  const extraTools = (
+  const bar = (
     <>
-      <TableCellTools key="table-cell-tools" />
-      <BasicTextStyleButton basicTextStyle="code" key="codeStyleButton" />
-      <QuickHighlightButton key="quick-highlight" />
-      <InlineLatexButton key="inline-latex" />
-      <ClearFormattingButton key="clear-formatting" />
-      <ImageSizeButtons key="size" />
-      <SaveRemoteFileButton key="save-remote" pageId={pageId} onError={onError} />
-      <DuplicateBlockButton key="duplicate-block" />
+      <FormattingToolbar>
+        {buildQuickToolbarContent({
+          editor,
+          doc,
+          pageId,
+          hasComment,
+          directStyles,
+          onError,
+          onOpenLink,
+          onComment,
+        })}
+      </FormattingToolbar>
+      {uiMode === 'mobile' && <HideKeyboardButton key="hide-keyboard" />}
     </>
   );
 
+  return mobileComponents ? <ComponentsContext.Provider value={mobileComponents}>{bar}</ComponentsContext.Provider> : bar;
+}
+
+/** Modal-backed link button that preserves selection across keyboard/toolbar transitions and works at a cursor. */
+function QuickLinkButton({ onOpen }: { onOpen: (draft: LinkDraft) => void }) {
+  const Components = useComponentsContext()!;
+  const editor = useBlockNoteEditor<any, any, any>();
+  const linkState = useEditorState({
+    editor,
+    selector: ({ editor: ed }) => {
+      if (!ed.isEditable) return undefined;
+      const sel = ed.prosemirrorState.selection;
+      const blocks = ed.getSelection()?.blocks || [ed.getTextCursorPosition().block];
+      if (!blocks.some((b) => b.content !== undefined)) return undefined;
+      const existingUrl = ed.getSelectedLinkUrl() || '';
+      return { url: existingUrl, existingUrl, text: ed.getSelectedText(), from: sel.from, to: sel.to };
+    },
+  });
+  if (!linkState) return null;
   return (
-    <FormattingToolbar>
-      {directStyles && <QuickStyleButtons key="quick-styles" />}
-      {directStyles && <ColumnsButton key="columns" doc={doc} />}
-      {directStyles && hasComment && <CommentButton key="comment" onClick={onComment} />}
-      {...filtered}
-      {extraTools}
-      {!directStyles && <ColumnsButton key="columns" doc={doc} />}
-      {!directStyles && hasComment && <CommentButton key="comment" onClick={onComment} />}
-    </FormattingToolbar>
+    <Components.FormattingToolbar.Button
+      className="bn-button"
+      label="Insert link"
+      mainTooltip="Insert or edit link"
+      isSelected={!!linkState.existingUrl}
+      icon={<IconLink size={16} />}
+      onClick={() => onOpen(linkState)}
+    />
   );
 }
 
@@ -2520,8 +2958,9 @@ function QuickStyleButtons() {
             isSelected={active}
             onClick={() => {
               editor.focus();
+              const targetBlocks = editor.getSelection()?.blocks || [editor.getTextCursorPosition().block];
               editor.transact(() => {
-                for (const b of blocks) {
+                for (const b of targetBlocks) {
                   const nextContent = style.type === 'codeBlock' ? inlineWithMarkdownLinks((b as { content?: unknown }).content) : undefined;
                   editor.updateBlock(b, {
                     type: style.type,
@@ -2905,9 +3344,11 @@ function ColumnsLayer({ editor, doc, canEdit }: { editor: BlockNoteEditor<any, a
 }
 
 /** The same thing without dragging, for the selected block: put it beside the block above, or back to full width. */
-function ColumnsButton({ doc }: { doc: Y.Doc }) {
+function ColumnsButton({ doc, forceTop, testId }: { doc: Y.Doc; forceTop?: boolean; testId?: string }) {
   const Components = useComponentsContext()!;
   const editor = useBlockNoteEditor<any, any, any>();
+  const uiMode = useUIMode();
+  const portalElement = usePortalElement();
   const blocks = useSelectedBlocks(editor);
   const [open, setOpen] = useState(false);
   const phone = useMediaQuery('(max-width: 48em)');
@@ -2924,17 +3365,42 @@ function ColumnsButton({ doc }: { doc: Y.Doc }) {
   const above = editor.getPrevBlock(block);
   const below = editor.getNextBlock(block);
   const topLevel = editor.document.some((b: { id: string }) => b.id === block.id);
+  const openUp = !!forceTop || uiMode === 'mobile';
   const act = (fn: () => void) => () => {
+    editor.focus();
     fn();
     setOpen(false);
+    editor.focus();
   };
   const item = (label: string, hint: string, onClick: () => void, disabled = false) => (
-    <Button variant="subtle" color="gray" size="compact-sm" justify="flex-start" fullWidth disabled={disabled} onClick={act(onClick)} title={hint}>
+    <Button
+      variant="subtle"
+      color="gray"
+      size="compact-sm"
+      justify="flex-start"
+      fullWidth
+      disabled={disabled}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={act(onClick)}
+      title={hint}
+    >
       {label}
     </Button>
   );
+  const buttonProps: Record<string, unknown> = testId ? { 'data-test': testId } : {};
   return (
-    <Popover opened={open} onChange={setOpen} position="bottom" shadow="md" withinPortal={!!phone} floatingStrategy={phone ? 'fixed' : 'absolute'} trapFocus={false} closeOnClickOutside={false}>
+    <Popover
+      opened={open}
+      onChange={setOpen}
+      position={openUp ? 'top' : 'bottom'}
+      shadow="md"
+      withinPortal={!!portalElement}
+      portalProps={portalElement ? { target: portalElement } : undefined}
+      floatingStrategy="fixed"
+      middlewares={{ flip: !openUp, shift: { padding: 8 }, inline: false }}
+      trapFocus={false}
+      closeOnClickOutside
+    >
       <Popover.Target>
         <div onMouseDown={(e) => e.preventDefault()}>
           <Components.FormattingToolbar.Button
@@ -2944,6 +3410,7 @@ function ColumnsButton({ doc }: { doc: Y.Doc }) {
             icon={<IconLayoutColumns size={18} />}
             isSelected={open || !!inRow}
             onClick={() => setOpen((o) => !o)}
+            {...buttonProps}
           />
         </div>
       </Popover.Target>
@@ -3047,6 +3514,7 @@ function DuplicateBlockButton() {
       mainTooltip="Duplicate block below"
       icon={<IconCopy size={16} />}
       onClick={() => {
+        editor.focus();
         const copy = { type: block.type, props: { ...(block.props as Record<string, unknown>) }, ...(block.content !== undefined ? { content: block.content } : {}), ...(block.children?.length ? { children: block.children } : {}) };
         editor.insertBlocks([copy as any], block, 'after');
       }}
@@ -3096,8 +3564,37 @@ function SaveRemoteFileButton({ pageId, onError }: { pageId: string; onError: (m
   );
 }
 
+function HideKeyboardButton() {
+  const Components = useComponentsContext()!;
+  const editor = useBlockNoteEditor<any, any, any>();
+  return (
+    <Components.FormattingToolbar.Button
+      className="bn-button bn-mobile-kb-dismiss"
+      label="Hide keyboard"
+      mainTooltip="Hide keyboard"
+      icon={<IconKeyboardHide size={17} />}
+      onClick={() => {
+        editor.blur();
+        const active = document.activeElement;
+        if (active instanceof HTMLElement) active.blur();
+        document.querySelector<HTMLElement>('.page .bn-editor[contenteditable="true"]')?.blur();
+      }}
+    />
+  );
+}
+
 function CommentButton({ onClick }: { onClick: () => void }) {
   const Components = useComponentsContext()!;
+  const editor = useBlockNoteEditor<any, any, any>();
+  const canCommentHere = useEditorState({
+    editor,
+    selector: ({ editor: ed }) => {
+      if (ed.getSelectedText().trim().length > 0) return true;
+      const selected = ed.getSelection()?.blocks ?? [ed.getTextCursorPosition().block];
+      return selected.some((b) => b.type === 'image' && String((b.props as { url?: string }).url ?? '').trim().length > 0);
+    },
+  });
+  if (!canCommentHere) return null;
   return (
     <Components.FormattingToolbar.Button
       className="bn-button"

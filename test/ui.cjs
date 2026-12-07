@@ -699,7 +699,10 @@ const errors = [];
   await phone.locator('.bn-editor').getByText('Ship the beta in March.').first().click({ clickCount: 3 });
   await phone.locator('.bn-formatting-toolbar').waitFor({ timeout: 5000 });
   const bar = await phone.locator('.bn-formatting-toolbar').boundingBox();
+  const selBlockBox = await phone.locator('.bn-block-content').filter({ hasText: 'Ship the beta in March.' }).first().boundingBox();
+  const selBlockBottom = selBlockBox.y + selBlockBox.height;
   assert.ok(bar.x >= 0 && bar.x + bar.width <= 391, 'the formatting toolbar stays on the screen');
+  assert.ok(bar.y >= selBlockBottom - 2, `phone floating toolbar stays below selection (${bar.y} vs ${selBlockBottom}) to avoid iOS callout collision`);
   assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'selecting text does not widen the page');
   // phone toolbar offers direct 1-tap style switching without needing a dropdown
   await phone.locator('.bn-formatting-toolbar').getByRole('button', { name: 'Heading 2' }).click();
@@ -710,25 +713,127 @@ const errors = [];
   await phone.setViewportSize({ width: 390, height: 340 });
   await phone.locator('.bn-editor').getByText('Ship the beta in March.').first().tap();
   await phone.locator('.bn-mobile-formatting-toolbar').waitFor({ timeout: 5000 });
-  await phone.waitForTimeout(250);
-  const lineUncovered = await phone.evaluate(() => {
+  await phone.waitForTimeout(380);
+  const mobileBarState = await phone.evaluate(() => {
     const barEl = document.querySelector('.bn-mobile-formatting-toolbar');
+    const dismissEl = document.querySelector('.bn-mobile-kb-dismiss');
     const block = [...document.querySelectorAll('.bn-block-content')].find((b) => b.textContent.includes('Ship the beta in March.'));
-    if (!barEl || !block) return false;
-    return block.getBoundingClientRect().bottom <= barEl.getBoundingClientRect().top + 1;
+    if (!barEl || !dismissEl || !block) return null;
+    const barRect = barEl.getBoundingClientRect();
+    const dismissRect = dismissEl.getBoundingClientRect();
+    const blockRect = block.getBoundingClientRect();
+    const dismissStyle = getComputedStyle(dismissEl);
+    const barBtns = [...document.querySelectorAll('.bn-mobile-formatting-toolbar button')];
+    const brokenIcons = barBtns
+      .map((b) => {
+        const glyph = b.querySelector('svg, .bn-color-icon');
+        const gr = glyph?.getBoundingClientRect();
+        const cs = getComputedStyle(b);
+        return {
+          label: b.getAttribute('aria-label') || b.textContent,
+          hasGlyph: !!glyph && !!gr && gr.width >= 10 && gr.height >= 10,
+          sameColor: cs.color === cs.backgroundColor || (cs.color === 'rgb(255, 255, 255)' && cs.backgroundColor === 'rgb(255, 255, 255)'),
+        };
+      })
+      .filter((x) => !x.hasGlyph || x.sameColor);
+    return {
+      lineClear: blockRect.bottom <= barRect.top + 1,
+      belowHeader: blockRect.top >= (document.querySelector('.page-header')?.getBoundingClientRect().bottom ?? 0) - 1,
+      compactHeight: barRect.height <= 52,
+      dismissInsideViewport: dismissRect.right <= window.innerWidth + 1 && dismissRect.left >= 0,
+      dismissVisible: dismissStyle.color !== dismissStyle.backgroundColor && dismissStyle.color !== 'rgb(255, 255, 255)',
+      brokenIconCount: brokenIcons.length,
+    };
   });
-  assert.equal(lineUncovered, true, 'docked mobile formatting toolbar stays below the editing line');
+  assert.deepEqual(mobileBarState, { lineClear: true, belowHeader: true, compactHeight: true, dismissInsideViewport: true, dismissVisible: true, brokenIconCount: 0 }, 'docked mobile formatting toolbar stays compact, every icon renders with contrast, and bar stays below the editing line');
+  // Quick edit tools inside the keyboard-docked mobile bar must stay reachable above the keyboard and mutate the doc.
+  const mobileBar = phone.locator('.bn-mobile-formatting-toolbar');
+  await mobileBar.locator('[data-test^="columns"]').click();
+  await phone.getByRole('button', { name: 'Move down' }).waitFor({ timeout: 5000 });
+  const columnsAboveBar = await phone.evaluate(() => {
+    const bar = document.querySelector('.bn-mobile-formatting-toolbar')?.getBoundingClientRect();
+    const dd = document.querySelector('.mantine-Popover-dropdown')?.getBoundingClientRect();
+    return !!bar && !!dd && dd.bottom <= bar.top + 8 && dd.top >= 0;
+  });
+  assert.ok(columnsAboveBar, 'mobile columns popover opens above the docked toolbar, not behind the keyboard');
+  await phone.getByRole('button', { name: 'Move down' }).click();
+  await mobileBar.locator('[data-test^="columns"]').click();
+  await phone.getByRole('button', { name: 'Move up' }).click();
+  await mobileBar.locator('[data-test="colors"]').click();
+  await phone.locator('.bn-color-picker-dropdown').waitFor({ timeout: 5000 });
+  const colorsAboveBar = await phone.evaluate(() => {
+    const bar = document.querySelector('.bn-mobile-formatting-toolbar')?.getBoundingClientRect();
+    const dd = document.querySelector('.bn-color-picker-dropdown')?.getBoundingClientRect();
+    return !!bar && !!dd && dd.bottom <= bar.top + 8 && dd.top >= 0;
+  });
+  assert.ok(colorsAboveBar, 'mobile color picker opens above the docked toolbar, not behind the keyboard');
+  await mobileBar.locator('[data-test="colors"]').click();
+  await phone.locator('.bn-editor').getByText('Ship the beta in March.').first().click({ clickCount: 3 });
+  await mobileBar.waitFor({ timeout: 5000 });
+  await mobileBar.getByRole('button', { name: 'Highlight' }).click();
+  await phone.locator('.bn-editor [data-style-type="backgroundColor"][data-value="yellow"]').first().waitFor({ timeout: 5000 });
+  await mobileBar.getByRole('button', { name: 'Clear formatting' }).click();
+  await phone.waitForFunction(() => document.querySelectorAll('.bn-editor [data-style-type="backgroundColor"][data-value="yellow"]').length === 0);
+  await mobileBar.getByRole('button', { name: 'Insert link' }).click();
+  const linkDlg = phone.getByRole('dialog', { name: 'Link' });
+  await linkDlg.waitFor({ timeout: 5000 });
+  await linkDlg.getByLabel('URL').fill('https://example.com/mobile');
+  await linkDlg.getByRole('button', { name: 'Apply' }).click();
+  await phone.locator('.bn-editor a[href="https://example.com/mobile"]').waitFor({ timeout: 5000 });
+  await phone.locator('.bn-editor a[href="https://example.com/mobile"]').click({ clickCount: 3 });
+  await mobileBar.getByRole('button', { name: 'Insert link' }).click();
+  await linkDlg.waitFor({ timeout: 5000 });
+  await linkDlg.getByRole('button', { name: 'Remove' }).click();
+  await phone.waitForFunction(() => !document.querySelector('.bn-editor a[href="https://example.com/mobile"]'));
+  await phone.locator('.bn-editor').getByText('Ship the beta in March.').first().click();
+  await mobileBar.getByRole('button', { name: 'Hide keyboard' }).click();
+  await phone.locator('.bn-mobile-formatting-toolbar').waitFor({ state: 'detached', timeout: 5000 });
   await phone.setViewportSize({ width: 390, height: 844 });
   await phone.waitForTimeout(250);
   await phone.locator('.bn-mobile-formatting-toolbar').waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
+  const waitPositionedFloatingBar = async () => {
+    await phone.waitForFunction(() => {
+      const r = document.querySelector('.bn-formatting-toolbar')?.getBoundingClientRect();
+      return !!r && r.height > 0 && r.top > 60;
+    }, null, { timeout: 5000 });
+    await phone.waitForTimeout(150);
+  };
   await phone.locator('.bn-editor').getByText('Ship the beta in March.').first().click({ clickCount: 3 });
-  await phone.locator('.bn-formatting-toolbar').waitFor({ timeout: 5000 });
+  await waitPositionedFloatingBar();
   // columns can be made and undone on a phone too: they stack, with a bar marking the group
+  const preColDiag = await phone.evaluate(() => {
+    const col = document.querySelector('[data-test^="columns"]');
+    const bar = document.querySelector('.bn-formatting-toolbar');
+    const act = document.activeElement;
+    return {
+      colRect: col?.getBoundingClientRect() ?? null,
+      barRect: bar?.getBoundingClientRect() ?? null,
+      barScroll: bar ? { sw: bar.scrollWidth, cw: bar.clientWidth, sl: bar.scrollLeft } : null,
+      buttons: [...document.querySelectorAll('.bn-formatting-toolbar button')].map((b) => b.getAttribute('aria-label') || b.textContent),
+      match48: window.matchMedia('(max-width: 48em)').matches,
+      iw: window.innerWidth,
+      activeTag: act?.tagName + '.' + act?.className,
+      sel: window.getSelection()?.toString() ?? '',
+    };
+  });
   await phone.locator('[data-test^="columns"]').click();
-  await phone.getByRole('button', { name: 'Beside the block below' }).click();
+  try {
+    await phone.getByRole('button', { name: 'Beside the block below' }).click();
+  } catch (err) {
+    const postColDiag = await phone.evaluate(() => ({
+      barCount: document.querySelectorAll('.bn-formatting-toolbar').length,
+      popCount: document.querySelectorAll('.mantine-Popover-dropdown').length,
+      colPressed: document.querySelector('[data-test^="columns"]')?.getAttribute('aria-pressed'),
+      activeTag: document.activeElement?.tagName + '.' + document.activeElement?.className,
+      sel: window.getSelection()?.toString() ?? '',
+    }));
+    console.error('PHONE COLUMNS DIAG:', JSON.stringify({ preColDiag, postColDiag }));
+    throw err;
+  }
   await phone.waitForFunction(() => [...document.querySelectorAll('.page .bn-editor > .bn-block-group > .bn-block-outer')].some((o) => getComputedStyle(o).borderLeftWidth === '3px'));
   assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'columns do not widen the phone page');
   await phone.locator('.bn-editor').getByText('Ship the beta in March.').first().click({ clickCount: 3 }); // moving a block drops the selection
+  await waitPositionedFloatingBar();
   await phone.locator('[data-test^="columns"]').click();
   await phone.getByRole('button', { name: 'Full width again' }).click();
   await phone.waitForFunction(() => ![...document.querySelectorAll('.page .bn-editor > .bn-block-group > .bn-block-outer')].some((o) => getComputedStyle(o).borderLeftWidth === '3px'));
@@ -945,9 +1050,47 @@ const errors = [];
   await new Promise((r) => remoteSrv.listen(0, '127.0.0.1', r));
   const remotePort = remoteSrv.address().port;
   try {
-    // 1. Check toolbar sits above left sidebar (z-index > navbar) and exposes new tools (Code, Highlight, Inline LaTeX, Clear formatting, Duplicate)
+    // 1. Desktop quick-edit bar is always available while editing (without selecting text) and works for style, columns, and link insertion
     await alice.locator('.bn-editor p').first().click();
     await alice.keyboard.type('Toolbar check line');
+    const quickBar = alice.locator('.quick-edit-bar');
+    await quickBar.waitFor({ timeout: 5000 });
+    const brokenDesktopIcons = await alice.evaluate(() => [...document.querySelectorAll('.quick-edit-bar button')]
+      .map((b) => {
+        const glyph = b.querySelector('svg, .bn-color-icon');
+        const gr = glyph?.getBoundingClientRect();
+        const cs = getComputedStyle(b);
+        return {
+          label: b.getAttribute('aria-label') || b.textContent,
+          hasGlyph: !!glyph && !!gr && gr.width >= 10 && gr.height >= 10,
+          sameColor: cs.color === cs.backgroundColor,
+        };
+      })
+      .filter((x) => !x.hasGlyph || x.sameColor));
+    assert.deepEqual(brokenDesktopIcons, [], 'every laptop quick-edit icon has a visible glyph and contrast');
+    await quickBar.getByRole('button', { name: 'Heading 2' }).click();
+    await alice.waitForFunction(() => [...document.querySelectorAll('.bn-block-content[data-content-type="heading"][data-level="2"]')].some((b) => b.textContent.includes('Toolbar check line')), null, { timeout: 5000 });
+    await quickBar.getByRole('button', { name: 'Paragraph' }).click();
+    await alice.waitForFunction(() => ![...document.querySelectorAll('.bn-block-content[data-content-type="heading"]')].some((b) => b.textContent.includes('Toolbar check line')), null, { timeout: 5000 });
+    await quickBar.locator('[data-test="quick-columns"]').click();
+    await alice.getByRole('button', { name: 'Move down' }).waitFor({ timeout: 5000 });
+    const desktopColsAbove = await alice.evaluate(() => {
+      const bar = document.querySelector('.quick-edit-bar')?.getBoundingClientRect();
+      const dd = document.querySelector('.mantine-Popover-dropdown')?.getBoundingClientRect();
+      return !!bar && !!dd && dd.bottom <= bar.top + 8;
+    });
+    assert.ok(desktopColsAbove, 'desktop quick-edit columns popover opens above the bottom dock');
+    await alice.getByRole('button', { name: 'Move down' }).click();
+    await quickBar.locator('[data-test="quick-columns"]').click();
+    await alice.getByRole('button', { name: 'Move up' }).click();
+    await quickBar.getByRole('button', { name: 'Insert link' }).click();
+    const desktopLinkDlg = alice.getByRole('dialog', { name: 'Link' });
+    await desktopLinkDlg.waitFor({ timeout: 5000 });
+    await desktopLinkDlg.getByLabel('URL').fill('https://example.com/desktop-quick');
+    await desktopLinkDlg.getByLabel('Text').fill('QuickDocs');
+    await desktopLinkDlg.getByRole('button', { name: 'Apply' }).click();
+    await alice.locator('.bn-editor a[href="https://example.com/desktop-quick"]').waitFor({ timeout: 5000 });
+    // Also check floating toolbar sits above left sidebar (z-index > navbar) and exposes tools when text is selected
     await alice.locator('.bn-editor').getByText('Toolbar check line').dblclick();
     const editBar = alice.locator('.bn-formatting-toolbar');
     await editBar.waitFor({ timeout: 5000 });
