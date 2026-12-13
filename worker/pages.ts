@@ -96,7 +96,9 @@ export async function createPage(req: Request, env: Env, u: User | null, pid: st
   await requireProject(env, user, pid, 'editor');
   // `position` places it among its new siblings (the client sends the midpoint
   // between its neighbours); without it the page goes last.
-  const { parentId = null, position } = await readJson<{ parentId?: string | null; position?: number }>(req);
+  const body = await readJson<{ parentId?: string | null; position?: number; title?: string }>(req);
+  const { parentId = null, position } = body;
+  const title = typeof body.title === 'string' ? body.title.trim().slice(0, 200) : '';
   if (position !== undefined && !Number.isFinite(position)) throw new HttpError(400, 'position must be a number');
   if (parentId) {
     const parent = await env.DB.prepare('SELECT project_id FROM pages WHERE id = ?').bind(parentId).first<{ project_id: string }>();
@@ -107,15 +109,22 @@ export async function createPage(req: Request, env: Env, u: User | null, pid: st
   const now = Date.now();
   const row = await env.DB.prepare(
     `INSERT INTO pages (id, project_id, parent_id, title, position, created_by, created_at, updated_at)
-     VALUES (?, ?, ?, '', (SELECT COALESCE(MAX(position), 0) + 1 FROM pages WHERE project_id = ? AND parent_id IS ?), ?, ?, ?)
+     VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM pages WHERE project_id = ? AND parent_id IS ?), ?, ?, ?)
      RETURNING ${PAGE_COLS}, created_at`
   )
-    .bind(newId(), pid, parentId, pid, parentId, user.id, now, now)
+    .bind(newId(), pid, parentId, title, pid, parentId, user.id, now, now)
     .first<{ id: string; created_at: number }>();
   // Several pages made at once could each fit the limit and together not: look again now this one is counted.
   if (row && workspace && (await pastPageLimit(env, workspace.workspace_id, row.id))) {
     await env.DB.prepare('DELETE FROM pages WHERE id = ?').bind(row.id).run();
     throw new HttpError(403, 'this workspace has reached its page limit');
+  }
+  if (row && title) {
+    await (await room(env, row.id)).fetch(new Request('http://room/mcp-edit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title }),
+    })).catch(() => undefined);
   }
   if (workspace) await syncWorkspaceManifest(env, workspace.workspace_id).catch(() => undefined);
   return json(row, 201);
@@ -436,6 +445,124 @@ export async function editArticle(
     throw new HttpError(response.status, result.error ?? 'article edit failed');
   }
   return json({ id, title: title ?? access.page.title, appended: appendContent !== undefined });
+}
+
+export async function appendNote(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
+  const user = requireUser(u);
+  const access = await requirePage(req, env, user, id, 'editor');
+  if (access.viaShare) throw new HttpError(403, 'share links cannot append page notes');
+  const body = await readJson<{ title?: unknown; content?: unknown }>(req);
+  return editArticle(env, user, id, {
+    ...(body.title !== undefined ? { title: body.title } : {}),
+    ...(body.content !== undefined ? { appendContent: body.content } : {}),
+  });
+}
+
+/** Read a page's title and editable main-body text along with caller permission. */
+export async function getPageBody(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
+  const access = await requirePage(req, env, u, id, 'viewer');
+  const response = await (await room(env, id)).fetch(new Request('http://room/body'));
+  if (!response.ok) {
+    const result = (await response.json().catch(() => ({}))) as { error?: string };
+    throw new HttpError(response.status, result.error ?? 'could not read page body');
+  }
+  const data = (await response.json()) as { title: string; content: string; preservedMediaCount: number };
+  return json({
+    id,
+    title: data.title ?? access.page.title,
+    content: data.content ?? '',
+    preservedMediaCount: data.preservedMediaCount ?? 0,
+    updatedAt: access.page.updated_at,
+    role: access.role,
+    canEdit: !access.viaShare && atLeast(access.role, 'editor'),
+  });
+}
+
+/** Update a page's title and editable main-body text while preserving embedded media blocks. */
+export async function updatePageBody(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
+  const user = requireUser(u);
+  const access = await requirePage(req, env, user, id, 'editor');
+  if (access.viaShare) throw new HttpError(403, 'share links cannot edit page body');
+  await requireProject(env, user, access.page.project_id, 'editor');
+  const body = await readJson<{ title?: unknown; content?: unknown }>(req);
+  if (body.title === undefined && body.content === undefined) {
+    throw new HttpError(400, 'provide a title or content');
+  }
+  const response = await (await room(env, id)).fetch(new Request('http://room/body', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      ...(body.title !== undefined ? { title: body.title } : {}),
+      ...(body.content !== undefined ? { content: body.content } : {}),
+    }),
+  }));
+  if (!response.ok) {
+    const result = (await response.json().catch(() => ({}))) as { error?: string };
+    throw new HttpError(response.status, result.error ?? 'could not update page body');
+  }
+  const data = (await response.json()) as { title: string; content: string; preservedMediaCount: number };
+  return json({
+    id,
+    title: data.title,
+    content: data.content,
+    preservedMediaCount: data.preservedMediaCount,
+    updatedAt: Date.now(),
+    role: access.role,
+    canEdit: true,
+  });
+}
+
+/** Merge a Yjs incremental update from the standalone extension editor and return remote delta. */
+export async function syncPageDoc(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
+  const user = requireUser(u);
+  const access = await requirePage(req, env, user, id, 'editor');
+  if (access.viaShare) throw new HttpError(403, 'share links cannot sync edits');
+  await requireProject(env, user, access.page.project_id, 'editor');
+  const body = await readJson<{ update?: unknown; stateVector?: unknown }>(req);
+  const response = await (await room(env, id)).fetch(new Request('http://room/sync', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      update: body.update,
+      ...(body.stateVector !== undefined ? { stateVector: body.stateVector } : {}),
+    }),
+  }));
+  if (!response.ok) {
+    const result = (await response.json().catch(() => ({}))) as { error?: string };
+    throw new HttpError(response.status, result.error ?? 'could not sync page edits');
+  }
+  const data = (await response.json()) as { ok: boolean; title: string; serverUpdate: string };
+  return json({
+    ok: data.ok,
+    id,
+    title: data.title,
+    serverUpdate: data.serverUpdate,
+    updatedAt: Date.now(),
+  });
+}
+
+export async function insertPdfBlock(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
+  const user = requireUser(u);
+  const access = await requirePage(req, env, user, id, 'editor');
+  if (access.viaShare) throw new HttpError(403, 'share links cannot insert PDF blocks');
+  await requireProject(env, user, access.page.project_id, 'editor');
+  const body = await readJson<{ url?: unknown; name?: unknown; caption?: unknown }>(req);
+  const url = str(body.url, 'url', 2000);
+  if (!url.startsWith('/api/files/') && !/^https?:\/\//i.test(url)) {
+    throw new HttpError(400, 'url must be a Cloud Doc file path or http(s) URL');
+  }
+  const name = str(body.name, 'name', 240);
+  const caption = typeof body.caption === 'string' ? body.caption.slice(0, 1000) : '';
+  const response = await (await room(env, id)).fetch(new Request('http://room/insert-pdf', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ url, name, caption }),
+  }));
+  if (!response.ok) {
+    const result = await response.json() as { error?: string };
+    throw new HttpError(response.status, result.error ?? 'could not insert PDF block');
+  }
+  return json(await response.json(), 201);
 }
 
 /**
@@ -851,7 +978,7 @@ export async function listComments(req: Request, env: Env, u: User | null, id: s
   if (access.viaShare && !atLeast(access.role, 'commenter')) throw new HttpError(403, 'comments are not shared through this link');
   const userId = u?.id ?? '';
   const { results } = await env.DB.prepare(
-    `SELECT c.id, c.thread_id, c.author_id, c.author_name, u.avatar_at AS author_avatar_at, c.quote, c.quote_page, c.quote_rects, c.quote_pdf_url, c.quote_color, c.quote_shape, c.quote_start, c.quote_end, c.body, c.created_at, c.edited_at, c.resolved_at, c.resolved_by_name, c.visibility, c.parent_id
+    `SELECT c.id, c.thread_id, c.author_id, c.author_name, u.avatar_at AS author_avatar_at, c.quote, c.quote_page, c.quote_rects, c.quote_pdf_url, c.quote_pdf_fingerprint, c.quote_color, c.quote_shape, c.quote_start, c.quote_end, c.body, c.created_at, c.edited_at, c.resolved_at, c.resolved_by_name, c.visibility, c.parent_id
      FROM comments c LEFT JOIN users u ON u.id = c.author_id
      WHERE c.page_id = ? AND (c.visibility = 'public' OR c.author_id = ? OR (c.visibility = 'mentioned' AND instr(c.visible_to_json, '"' || ? || '"') > 0))
      ORDER BY c.created_at`
@@ -966,6 +1093,7 @@ export async function addComment(req: Request, env: Env, u: User | null, id: str
     quotePage?: number;
     quoteRects?: unknown;
     quotePdfUrl?: string;
+    quotePdfFingerprint?: string;
     quoteColor?: string;
     quoteShape?: string;
     quoteStart?: number;
@@ -1015,6 +1143,9 @@ export async function addComment(req: Request, env: Env, u: User | null, id: str
       .slice(0, 200))
     : null;
   const quotePdfUrl = !b.threadId && typeof b.quotePdfUrl === 'string' ? b.quotePdfUrl.slice(0, 2000) : null;
+  const quotePdfFingerprint = !b.threadId && typeof b.quotePdfFingerprint === 'string'
+    ? b.quotePdfFingerprint.trim().match(/^[a-zA-Z0-9:_-]{8,128}$/)?.[0] ?? null
+    : null;
   const quoteColor = !b.threadId && typeof b.quoteColor === 'string'
     ? b.quoteColor.toLowerCase().match(/^(yellow|orange|red|pink|purple|blue|green)$/)?.[0] ?? null
     : null;
@@ -1024,10 +1155,10 @@ export async function addComment(req: Request, env: Env, u: User | null, id: str
   const quoteStart = !b.threadId && Number.isInteger(b.quoteStart) && Number(b.quoteStart) >= 0 ? Number(b.quoteStart) : null;
   const quoteEnd = !b.threadId && Number.isInteger(b.quoteEnd) && Number(b.quoteEnd) >= 0 ? Number(b.quoteEnd) : null;
   const row = await env.DB.prepare(
-    `INSERT INTO comments (id, page_id, thread_id, author_id, author_name, quote, quote_page, quote_rects, quote_pdf_url, quote_color, quote_shape, quote_start, quote_end, body, visibility, visible_to_json, created_at, parent_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`
+    `INSERT INTO comments (id, page_id, thread_id, author_id, author_name, quote, quote_page, quote_rects, quote_pdf_url, quote_pdf_fingerprint, quote_color, quote_shape, quote_start, quote_end, body, visibility, visible_to_json, created_at, parent_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`
   )
-    .bind(commentId, id, threadId, user.id, user.name, quote, quotePage, quoteRects, quotePdfUrl, quoteColor, quoteShape, quoteStart, quoteEnd, body, visibility, JSON.stringify(visibleTo), Date.now(), parentId)
+    .bind(commentId, id, threadId, user.id, user.name, quote, quotePage, quoteRects, quotePdfUrl, quotePdfFingerprint, quoteColor, quoteShape, quoteStart, quoteEnd, body, visibility, JSON.stringify(visibleTo), Date.now(), parentId)
     .first();
   // Comments made at once could each fit the limit and together not: look again now this one is counted.
   if (await pastCommentLimit(env, commentWorkspace, commentId)) {
@@ -1646,4 +1777,105 @@ export async function openShare(env: Env, u: User | null, token: string): Promis
     200,
     { 'set-cookie': cookie(SHARE_COOKIE, token, maxAge) }
   );
+}
+
+/** Lists PDF note groups across a workspace's visible pages so readers can resume any PDF-notes session. */
+export async function listWorkspacePdfNotes(env: Env, u: User | null, wid: string): Promise<Response> {
+  const user = requireUser(u);
+  await requireWorkspace(env, user, wid);
+  const projects = await visibleProjects(env, user, wid);
+  if (!projects.length) return json([]);
+  const projectMap = new Map(projects.map((p) => [p.id, p.name]));
+  const projectIdsJson = JSON.stringify(projects.map((p) => p.id));
+
+  const [{ results: rows }, { results: wsFiles }] = await Promise.all([
+    env.DB.prepare(
+      `SELECT c.page_id, p.title AS page_title, p.project_id, c.quote_pdf_url, c.quote_pdf_fingerprint,
+              c.quote, c.body, c.resolved_at, c.created_at, COALESCE(c.edited_at, c.created_at) AS activity_at
+       FROM comments c
+       JOIN pages p ON p.id = c.page_id
+       WHERE c.id = c.thread_id
+         AND p.project_id IN (SELECT value FROM json_each(?1))
+         AND c.quote_page IS NOT NULL
+         AND (c.quote_pdf_url IS NOT NULL OR c.quote_pdf_fingerprint IS NOT NULL)
+         AND (c.visibility = 'public' OR c.author_id = ?2 OR (c.visibility = 'mentioned' AND instr(c.visible_to_json, '"' || ?2 || '"') > 0))
+       ORDER BY activity_at DESC
+       LIMIT 1000`
+    )
+      .bind(projectIdsJson, user.id)
+      .all<{
+        page_id: string;
+        page_title: string;
+        project_id: string;
+        quote_pdf_url: string | null;
+        quote_pdf_fingerprint: string | null;
+        quote: string | null;
+        body: string;
+        resolved_at: number | null;
+        created_at: number;
+        activity_at: number;
+      }>(),
+    env.DB.prepare('SELECT id, name FROM files WHERE workspace_id = ? AND (mime = ? OR lower(name) LIKE ?)')
+      .bind(wid, 'application/pdf', '%.pdf')
+      .all<{ id: string; name: string }>(),
+  ]);
+
+  const fileNames = new Map(wsFiles.map((f) => [f.id.toLowerCase(), f.name]));
+  const extractFileId = (raw: string | null) =>
+    raw ? (/\/api\/files\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/|$)/i.exec(raw)?.[1]?.toLowerCase() ?? null) : null;
+
+  const groups = new Map<
+    string,
+    {
+      page_id: string;
+      page_title: string;
+      project_id: string;
+      project_name: string;
+      quote_pdf_url: string;
+      quote_pdf_fingerprint: string | null;
+      file_id: string | null;
+      file_name: string | null;
+      note_count: number;
+      open_count: number;
+      latest_at: number;
+      preview_quote: string;
+      preview_body: string;
+    }
+  >();
+
+  for (const r of rows) {
+    const fileId = extractFileId(r.quote_pdf_url);
+    const pdfIdentity = r.quote_pdf_fingerprint || (fileId ? `file:${fileId}` : r.quote_pdf_url || '');
+    const key = `${r.page_id}\0${pdfIdentity}`;
+    const existing = groups.get(key);
+    if (!existing) {
+      groups.set(key, {
+        page_id: r.page_id,
+        page_title: r.page_title || 'Untitled',
+        project_id: r.project_id,
+        project_name: projectMap.get(r.project_id) ?? '',
+        quote_pdf_url: r.quote_pdf_url ?? '',
+        quote_pdf_fingerprint: r.quote_pdf_fingerprint,
+        file_id: fileId,
+        file_name: fileId ? (fileNames.get(fileId) ?? null) : null,
+        note_count: 1,
+        open_count: r.resolved_at ? 0 : 1,
+        latest_at: r.activity_at,
+        preview_quote: (r.quote ?? '').slice(0, 140),
+        preview_body: r.body.slice(0, 140),
+      });
+    } else {
+      existing.note_count++;
+      if (!r.resolved_at) existing.open_count++;
+      if (r.activity_at > existing.latest_at) existing.latest_at = r.activity_at;
+      if (!existing.quote_pdf_url && r.quote_pdf_url) existing.quote_pdf_url = r.quote_pdf_url;
+      if (!existing.quote_pdf_fingerprint && r.quote_pdf_fingerprint) existing.quote_pdf_fingerprint = r.quote_pdf_fingerprint;
+      if (!existing.file_id && fileId) {
+        existing.file_id = fileId;
+        existing.file_name = fileNames.get(fileId) ?? null;
+      }
+    }
+  }
+
+  return json([...groups.values()].sort((a, b) => b.latest_at - a.latest_at).slice(0, 100));
 }

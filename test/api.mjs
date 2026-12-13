@@ -1853,6 +1853,180 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
   console.log('✓ workspace appearance styles + project & workspace shares with fine-grained per-doc permissions');
 }
 
+// --- Chrome extension token auth, CORS & PDF note sync ---
+{
+  const extOrigin = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop';
+  const preflight = await fetch(`${BASE}/api/auth/token`, {
+    method: 'OPTIONS',
+    headers: { origin: extOrigin },
+  });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get('access-control-allow-origin'), extOrigin);
+
+  // Normal cross-origin website must still be blocked on mutations
+  const evil = await fetch(`${BASE}/api/auth/token`, {
+    method: 'POST',
+    headers: { origin: 'https://evil.example', 'content-type': 'application/json' },
+    body: JSON.stringify({ email: alice.email, password: 'correct horse battery' }),
+  });
+  assert.equal(evil.status, 403);
+
+  const loginRes = await fetch(`${BASE}/api/auth/token`, {
+    method: 'POST',
+    headers: { origin: extOrigin, 'content-type': 'application/json' },
+    body: JSON.stringify({ email: alice.email, password: 'correct horse battery' }),
+  });
+  assert.equal(loginRes.status, 200);
+  assert.equal(loginRes.headers.get('access-control-allow-origin'), extOrigin);
+  const auth = await loginRes.json();
+  assert.ok(typeof auth.token === 'string' && auth.token.length > 20);
+  assert.equal(auth.user.email, alice.email);
+
+  const extCall = async (method, path, body, headers = {}) => {
+    const isBinary = body instanceof Uint8Array;
+    const res = await fetch(`${BASE}${path}`, {
+      method,
+      headers: {
+        origin: extOrigin,
+        authorization: `Bearer ${auth.token}`,
+        ...(body !== undefined && !isBinary ? { 'content-type': 'application/json' } : {}),
+        ...headers,
+      },
+      body: body === undefined ? undefined : isBinary ? body : JSON.stringify(body),
+    });
+    const ct = res.headers.get('content-type') ?? '';
+    const data = res.status === 204
+      ? null
+      : ct.includes('json')
+        ? await res.json().catch(() => null)
+        : new Uint8Array(await res.arrayBuffer());
+    return { status: res.status, headers: res.headers, data };
+  };
+
+  const extPage = await extCall('POST', `/api/projects/${general.id}/pages`, { title: `Ext PDF Notes ${run}` });
+  assert.equal(extPage.status, 201);
+  assert.equal(extPage.data.title, `Ext PDF Notes ${run}`);
+
+  const pdfBytes = new TextEncoder().encode('%PDF-1.4\n%fake\n');
+  const uploaded = await extCall('POST', `/api/pages/${extPage.data.id}/files`, pdfBytes, {
+    'content-type': 'application/pdf',
+    'x-filename': 'paper.pdf',
+  });
+  assert.equal(uploaded.status, 201);
+
+  const embedded = await extCall('POST', `/api/pages/${extPage.data.id}/blocks/pdf`, {
+    url: uploaded.data.url,
+    name: uploaded.data.name,
+  });
+  assert.equal(embedded.status, 201);
+
+  const fp = 'sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+  const hl = await extCall('POST', `/api/pages/${extPage.data.id}/comments`, {
+    body: 'Synced extension note',
+    quote: 'Important theorem',
+    quotePage: 2,
+    quoteRects: [[0.1, 0.2, 0.5, 0.03]],
+    quotePdfUrl: uploaded.data.url,
+    quotePdfFingerprint: fp,
+    quoteColor: 'blue',
+    quoteShape: 'underline',
+  });
+  assert.equal(hl.status, 201);
+  assert.equal(hl.data.quote_pdf_url, uploaded.data.url);
+  assert.equal(hl.data.quote_pdf_fingerprint, fp);
+  assert.equal(hl.data.quote_color, 'blue');
+  assert.equal(hl.data.quote_shape, 'underline');
+
+  const hlReply = await extCall('POST', `/api/pages/${extPage.data.id}/comments`, {
+    body: 'Synced extension reply',
+    threadId: hl.data.id,
+  });
+  assert.equal(hlReply.status, 201);
+  assert.equal(hlReply.data.thread_id, hl.data.id);
+
+  const appended = await extCall('POST', `/api/pages/${extPage.data.id}/append`, {
+    content: 'Summary line from extension',
+  });
+  assert.equal(appended.status, 200);
+  assert.equal(appended.data.appended, true);
+
+  // Read & update page main body while preserving the embedded PDF block
+  const readBody = await extCall('GET', `/api/pages/${extPage.data.id}/body`);
+  assert.equal(readBody.status, 200);
+  assert.equal(readBody.data.canEdit, true);
+  assert.equal(readBody.data.preservedMediaCount, 1);
+  assert.ok(readBody.data.content.includes('Summary line from extension'));
+
+  const updatedBody = await extCall('PUT', `/api/pages/${extPage.data.id}/body`, {
+    title: 'Renamed PDF Notes Page',
+    content: 'Edited first paragraph\n\nEdited third paragraph',
+  });
+  assert.equal(updatedBody.status, 200);
+  assert.equal(updatedBody.data.title, 'Renamed PDF Notes Page');
+  assert.equal(updatedBody.data.content, 'Edited first paragraph\n\nEdited third paragraph');
+  assert.equal(updatedBody.data.preservedMediaCount, 1, 'embedded PDF block must be preserved after editing body');
+
+  const reReadBody = await extCall('GET', `/api/pages/${extPage.data.id}/body`);
+  assert.equal(reReadBody.status, 200);
+  assert.equal(reReadBody.data.title, 'Renamed PDF Notes Page');
+  assert.equal(reReadBody.data.content, 'Edited first paragraph\n\nEdited third paragraph');
+  assert.equal(reReadBody.data.preservedMediaCount, 1);
+
+  // Incremental Yjs CRDT sync used by the standalone BlockNote editor
+  const snapRes = await extCall('GET', `/api/pages/${extPage.data.id}/snapshot`);
+  assert.equal(snapRes.status, 200);
+  const extDoc = new Y.Doc();
+  Y.applyUpdate(extDoc, snapRes.data);
+  const baseSv = Y.encodeStateVector(extDoc);
+  extDoc.transact(() => {
+    extDoc.getMap('meta').set('title', 'BlockNote Synced Title');
+    const frag = extDoc.getXmlFragment('document-store');
+    const group = frag.get(0);
+    const container = new Y.XmlElement('blockContainer');
+    container.setAttribute('id', `ext-b-${run}`);
+    const para = new Y.XmlElement('paragraph');
+    para.insert(0, [new Y.XmlText('Rich Yjs paragraph')]);
+    container.insert(0, [para]);
+    group.insert(0, [container]);
+  });
+  const deltaB64 = Buffer.from(Y.encodeStateAsUpdate(extDoc, baseSv)).toString('base64');
+  const svB64 = Buffer.from(Y.encodeStateVector(extDoc)).toString('base64');
+  extDoc.destroy();
+
+  const syncRes = await extCall('POST', `/api/pages/${extPage.data.id}/sync`, { update: deltaB64, stateVector: svB64 });
+  assert.equal(syncRes.status, 200);
+  assert.equal(syncRes.data.ok, true);
+  assert.equal(syncRes.data.title, 'BlockNote Synced Title');
+
+  const postSyncBody = await extCall('GET', `/api/pages/${extPage.data.id}/body`);
+  assert.equal(postSyncBody.status, 200);
+  assert.equal(postSyncBody.data.title, 'BlockNote Synced Title');
+  assert.ok(postSyncBody.data.content.includes('Rich Yjs paragraph'));
+  assert.equal(postSyncBody.data.preservedMediaCount, 1);
+
+  // Verify the web session sees the synced note, reply, fingerprint, and attached file
+  const commentsOnServer = await alice.ok('GET', `/api/pages/${extPage.data.id}/comments`);
+  assert.ok(commentsOnServer.some((c) => c.id === hl.data.id && c.body === 'Synced extension note' && c.quote_pdf_fingerprint === fp));
+  assert.ok(commentsOnServer.some((c) => c.id === hlReply.data.id && c.thread_id === hl.data.id && c.body === 'Synced extension reply'));
+
+  // Verify PDF-notes manager endpoint lists the PDF note session
+  const pdfNotesRes = await extCall('GET', `/api/workspaces/${ws.id}/pdf-notes`);
+  assert.equal(pdfNotesRes.status, 200);
+  const foundNoteGroup = pdfNotesRes.data.find((g) => g.page_id === extPage.data.id && g.quote_pdf_fingerprint === fp);
+  assert.ok(foundNoteGroup, 'workspace pdf-notes manager lists the PDF note group');
+  assert.equal(foundNoteGroup.note_count, 1);
+  assert.equal(foundNoteGroup.file_name, 'paper.pdf');
+
+  // Logout revokes the bearer token
+  const out = await extCall('POST', '/api/auth/logout');
+  assert.equal(out.status, 204);
+  const afterLogout = await extCall('GET', '/api/me');
+  assert.equal(afterLogout.status, 401);
+
+  await alice.ok('DELETE', `/api/pages/${extPage.data.id}?files=delete`);
+  console.log('✓ extension token auth, CORS, PDF upload/embed, highlight note sync, and logout');
+}
+
 a.close();
 dav.close();
 console.log('\nAll API checks passed');

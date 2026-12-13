@@ -703,6 +703,51 @@ export class PageRoom extends YServer<Env> {
         await this.persist(true);
         return new Response(null, { status: 204 });
       }
+      if (request.method === 'POST' && path === '/sync') {
+        const body = await readJson<{ update?: unknown; stateVector?: unknown }>(request);
+        if (typeof body.update !== 'string') throw new HttpError(400, 'update must be base64 string');
+        if (this.isOversize()) throw new HttpError(413, 'this page is over its size limit and cannot be edited');
+        const updateBytes = base64ToBytes(body.update);
+        if (updateBytes.byteLength > MAX_MESSAGE_BYTES) throw new HttpError(413, 'update too large');
+        if (updateBytes.byteLength > 0) {
+          Y.applyUpdate(this.document, updateBytes, 'sync-http');
+          await this.persist(true);
+          await this.reindex(true);
+        }
+        const sv = typeof body.stateVector === 'string' && body.stateVector ? base64ToBytes(body.stateVector) : undefined;
+        const serverUpdate = bytesToBase64(Y.encodeStateAsUpdate(this.document, sv));
+        return json({ ok: true, title: this.title(), serverUpdate });
+      }
+      if (request.method === 'GET' && path === '/body') {
+        const frag = this.document.getXmlFragment(FRAGMENT);
+        const extracted = extractEditableBody(frag);
+        return json({
+          title: this.title(),
+          content: extracted.content,
+          preservedMediaCount: extracted.preservedMediaCount,
+        });
+      }
+      if (request.method === 'PUT' && path === '/body') {
+        const body = await readJson<{ title?: unknown; content?: unknown }>(request);
+        const title = body.title === undefined ? undefined : str(body.title, 'title', 200);
+        const content = body.content === undefined ? undefined : (typeof body.content === 'string' ? body.content.slice(0, 100_000) : null);
+        if (content === null) throw new HttpError(400, 'content must be a string');
+        if (title === undefined && content === undefined) throw new HttpError(400, 'provide a title or content');
+        if (this.isOversize()) throw new HttpError(413, 'this page is over its size limit and cannot be edited');
+        const frag = this.document.getXmlFragment(FRAGMENT);
+        this.document.transact(() => {
+          if (title !== undefined) this.document.getMap('meta').set('title', title);
+          if (content !== undefined) replaceEditableBody(frag, content);
+        });
+        await this.persist(true);
+        await this.reindex(true);
+        const extracted = extractEditableBody(frag);
+        return json({
+          title: this.title(),
+          content: extracted.content,
+          preservedMediaCount: extracted.preservedMediaCount,
+        });
+      }
       if (request.method === 'POST' && path === '/mcp-edit') {
         const body = await readJson<{ title?: unknown; appendContent?: unknown }>(request);
         const title = body.title === undefined ? undefined : str(body.title, 'title', 200);
@@ -712,14 +757,36 @@ export class PageRoom extends YServer<Env> {
         this.document.transact(() => {
           if (title !== undefined) this.document.getMap('meta').set('title', title);
           if (appendContent !== undefined) {
-            const paragraph = new Y.XmlElement('paragraph');
-            paragraph.insert(0, [new Y.XmlText(appendContent)]);
-            this.document.getXmlFragment(FRAGMENT).push([paragraph]);
+            for (const line of appendContent.split(/\r?\n/)) {
+              const paragraph = new Y.XmlElement('paragraph');
+              if (line) paragraph.insert(0, [new Y.XmlText(line)]);
+              appendBlockToFragment(this.document.getXmlFragment(FRAGMENT), paragraph);
+            }
           }
         });
         await this.persist(true);
         await this.reindex(true);
         return json({ title: this.title(), appended: appendContent !== undefined });
+      }
+      if (request.method === 'POST' && path === '/insert-pdf') {
+        const body = await readJson<{ url?: unknown; name?: unknown; caption?: unknown }>(request);
+        const url = str(body.url, 'url', 2000);
+        const name = str(body.name, 'name', 240);
+        const caption = typeof body.caption === 'string' ? body.caption.slice(0, 1000) : '';
+        if (this.isOversize()) throw new HttpError(413, 'this page is over its size limit and cannot be edited');
+        this.document.transact(() => {
+          const pdf = new Y.XmlElement('pdf');
+          pdf.setAttribute('url', url);
+          pdf.setAttribute('name', name);
+          pdf.setAttribute('caption', caption);
+          pdf.setAttribute('showPreview', true as unknown as string);
+          pdf.setAttribute('pageId', this.name);
+          pdf.setAttribute('commentable', true as unknown as string);
+          appendBlockToFragment(this.document.getXmlFragment(FRAGMENT), pdf);
+        });
+        await this.persist(true);
+        await this.reindex(true);
+        return json({ inserted: true, url, name }, 201);
       }
       const body = (await request.json().catch(() => ({}))) as {
         by?: string;
@@ -813,6 +880,104 @@ function hashText(text: string): string {
   h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
   h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
   return `${text.length}:${(4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)}`;
+}
+
+function appendBlockToFragment(frag: Y.XmlFragment, blockEl: Y.XmlElement): void {
+  const first = frag.length > 0 ? frag.get(0) : null;
+  const container = new Y.XmlElement('blockContainer');
+  container.setAttribute('id', newId());
+  container.insert(0, [blockEl]);
+  if (first instanceof Y.XmlElement && first.nodeName === 'blockGroup') {
+    first.push([container]);
+  } else if (frag.length === 0) {
+    const group = new Y.XmlElement('blockGroup');
+    group.insert(0, [container]);
+    frag.insert(0, [group]);
+  } else {
+    frag.push([container]);
+  }
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+const PRESERVED_BLOCK_TAGS = new Set(['pdf', 'image', 'video', 'audio', 'file', 'table']);
+
+function hasPreservedBlock(node: Y.XmlElement | Y.XmlText): boolean {
+  if (!(node instanceof Y.XmlElement)) return false;
+  if (PRESERVED_BLOCK_TAGS.has(node.nodeName)) return true;
+  for (const child of node.toArray()) {
+    if (child instanceof Y.XmlElement && hasPreservedBlock(child)) return true;
+  }
+  return false;
+}
+
+/** Extract editable plain text paragraphs from a BlockNote Y.XmlFragment while skipping embedded media blocks. */
+export function extractEditableBody(frag: Y.XmlFragment): { content: string; preservedMediaCount: number } {
+  const first = frag.length > 0 ? frag.get(0) : null;
+  const list = first instanceof Y.XmlElement && first.nodeName === 'blockGroup' ? first.toArray() : frag.toArray();
+  const lines: string[] = [];
+  let preservedMediaCount = 0;
+  for (const child of list) {
+    if (child instanceof Y.XmlElement && hasPreservedBlock(child)) {
+      preservedMediaCount++;
+      continue;
+    }
+    if (child instanceof Y.XmlElement || child instanceof Y.XmlText) {
+      lines.push(fragmentText(child));
+    }
+  }
+  return { content: lines.join('\n'), preservedMediaCount };
+}
+
+/** Replace editable text blocks inside a BlockNote Y.XmlFragment while preserving embedded media/file blocks. */
+export function replaceEditableBody(frag: Y.XmlFragment, nextContent: string): void {
+  const first = frag.length > 0 ? frag.get(0) : null;
+  let group: Y.XmlElement;
+  if (first instanceof Y.XmlElement && first.nodeName === 'blockGroup') {
+    group = first;
+  } else {
+    group = new Y.XmlElement('blockGroup');
+    if (frag.length > 0) frag.delete(0, frag.length);
+    frag.insert(0, [group]);
+  }
+
+  const editableIndices: number[] = [];
+  const children = group.toArray();
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i];
+    if (child instanceof Y.XmlElement && hasPreservedBlock(child)) continue;
+    editableIndices.push(i);
+  }
+  const insertAt = editableIndices.length ? editableIndices[0]! : 0;
+  for (let i = editableIndices.length - 1; i >= 0; i--) {
+    group.delete(editableIndices[i]!, 1);
+  }
+
+  const normalized = nextContent.replace(/\r\n/g, '\n');
+  const lines = normalized.length === 0 ? [''] : normalized.split('\n');
+  const nodes = lines.map((line) => {
+    const container = new Y.XmlElement('blockContainer');
+    container.setAttribute('id', newId());
+    const paragraph = new Y.XmlElement('paragraph');
+    if (line) paragraph.insert(0, [new Y.XmlText(line)]);
+    container.insert(0, [paragraph]);
+    return container;
+  });
+  group.insert(Math.min(insertAt, group.length), nodes);
 }
 
 /** Plain text of a BlockNote document, one line per block, for search. */

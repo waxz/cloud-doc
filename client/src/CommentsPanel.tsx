@@ -154,7 +154,7 @@ interface Props {
   quoteRequest?: {
     text: string;
     n: number;
-    anchor?: { page?: number; rects?: number[][]; pdfUrl?: string; start?: number; end?: number };
+    anchor?: { page?: number; rects?: number[][]; pdfUrl?: string; pdfFingerprint?: string; start?: number; end?: number };
     color?: string;
     shape?: string;
   } | null;
@@ -200,7 +200,7 @@ export function CommentsPanel({ mode, pageId, role, me, dark = false, editor, re
   }, []);
   const [draft, setDraft] = useState('');
   const [quote, setQuote] = useState('');
-  const [quoteAnchor, setQuoteAnchor] = useState<{ page?: number; rects?: number[][]; pdfUrl?: string; start?: number; end?: number } | undefined>(undefined);
+  const [quoteAnchor, setQuoteAnchor] = useState<{ page?: number; rects?: number[][]; pdfUrl?: string; pdfFingerprint?: string; start?: number; end?: number } | undefined>(undefined);
   const [quoteColor, setQuoteColor] = useState<string | undefined>(undefined);
   const [quoteShape, setQuoteShape] = useState<string | undefined>(undefined);
   const [posting, setPosting] = useState(false);
@@ -346,6 +346,7 @@ export function CommentsPanel({ mode, pageId, role, me, dark = false, editor, re
             ...(quoteAnchor.page !== undefined ? { quotePage: quoteAnchor.page } : {}),
             ...(quoteAnchor.rects !== undefined ? { quoteRects: quoteAnchor.rects } : {}),
             ...(quoteAnchor.pdfUrl !== undefined ? { quotePdfUrl: quoteAnchor.pdfUrl } : {}),
+            ...(quoteAnchor.pdfFingerprint ? { quotePdfFingerprint: quoteAnchor.pdfFingerprint } : {}),
             ...(quoteAnchor.start !== undefined ? { quoteStart: quoteAnchor.start } : {}),
             ...(quoteAnchor.end !== undefined ? { quoteEnd: quoteAnchor.end } : {}),
           } : {}),
@@ -596,7 +597,7 @@ export function Thread({ root, replies, focused, me, role, dark = false, run, pa
         style={{ '--thread-accent': accent } as React.CSSProperties}
         onClick={() => {
           if (root.quote_page && root.quote_pdf_url) {
-            window.dispatchEvent(new CustomEvent('cloud-doc-show-pdf-annotation', { detail: { id: root.thread_id, page: root.quote_page, pdfUrl: root.quote_pdf_url } }));
+            window.dispatchEvent(new CustomEvent('cloud-doc-show-pdf-annotation', { detail: { id: root.thread_id, page: root.quote_page, pdfUrl: root.quote_pdf_url, pdfFingerprint: root.quote_pdf_fingerprint ?? undefined } }));
           } else if (root.quote_pdf_url) {
             window.dispatchEvent(new CustomEvent('cloud-doc-show-editor-annotation', { detail: { id: root.thread_id, imageUrl: root.quote_pdf_url } }));
           } else if (root.quote) {

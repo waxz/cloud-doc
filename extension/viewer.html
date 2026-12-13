@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Cloud Doc PDF Annotator</title>
+  <link rel="stylesheet" href="viewer.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-left">
+      <img src="icons/icon48.png" alt="" class="logo" />
+      <span class="app-name">Cloud Doc PDF</span>
+      <span class="sep"></span>
+      <label class="btn btn-secondary btn-sm file-picker-label">
+        Open File
+        <input id="file-input" type="file" accept="application/pdf,.pdf" hidden />
+      </label>
+      <form id="url-form" class="url-form">
+        <input id="url-input" type="text" placeholder="Paste PDF URL (https://…)" aria-label="PDF URL" />
+        <button class="btn btn-secondary btn-sm" type="submit">Open</button>
+      </form>
+    </div>
+
+    <div class="header-center" id="pdf-controls">
+      <button id="zoom-out-btn" class="icon-btn" type="button" title="Zoom out" aria-label="Zoom out">−</button>
+      <span id="zoom-label" class="zoom-label">100%</span>
+      <button id="zoom-in-btn" class="icon-btn" type="button" title="Zoom in" aria-label="Zoom in">+</button>
+      <button id="fit-width-btn" class="btn btn-ghost btn-xs is-active" type="button" title="Fit width">Width</button>
+      <button id="fit-page-btn" class="btn btn-ghost btn-xs" type="button" title="Fit whole page">Page</button>
+      <span class="sep"></span>
+      <button id="prev-page-btn" class="icon-btn" type="button" title="Previous page" aria-label="Previous page">‹</button>
+      <input id="page-num-input" class="page-input" type="text" inputmode="numeric" value="1" aria-label="Current page" />
+      <span id="page-total-label" class="page-total">/ 0</span>
+      <button id="next-page-btn" class="icon-btn" type="button" title="Next page" aria-label="Next page">›</button>
+    </div>
+
+    <div class="header-right">
+      <span id="sync-status" class="sync-pill">Idle</span>
+      <button id="sync-now-btn" class="btn btn-ghost btn-sm" type="button" title="Sync notes with server">Sync</button>
+      <button id="theme-btn" class="btn btn-ghost btn-sm" type="button" title="Toggle dark theme">Theme</button>
+      <button id="auth-btn" class="btn btn-secondary btn-sm" type="button">Sign in</button>
+    </div>
+  </header>
+
+  <div class="workspace-shell">
+    <main id="pdf-pane" class="pdf-pane">
+      <div id="pdf-welcome" class="welcome-card">
+        <img src="icons/icon128.png" alt="" class="welcome-icon" />
+        <h1>Open a PDF to annotate &amp; sync</h1>
+        <p>Select text anywhere on a PDF to highlight in 7 colors / 4 shapes or write a note synced to your Cloud Doc page.</p>
+        <div class="welcome-actions">
+          <label class="btn btn-primary">
+            Choose Local PDF
+            <input id="welcome-file-input" type="file" accept="application/pdf,.pdf" hidden />
+          </label>
+          <button id="browse-cloud-btn" class="btn btn-secondary" type="button">PDF-Notes Manager</button>
+        </div>
+        <div id="welcome-recent" class="welcome-recent hidden"></div>
+        <p class="welcome-hint">Tip: You can also drag and drop a PDF file anywhere on this window, or right-click any PDF link in Chrome.</p>
+      </div>
+
+      <div id="pdf-loading" class="state-banner hidden">Loading PDF…</div>
+      <div id="pdf-error" class="state-banner state-error hidden"></div>
+      <div id="pdf-pages" class="pdf-pages"></div>
+    </main>
+
+    <aside class="notes-pane">
+      <section id="signed-out-box" class="auth-notice hidden">
+        <div class="auth-notice-title">Sign in to sync notes</div>
+        <div class="auth-notice-sub">Connect to your Cloud Doc server so your PDF highlights and notes sync automatically.</div>
+        <button id="open-login-modal-btn" class="btn btn-primary btn-sm" type="button">Sign in to Server</button>
+      </section>
+
+      <section id="target-section" class="target-section">
+        <div class="target-header">
+          <span class="section-title">Sync Target Page</span>
+          <div class="target-links">
+            <button id="new-page-btn" class="link-btn" type="button">+ New page</button>
+            <a id="open-cloud-page-link" class="link-btn hidden" target="_blank" rel="noopener noreferrer">Open in Cloud Doc ↗</a>
+          </div>
+        </div>
+        <div class="target-grid">
+          <select id="workspace-select" aria-label="Workspace"></select>
+          <select id="project-select" aria-label="Project"></select>
+          <select id="page-select" aria-label="Page"></select>
+        </div>
+
+        <div id="binding-note-banner" class="binding-note-banner hidden">
+          <span class="binding-note-label">Bound Server Note</span>
+          <div class="binding-note-links">
+            <a id="binding-note-title" class="binding-note-title" target="_blank" rel="noopener noreferrer">Untitled</a>
+            <button id="bind-note-trigger-btn" class="btn btn-secondary btn-xs hidden" type="button">Bind / New Note</button>
+            <button id="open-note-editor-banner-btn" class="btn btn-primary btn-xs" type="button">Edit Note</button>
+          </div>
+        </div>
+
+        <form id="new-page-form" class="new-page-form hidden">
+          <input id="new-page-title" type="text" placeholder="New page title…" maxlength="200" required />
+          <button class="btn btn-primary btn-xs" type="submit">Create</button>
+          <button id="cancel-new-page-btn" class="btn btn-ghost btn-xs" type="button">Cancel</button>
+        </form>
+
+        <div id="attach-bar" class="attach-bar hidden">
+          <div class="attach-info">
+            <strong id="pdf-source-label">External PDF</strong>
+            <span id="upload-check-status">Check if already uploaded or upload to Cloud Doc.</span>
+          </div>
+          <div class="attach-actions">
+            <button id="check-upload-btn" class="btn btn-ghost btn-xs" type="button">Check Upload</button>
+            <button id="attach-existing-btn" class="btn btn-secondary btn-xs hidden" type="button">Attach Existing</button>
+            <button id="attach-pdf-btn" class="btn btn-secondary btn-xs" type="button">Upload PDF</button>
+          </div>
+        </div>
+      </section>
+
+      <nav class="tabs" role="tablist">
+        <button class="tab is-active" type="button" data-tab="highlights" role="tab" aria-selected="true">Highlights <span id="hl-count" class="badge">0</span></button>
+        <button class="tab" type="button" data-tab="outline" role="tab" aria-selected="false">Outline</button>
+        <button class="tab" type="button" data-tab="notes" role="tab" aria-selected="false" title="Page Notes">Notes <span id="note-count" class="badge">0</span></button>
+        <button class="tab" type="button" data-tab="files" role="tab" aria-selected="false" title="PDF Manager">Manager</button>
+      </nav>
+
+      <div id="sidebar-error" class="inline-error hidden" role="alert"></div>
+      <div id="local-resume-banner" class="local-resume-banner hidden" role="status">
+        <div id="local-resume-text" class="local-resume-text"></div>
+        <div class="local-resume-actions">
+          <button id="local-resume-choose-btn" class="btn btn-primary btn-xs" type="button">Choose PDF…</button>
+          <button id="local-resume-dismiss-btn" class="btn btn-ghost btn-xs" type="button">Dismiss</button>
+        </div>
+      </div>
+
+      <section id="tab-highlights" class="tab-body">
+        <form id="hl-composer" class="composer hidden">
+          <div id="hl-composer-quote" class="composer-quote"></div>
+          <div class="composer-controls">
+            <div id="composer-shapes" class="mini-toolbar" role="toolbar" aria-label="Shape"></div>
+            <div id="composer-colors" class="mini-toolbar" role="toolbar" aria-label="Color"></div>
+          </div>
+          <textarea id="hl-composer-body" rows="3" placeholder="Write your note on this passage… (Ctrl+Enter to save)"></textarea>
+          <div class="composer-actions">
+            <button id="hl-composer-cancel" class="btn btn-ghost btn-xs" type="button">Cancel</button>
+            <button id="hl-composer-save" class="btn btn-primary btn-xs" type="submit">Save Note</button>
+          </div>
+        </form>
+
+        <div class="filter-bar">
+          <input id="hl-search" type="search" placeholder="Search highlights &amp; notes…" />
+          <div class="filter-row">
+            <label class="check-label"><input id="hl-this-pdf-only" type="checkbox" checked /> This PDF only</label>
+            <label class="check-label"><input id="hl-show-resolved" type="checkbox" /> Resolved</label>
+          </div>
+        </div>
+
+        <div id="highlights-list" class="threads-list"></div>
+      </section>
+
+      <section id="tab-outline" class="tab-body hidden">
+        <div class="filter-bar">
+          <div class="filter-row">
+            <span class="section-title">PDF Outline</span>
+            <div class="target-links">
+              <button id="outline-expand-btn" class="link-btn" type="button">Expand</button>
+              <button id="outline-collapse-btn" class="link-btn" type="button">Collapse</button>
+            </div>
+          </div>
+          <input id="outline-search" type="search" placeholder="Filter sections / chapters…" />
+        </div>
+        <div id="outline-list" class="outline-list"></div>
+      </section>
+
+      <section id="tab-notes" class="tab-body hidden">
+        <div id="page-body-panel" class="composer">
+          <div class="composer-head-row">
+            <span class="composer-title">Page Main Body</span>
+            <div class="composer-head-actions">
+              <span id="page-body-status" class="hint-text"></span>
+              <button id="page-body-reload" class="link-btn" type="button" title="Reload main body preview from server">Reload</button>
+            </div>
+          </div>
+          <div id="page-body-preview-title" class="page-body-preview-title">No page selected</div>
+          <div id="page-body-preview" class="page-body-preview">Open the standalone Cloud Doc Note Editor for full headings, formatting, lists, code blocks, math, and embedded PDFs/images.</div>
+          <div class="composer-actions">
+            <span id="page-body-hint" class="hint-text">Synced complete BlockNote editor</span>
+            <button id="open-note-editor-btn" class="btn btn-primary btn-xs" type="button">Open Pop-up Editor</button>
+          </div>
+        </div>
+
+        <form id="discussion-form" class="composer">
+          <div class="composer-title">Add Page Discussion Note</div>
+          <textarea id="discussion-body" rows="2" placeholder="Start a discussion thread on this page… (Ctrl+Enter)"></textarea>
+          <div class="composer-actions">
+            <span class="hint-text">Synced as page comment thread</span>
+            <button id="discussion-submit" class="btn btn-primary btn-xs" type="submit">Post Note</button>
+          </div>
+        </form>
+
+        <div id="discussion-list" class="threads-list"></div>
+      </section>
+
+      <section id="tab-files" class="tab-body hidden">
+        <div class="filter-bar">
+          <div class="filter-row">
+            <span class="section-title">PDF-Notes Manager</span>
+            <button id="refresh-cloud-pdfs-btn" class="link-btn" type="button">Refresh</button>
+          </div>
+          <input id="manager-search" type="search" placeholder="Filter PDFs, pages, or notes…" />
+        </div>
+        <div id="cloud-pdfs-list" class="threads-list"></div>
+      </section>
+    </aside>
+  </div>
+
+  <!-- Floating selection toolbar on PDF text selection -->
+  <div id="selection-toolbar" class="selection-toolbar hidden">
+    <div id="sel-shapes" class="mini-toolbar"></div>
+    <span class="sep-v"></span>
+    <div id="sel-colors" class="mini-toolbar"></div>
+    <button id="sel-take-note-btn" class="take-note-btn" type="button">Take note</button>
+  </div>
+
+  <!-- Floating detail comments card when clicking a highlight in PDF -->
+  <div id="highlight-popover" class="highlight-popover hidden" role="dialog" aria-label="Highlight comments"></div>
+
+  <!-- Non-blocking floating Pop-up Complete Note Editor (keeps sidebar comments visible & clickable) -->
+  <section id="note-editor-popup" class="note-editor-popup hidden" role="dialog" aria-label="Note Editor">
+    <div id="note-editor-popup-head" class="note-editor-popup-head" title="Drag to move">
+      <div class="note-editor-popup-title-wrap">
+        <span class="note-editor-drag-grip" aria-hidden="true">⋮⋮</span>
+        <span id="note-editor-popup-title" class="note-editor-popup-title">Note Editor</span>
+      </div>
+      <div class="note-editor-popup-actions">
+        <button id="note-editor-size-btn" class="btn btn-ghost btn-xs" type="button" title="Toggle popup width">Wide</button>
+        <button id="note-editor-tab-btn" class="btn btn-ghost btn-xs" type="button" title="Open in full browser tab">Tab ↗</button>
+        <button id="note-editor-close-btn" class="icon-btn" type="button" aria-label="Close Note Editor">×</button>
+      </div>
+    </div>
+    <iframe id="note-editor-frame" class="note-editor-frame" title="Cloud Doc Note Editor"></iframe>
+  </section>
+
+  <!-- Bind Note Confirmation Modal when opening a new PDF -->
+  <div id="bind-note-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="bind-modal-title">
+    <div class="modal-card bind-modal-card">
+      <div class="modal-head">
+        <h2 id="bind-modal-title">Bind Note Page for PDF</h2>
+        <button id="close-bind-modal-btn" class="icon-btn" type="button" aria-label="Close">×</button>
+      </div>
+      <div id="bind-note-subtitle" class="bind-modal-sub">Choose a Cloud Doc note page for this PDF.</div>
+
+      <form id="bind-create-form" class="bind-section">
+        <div class="bind-section-title">Create New Note Page (Recommended)</div>
+        <label class="field">
+          <span>Project</span>
+          <select id="bind-project-select"></select>
+        </label>
+        <label class="field">
+          <span>New Page Title</span>
+          <input id="bind-new-title" type="text" maxlength="200" required placeholder="PDF Note title…" />
+        </label>
+        <div class="modal-actions">
+          <button id="bind-create-submit" class="btn btn-primary btn-sm" type="submit">Create &amp; Bind Note</button>
+        </div>
+      </form>
+
+      <div class="bind-divider"><span>or confirm binding to an existing note</span></div>
+
+      <form id="bind-existing-form" class="bind-section">
+        <label class="field">
+          <span>Existing Note Page</span>
+          <select id="bind-existing-page-select"></select>
+        </label>
+        <div class="modal-actions">
+          <button id="bind-existing-submit" class="btn btn-secondary btn-sm" type="submit">Bind to Selected Page</button>
+        </div>
+      </form>
+
+      <div id="bind-note-error" class="inline-error hidden" role="alert"></div>
+      <div class="modal-actions">
+        <button id="bind-skip-btn" class="btn btn-ghost btn-sm" type="button">Keep Unbound</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Sign-in Modal -->
+  <div id="login-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="login-modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="login-modal-title">Sign in to Cloud Doc</h2>
+        <button id="close-login-modal-btn" class="icon-btn" type="button" aria-label="Close">×</button>
+      </div>
+      <form id="modal-login-form" class="stack">
+        <label class="field">
+          <span>Server URL</span>
+          <input id="modal-server-url" type="url" required placeholder="https://notes.example.com or http://localhost:8787" />
+        </label>
+        <label class="field">
+          <span>Email</span>
+          <input id="modal-email" type="email" required placeholder="you@example.com" />
+        </label>
+        <label class="field">
+          <span>Password</span>
+          <input id="modal-password" type="password" required placeholder="Password" />
+        </label>
+        <div id="modal-login-error" class="inline-error hidden" role="alert"></div>
+        <div class="modal-actions">
+          <button id="modal-logout-btn" class="btn btn-ghost btn-sm hidden" type="button">Sign out</button>
+          <button id="modal-login-submit" class="btn btn-primary btn-sm" type="submit">Sign in</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script type="module" src="viewer.js"></script>
+</body>
+</html>

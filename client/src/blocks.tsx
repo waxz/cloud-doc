@@ -136,7 +136,22 @@ function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentab
   // The document is fetched once per file; the pages are drawn again whenever the viewer's width changes,
   // so they always fit it.
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
+  const [pdfFingerprint, setPdfFingerprint] = useState('');
   const [width, setWidth] = useState(0);
+
+  const cloudFileId = (raw: string | null | undefined) => {
+    const m = /\/api\/files\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/|$)/i.exec(raw ?? '');
+    return m?.[1] ?? '';
+  };
+
+  const commentMatchesPdf = (comment: Comment) => {
+    if (!comment.quote_page || !comment.quote_rects) return false;
+    if (comment.quote_pdf_url === url) return true;
+    const targetId = cloudFileId(url);
+    if (targetId && cloudFileId(comment.quote_pdf_url) === targetId) return true;
+    if (pdfFingerprint && comment.quote_pdf_fingerprint === pdfFingerprint) return true;
+    return false;
+  };
 
   useEffect(() => {
     if (!url) return;
@@ -145,6 +160,7 @@ function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentab
     setLoading(true);
     setError('');
     setDoc(null);
+    setPdfFingerprint('');
     (async () => {
       const pdfjsLib = await loadPdfjs();
       let response: Response | null = null;
@@ -159,9 +175,21 @@ function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentab
           : 'Could not retrieve the PDF.');
       }
       const data = new Uint8Array(await response.arrayBuffer());
+      let fp = '';
+      if (typeof crypto !== 'undefined' && crypto.subtle) {
+        const digest = await crypto.subtle.digest('SHA-256', data);
+        fp = 'sha256:' + [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+      }
       task = pdfjsLib.getDocument({ data, disableRange: true, disableStream: true });
       const pdf = await task.promise;
-      if (!cancelled) setDoc(pdf);
+      if (!fp) {
+        const pdfJsFp = (pdf as unknown as { fingerprints?: (string | null)[] }).fingerprints?.find((v) => typeof v === 'string' && v);
+        if (pdfJsFp) fp = `pdfjs:${pdfJsFp}`;
+      }
+      if (!cancelled) {
+        setPdfFingerprint(fp);
+        setDoc(pdf);
+      }
     })().catch((e: Error) => {
       if (!cancelled) {
         setLoading(false);
@@ -417,7 +445,7 @@ function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentab
     if (!root.current) return;
     root.current.querySelectorAll('.pdf-annotation-layer').forEach((layer) => layer.replaceChildren());
     for (const comment of comments) {
-      if (comment.quote_pdf_url !== url || !comment.quote_page || !comment.quote_rects) continue;
+      if (!comment.quote_page || !comment.quote_rects || !commentMatchesPdf(comment)) continue;
       let rects: number[][] = [];
       try { rects = cleanRects(JSON.parse(comment.quote_rects)); } catch { continue; }
       const pageEl = root.current.querySelector<HTMLElement>(`.pdf-page[data-page="${comment.quote_page}"]`);
@@ -449,12 +477,16 @@ function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentab
     }
     // (the page's margin cards and the Highlights panel's order depend on where the marks are)
     window.dispatchEvent(new CustomEvent('cloud-doc-marks-drawn'));
-  }, [comments, url, loading, scale]);
+  }, [comments, url, pdfFingerprint, loading, scale]);
 
   useEffect(() => {
     const showAnnotation = (event: Event) => {
-      const detail = (event as CustomEvent<{ id: string; page: number; pdfUrl: string; ack?: { ok: boolean } }>).detail;
-      if (!detail || detail.pdfUrl !== url || !root.current) return;
+      const detail = (event as CustomEvent<{ id: string; page: number; pdfUrl: string; pdfFingerprint?: string; ack?: { ok: boolean } }>).detail;
+      if (!detail || !root.current) return;
+      const targetId = cloudFileId(url);
+      const matchesUrl = detail.pdfUrl === url || (targetId && cloudFileId(detail.pdfUrl) === targetId);
+      const matchesFp = !!(pdfFingerprint && detail.pdfFingerprint && detail.pdfFingerprint === pdfFingerprint);
+      if (!matchesUrl && !matchesFp) return;
       const pageEl = root.current.querySelector<HTMLElement>(`.pdf-page[data-page="${detail.page}"]`);
       if (!pageEl) return;
       root.current.querySelectorAll('.pdf-highlight').forEach((mark) => mark.classList.remove('is-active'));
@@ -637,6 +669,7 @@ function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentab
                       page: selection.page,
                       rects: selection.rects,
                       pdfUrl: url,
+                      pdfFingerprint,
                       color: item.value,
                       shape: selection.shape,
                       instant: true,
@@ -659,6 +692,7 @@ function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentab
                   page: selection.page,
                   rects: selection.rects,
                   pdfUrl: url,
+                  pdfFingerprint,
                   color: selection.color,
                   shape: selection.shape,
                   instant: false,

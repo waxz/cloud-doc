@@ -158,7 +158,7 @@ interface Props {
   onMessage?: (type: string) => void;
   onEditor?: (editor: Editor | null) => void;
   /** Start a comment on the selected text. */
-  onComment?: (quote: string, anchor?: { page?: number; rects?: number[][]; pdfUrl?: string; start?: number; end?: number }, color?: string, shape?: string) => void;
+  onComment?: (quote: string, anchor?: { page?: number; rects?: number[][]; pdfUrl?: string; pdfFingerprint?: string; start?: number; end?: number }, color?: string, shape?: string) => void;
   onError: (message: string) => void;
 }
 
@@ -1658,6 +1658,7 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
         page: number;
         rects: number[][];
         pdfUrl: string;
+        pdfFingerprint?: string;
         color?: string;
         shape?: string;
         instant?: boolean;
@@ -1669,13 +1670,14 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
           quotePage: detail.page,
           quoteRects: detail.rects,
           quotePdfUrl: detail.pdfUrl,
+          ...(detail.pdfFingerprint ? { quotePdfFingerprint: detail.pdfFingerprint } : {}),
           quoteColor: detail.color,
           quoteShape: detail.shape,
         }).then(() => {
           window.dispatchEvent(new CustomEvent('cloud-doc-comments-changed'));
         }).catch((err) => onError(errorText(err)));
       } else {
-        onComment?.(detail.text, { page: detail.page, rects: detail.rects, pdfUrl: detail.pdfUrl }, detail.color, detail.shape);
+        onComment?.(detail.text, { page: detail.page, rects: detail.rects, pdfUrl: detail.pdfUrl, ...(detail.pdfFingerprint ? { pdfFingerprint: detail.pdfFingerprint } : {}) }, detail.color, detail.shape);
       }
     };
     window.addEventListener('cloud-doc-pdf-comment', onPdfComment);

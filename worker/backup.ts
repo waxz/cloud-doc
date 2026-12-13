@@ -792,8 +792,8 @@ export async function importStep(req: Request, env: Env, u: User | null): Promis
         stmts.push(
           env.DB.prepare(
             `INSERT OR IGNORE INTO comments (id, page_id, thread_id, author_id, author_name, quote, body, created_at, edited_at, resolved_at, resolved_by_name,
-               visibility, visible_to_json, quote_page, quote_rects, quote_pdf_url, quote_color, quote_shape, quote_start, quote_end, parent_id)
-             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+               visibility, visible_to_json, quote_page, quote_rects, quote_pdf_url, quote_pdf_fingerprint, quote_color, quote_shape, quote_start, quote_end, parent_id)
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
              WHERE EXISTS (SELECT 1 FROM pages p JOIN projects pr ON pr.id = p.project_id WHERE p.id = ? AND pr.workspace_id = ?)`
           ).bind(
             await d(r.id),
@@ -812,6 +812,7 @@ export async function importStep(req: Request, env: Env, u: User | null): Promis
             int(r.quote_page),
             text(r.quote_rects, 20000),
             r.quote_pdf_url ? mapFileUrls(text(r.quote_pdf_url, 2000) ?? '', fileMap) : null,
+            text(r.quote_pdf_fingerprint, 128),
             text(r.quote_color, 20),
             text(r.quote_shape, 20),
             int(r.quote_start),

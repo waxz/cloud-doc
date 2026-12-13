@@ -45,6 +45,7 @@ interface QuoteAnchor {
   page?: number;
   rects?: number[][];
   pdfUrl?: string;
+  pdfFingerprint?: string;
   start?: number;
   end?: number;
 }
@@ -126,7 +127,7 @@ export function PageView({ workspaceId, workspaceStyle, workspaceArticles, pageI
       if (!root.quote && !root.quote_pdf_url) return;
       const pdf = !!(root.quote_page && root.quote_pdf_url);
       const detail = pdf
-        ? { id: root.thread_id, page: root.quote_page, pdfUrl: root.quote_pdf_url, ack }
+        ? { id: root.thread_id, page: root.quote_page, pdfUrl: root.quote_pdf_url, pdfFingerprint: root.quote_pdf_fingerprint ?? undefined, ack }
         : {
             id: root.thread_id,
             text: root.quote ?? undefined,

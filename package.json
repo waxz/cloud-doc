@@ -9,6 +9,7 @@
     "dev": "wrangler dev",
     "dev:pages": "node scripts/dev-pages.mjs",
     "build": "vite build",
+    "build:extension": "node scripts/build-extension.mjs",
     "build:pages": "vite build && node scripts/build-pages.mjs --skip-client",
     "deploy": "wrangler deploy",
     "deploy:pages": "node scripts/deploy-pages.mjs",

@@ -378,6 +378,7 @@ export interface Comment {
   quote_page: number | null;
   quote_rects: string | null;
   quote_pdf_url: string | null;
+  quote_pdf_fingerprint?: string | null;
   quote_color: string | null;
   quote_shape: string | null;
   quote_start: number | null;
@@ -634,6 +635,7 @@ export const api = {
     quotePage?: number;
     quoteRects?: number[][];
     quotePdfUrl?: string;
+    quotePdfFingerprint?: string;
     quoteColor?: string;
     quoteShape?: string;
     quoteStart?: number;

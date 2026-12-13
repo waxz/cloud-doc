@@ -54,16 +54,31 @@ export async function verifyPassword(stored: string, password: string): Promise<
 // Hash checked for unknown emails, so a miss costs the same as a wrong password.
 const DUMMY_HASH = `pbkdf2-sha256$${DEFAULT_ITERATIONS}$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=`;
 
-async function startSession(env: Env, userId: string): Promise<string> {
+async function createSession(env: Env, userId: string): Promise<{ token: string; expiresAt: number }> {
   const token = randomToken(32);
+  const expiresAt = Date.now() + SESSION_TTL * 1000;
   await env.DB.prepare('INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)')
-    .bind(await sha256Hex(token), userId, Date.now() + SESSION_TTL * 1000)
+    .bind(await sha256Hex(token), userId, expiresAt)
     .run();
+  return { token, expiresAt };
+}
+
+async function startSession(env: Env, userId: string): Promise<string> {
+  const { token } = await createSession(env, userId);
   return cookie(SESSION_COOKIE, token, SESSION_TTL);
 }
 
+/** Extracts an API session bearer token from `Authorization: Bearer ...` (excluding `cdm_` MCP tokens). */
+export function bearerToken(req: Request): string | undefined {
+  const auth = req.headers.get('authorization') ?? '';
+  const m = /^Bearer\s+(\S+)$/i.exec(auth.trim());
+  const token = m?.[1];
+  if (!token || token.startsWith('cdm_')) return undefined;
+  return token;
+}
+
 export async function currentUser(req: Request, env: Env): Promise<User | null> {
-  const token = getCookie(req, SESSION_COOKIE);
+  const token = bearerToken(req) ?? getCookie(req, SESSION_COOKIE);
   if (!token) return null;
   const row = await env.DB.prepare(
     `SELECT u.id, u.email, u.name, u.role, u.avatar_at FROM sessions s JOIN users u ON u.id = s.user_id
@@ -85,7 +100,7 @@ export function requireAdmin(user: User | null): User {
   return u;
 }
 
-async function me(env: Env, user: User): Promise<Response> {
+async function mePayload(env: Env, user: User) {
   const flags = await env.DB.prepare('SELECT can_create_workspaces FROM users WHERE id = ?')
     .bind(user.id)
     .first<{ can_create_workspaces: number }>();
@@ -106,7 +121,11 @@ async function me(env: Env, user: User): Promise<Response> {
     role: w.role,
     style: parseWorkspaceStyle(w.style_json),
   }));
-  return json({ user, canCreateWorkspaces: !!flags?.can_create_workspaces, workspaces });
+  return { user, canCreateWorkspaces: !!flags?.can_create_workspaces, workspaces };
+}
+
+async function me(env: Env, user: User): Promise<Response> {
+  return json(await mePayload(env, user));
 }
 
 /** Whether the instance still needs its first (admin) account; closes permanently once an admin registers. */
@@ -408,7 +427,7 @@ export async function signup(req: Request, env: Env): Promise<Response> {
   return new Response(res.body, { status: 201, headers: res.headers });
 }
 
-export async function login(req: Request, env: Env): Promise<Response> {
+async function verifyLoginCredentials(req: Request, env: Env): Promise<User> {
   const body = await readJson<{ email?: string; password?: string }>(req);
   const email = str(body.email, 'email').toLowerCase();
   const password = typeof body.password === 'string' ? body.password : '';
@@ -424,15 +443,28 @@ export async function login(req: Request, env: Env): Promise<Response> {
   }
   await env.DB.prepare('DELETE FROM login_failures WHERE email = ?').bind(key).run();
   if (row.disabled) throw new HttpError(403, 'this account is disabled');
-  const user: User = { id: row.id, email: row.email, name: row.name, role: row.role, avatar: avatarUrl(row.id, row.avatar_at) };
+  return { id: row.id, email: row.email, name: row.name, role: row.role, avatar: avatarUrl(row.id, row.avatar_at) };
+}
+
+export async function login(req: Request, env: Env): Promise<Response> {
+  const user = await verifyLoginCredentials(req, env);
   const res = await me(env, user);
   res.headers.append('set-cookie', await startSession(env, user.id));
   return res;
 }
 
+/** Authenticates an extension or API client and returns a session bearer token in JSON. */
+export async function loginToken(req: Request, env: Env): Promise<Response> {
+  const user = await verifyLoginCredentials(req, env);
+  const [{ token, expiresAt }, payload] = await Promise.all([createSession(env, user.id), mePayload(env, user)]);
+  return json({ ...payload, token, expiresAt });
+}
+
 export async function logout(req: Request, env: Env): Promise<Response> {
-  const token = getCookie(req, SESSION_COOKIE);
-  if (token) await env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(await sha256Hex(token)).run();
+  const tokens = [bearerToken(req), getCookie(req, SESSION_COOKIE)].filter((t): t is string => !!t);
+  for (const token of tokens) {
+    await env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(await sha256Hex(token)).run();
+  }
   return new Response(null, { status: 204, headers: { 'set-cookie': cookie(SESSION_COOKIE, '', 0) } });
 }
 

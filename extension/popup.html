@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Cloud Doc PDF Notes</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img src="icons/icon48.png" alt="" class="brand-icon" />
+      <div>
+        <div class="brand-title">Cloud Doc</div>
+        <div class="brand-sub">PDF Reader &amp; Synced Notes</div>
+      </div>
+    </div>
+    <button id="open-viewer-btn" class="btn btn-ghost btn-sm" type="button" title="Open PDF Annotator">Open Viewer</button>
+  </header>
+
+  <main id="login-view" class="panel hidden">
+    <form id="login-form" class="stack">
+      <label class="field">
+        <span>Server URL</span>
+        <input id="server-url" type="url" required placeholder="https://notes.example.com or http://localhost:8787" />
+      </label>
+      <label class="field">
+        <span>Email</span>
+        <input id="email" type="email" required autocomplete="email" placeholder="you@example.com" />
+      </label>
+      <label class="field">
+        <span>Password</span>
+        <input id="password" type="password" required autocomplete="current-password" placeholder="Password" />
+      </label>
+      <div id="login-error" class="error hidden" role="alert"></div>
+      <button id="login-submit" class="btn btn-primary" type="submit">Sign in to Cloud Doc</button>
+    </form>
+  </main>
+
+  <main id="app-view" class="panel hidden">
+    <section class="account-card">
+      <div class="avatar" id="user-avatar">U</div>
+      <div class="account-meta">
+        <div class="account-name" id="user-name">User</div>
+        <div class="account-sub" id="user-sub">server</div>
+      </div>
+      <button id="logout-btn" class="btn btn-ghost btn-sm" type="button">Sign out</button>
+    </section>
+
+    <section id="tab-pdf-card" class="highlight-card hidden">
+      <div class="card-label">Active Tab PDF Detected</div>
+      <div class="tab-pdf-name" id="tab-pdf-name">document.pdf</div>
+      <div class="tab-pdf-binding hidden" id="tab-pdf-binding"></div>
+      <button id="open-tab-pdf-btn" class="btn btn-primary" type="button">Open &amp; Take Notes</button>
+    </section>
+
+    <section class="stack">
+      <div class="actions-row">
+        <button id="open-empty-viewer-btn" class="btn btn-secondary btn-sm" type="button">Open PDF</button>
+        <button id="open-note-editor-btn" class="btn btn-secondary btn-sm" type="button">Note Editor</button>
+        <button id="open-server-btn" class="btn btn-ghost btn-sm" type="button">Cloud Doc</button>
+      </div>
+
+      <label class="field">
+        <span>Workspace</span>
+        <select id="workspace-select"></select>
+      </label>
+
+      <div class="section-head">
+        <span>Continue PDF Notes</span>
+        <button id="refresh-files-btn" class="link-btn" type="button">Refresh</button>
+      </div>
+      <div id="files-list" class="files-list"></div>
+    </section>
+  </main>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

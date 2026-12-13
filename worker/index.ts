@@ -1,6 +1,6 @@
 import { routePartykitRequest } from 'partyserver';
 import { atLeast, requirePage } from './access.js';
-import { authStatus, currentUser, getMe, login, logout, recover, recoverWithLink, recoveryLinkInfo, registrationInfo, signup, type User } from './auth.js';
+import { authStatus, bearerToken, currentUser, getMe, login, loginToken, logout, recover, recoverWithLink, recoveryLinkInfo, registrationInfo, signup, type User } from './auth.js';
 import type { Env } from './env.js';
 import { HttpError, json } from './http.js';
 import { withD1RetryEnv } from './d1.js';
@@ -18,6 +18,10 @@ import * as ws from './workspaces.js';
 
 export { PageRoom } from './page-room.js';
 
+function isExtensionOrigin(origin: string | null): origin is string {
+  return !!origin && /^(?:chrome|moz)-extension:\/\/[a-z0-9-]+$/i.test(origin);
+}
+
 function sameSiteOrigin(req: Request, url: URL): boolean {
   if (req.headers.get('sec-fetch-site') === 'cross-site') return false;
   const origin = req.headers.get('origin');
@@ -29,6 +33,16 @@ function sameSiteOrigin(req: Request, url: URL): boolean {
   }
 }
 
+function extensionCorsHeaders(origin: string): Record<string, string> {
+  return {
+    'access-control-allow-origin': origin,
+    'access-control-allow-methods': 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS',
+    'access-control-allow-headers': 'Authorization, Content-Type, X-Filename, X-Tab-Id, Range',
+    'access-control-expose-headers': 'Content-Length, Content-Type, Content-Disposition, ETag, Content-Range, Accept-Ranges',
+    'vary': 'Origin',
+  };
+}
+
 type Handler = (req: Request, env: Env, user: User | null, params: string[], url: URL) => Promise<Response>;
 
 const routes: [string, RegExp, Handler][] = [];
@@ -37,6 +51,7 @@ const route = (method: string, pattern: string, handler: Handler) =>
 
 route('POST', '/api/auth/signup', (r, e) => signup(r, e));
 route('POST', '/api/auth/login', (r, e) => login(r, e));
+route('POST', '/api/auth/token', (r, e) => loginToken(r, e));
 route('POST', '/api/auth/logout', (r, e) => logout(r, e));
 route('POST', '/api/auth/recover', (r, e) => recover(r, e));
 route('POST', '/api/auth/recover-link', (r, e) => recoverWithLink(r, e));
@@ -108,6 +123,7 @@ route('GET', '/api/workspaces/:w/tree', (r, e, u, [w], url) => ws.listWorkspaceP
 route('POST', '/api/workspaces/:w/projects', (r, e, u, [w]) => ws.createProject(r, e, u, w!));
 route('GET', '/api/workspaces/:w/search', (r, e, u, [w], url) => pages.search(e, u, w!, url.searchParams.get('q') ?? '', url.searchParams.get('source') ?? 'all'));
 route('GET', '/api/workspaces/:w/graph', (r, e, u, [w]) => pages.graph(e, u, w!));
+route('GET', '/api/workspaces/:w/pdf-notes', (r, e, u, [w]) => pages.listWorkspacePdfNotes(e, u, w!));
 
 route('PATCH', '/api/projects/:p', (r, e, u, [p]) => ws.updateProject(r, e, u, p!));
 route('DELETE', '/api/projects/:p', (r, e, u, [p]) => ws.deleteProject(e, u, p!));
@@ -117,7 +133,12 @@ route('GET', '/api/projects/:p/pages', (r, e, u, [p]) => pages.listPages(r, e, u
 route('POST', '/api/projects/:p/pages', (r, e, u, [p]) => pages.createPage(r, e, u, p!));
 
 route('GET', '/api/pages/:id', (r, e, u, [id]) => pages.getPage(r, e, u, id!));
+route('GET', '/api/pages/:id/body', (r, e, u, [id]) => pages.getPageBody(r, e, u, id!));
+route('PUT', '/api/pages/:id/body', (r, e, u, [id]) => pages.updatePageBody(r, e, u, id!));
+route('POST', '/api/pages/:id/sync', (r, e, u, [id]) => pages.syncPageDoc(r, e, u, id!));
 route('PATCH', '/api/pages/:id', (r, e, u, [id]) => pages.movePage(r, e, u, id!));
+route('POST', '/api/pages/:id/append', (r, e, u, [id]) => pages.appendNote(r, e, u, id!));
+route('POST', '/api/pages/:id/blocks/pdf', (r, e, u, [id]) => pages.insertPdfBlock(r, e, u, id!));
 route('POST', '/api/pages/:id/copy', (r, e, u, [id]) => pages.copyPage(r, e, u, id!));
 route('DELETE', '/api/pages/:id', (r, e, u, [id]) => pages.deletePage(r, e, u, id!));
 route('POST', '/api/pages/:id/files', (r, e, u, [id]) => files.uploadFile(r, e, u, id!));
@@ -201,6 +222,14 @@ export default {
       headers.delete(NAME_HEADER);
       req = new Request(req, { headers });
     }
+    const origin = req.headers.get('origin');
+    const extOrigin = isExtensionOrigin(origin) ? origin : null;
+    if (p.startsWith('/api/') && req.method === 'OPTIONS' && extOrigin) {
+      return new Response(null, {
+        status: 204,
+        headers: { ...extensionCorsHeaders(extOrigin), 'access-control-max-age': '86400' },
+      });
+    }
     let user: User | null = null;
     let mcpTokenId: string | null = null;
     let res: Response;
@@ -216,10 +245,13 @@ export default {
         user = await currentUser(req, env);
       }
       const rate = p === '/mcp' || p.startsWith('/api/') || p.startsWith('/parties/') ? await checkRate(env, user, req) : null;
+      const allowExtensionApi =
+        (p === '/api/auth/token' && !!extOrigin) ||
+        (!!bearerToken(req) && (!origin || !!extOrigin));
       if (rate && !rate.ok) res = json({ error: rate.message }, 429, { 'retry-after': String(rate.retryAfter) });
       else if (p.startsWith('/parties/')) res = await sync(req, env, user);
       else if (p === '/mcp') res = await mcp.handleMcp(req, env, user, mcpTokenId);
-      else if (p.startsWith('/api/') && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !sameSiteOrigin(req, url)) {
+      else if (p.startsWith('/api/') && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !sameSiteOrigin(req, url) && !allowExtensionApi) {
         res = json({ error: 'cross-origin request blocked' }, 403);
       } else {
         res = json({ error: 'not found' }, 404);
@@ -247,10 +279,15 @@ export default {
     }
     if (p === '/mcp' || p.startsWith('/api/') || p.startsWith('/parties/')) {
       // Private data must not be kept by caches or sniffed into another type.
-      if (res.status !== 101 && (!res.headers.has('cache-control') || !res.headers.has('x-content-type-options'))) {
+      if (res.status !== 101 && (!res.headers.has('cache-control') || !res.headers.has('x-content-type-options') || (p.startsWith('/api/') && extOrigin))) {
         res = new Response(res.body, res);
         if (!res.headers.has('cache-control')) res.headers.set('cache-control', 'no-store');
         if (!res.headers.has('x-content-type-options')) res.headers.set('x-content-type-options', 'nosniff');
+        if (p.startsWith('/api/') && extOrigin) {
+          for (const [k, v] of Object.entries(extensionCorsHeaders(extOrigin))) {
+            res.headers.set(k, v);
+          }
+        }
       }
       recordUsage(user, req, res);
       ctx.waitUntil(flushUsage(env));

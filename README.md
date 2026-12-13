@@ -167,7 +167,8 @@ A phone-first layout (slide-out page tree, bottom-sheet panels), hideable sideba
 | | |
 | --- | --- |
 | **Editing** | Real-time collaboration with live cursors · block editor · tables (with inline LaTeX, images, and lists inside cells), code blocks with Shiki syntax highlighting & language picker, LaTeX · inline PDFs with zoom, fit, and page-jump tools (and highlights drawn on them), images, video, audio · undo/redo of your own changes · Markdown edit modal · `Ctrl+S` versions · outline and reading time |
-| **Comments** | Shared notes anchored to selected passages & images · highlights (4 shapes, 7 colours) in page order and a page-level discussion by thread · **Hide comments & highlights** toggle (`Notes on / Notes off`) · replies, resolve, search · rich text with links, tables and images · unique `@member (email)` mentions and `#tags` filters · links that jump to the exact highlighted occurrence |
+| **Comments** | Shared notes anchored to selected passages & images · highlights (4 shapes, 7 colours) in page order and a page-level discussion by thread · **Hide comments & highlights** toggle (`Notes on / Notes off`) · nested replies, resolve, search · rich text with links, tables and images · unique `@member (email)` mentions and `#tags` filters · links that jump to the exact highlighted occurrence |
+| **Chrome Extension** | Manifest V3 **Cloud Doc PDF Notes** extension (`extension/`): open local, web, or Cloud Doc PDFs with outline navigation & clickable table-of-contents links, highlight in 7 colours × 4 shapes synced via SHA-256 fingerprint, resume cached reading progress, manage PDF-note sessions, and edit full Cloud Doc pages in a floating pop-up BlockNote editor with **Cite in Note** |
 | **Files** | Workspace-level files shared between pages · save remote image/PDF URLs to storage · usage tracking · warnings before deleting something in use · delete-with-the-page choice |
 | **Layout** | Editorial serif typography by default · **Workspace appearance settings** (font, margin width, banner, and background tone) synced across members and shares · **Reading settings** (typeface, text size, line spacing) · Article layout · drag blocks side by side into columns, drag to resize · picture sizes · steady zero-shift center column |
 | **Structure** | Workspaces → projects → nested pages · collapsible projects · drag and drop · copy/move subtrees across projects and workspaces · emoji icons · favorites · `[./note.md]` article citations · interactive workspace **Knowledge graph** · roles per project (viewer, commenter, editor, admin) · **read-only projects** |
@@ -254,6 +255,16 @@ Optional, but worth doing once: set a `RECOVERY_SECRET` (16+ characters) in the 
 
 Run it locally as a Worker with `npm run dev`, or as Cloudflare Pages with `npm run dev:pages` (standalone) / `npm run dev:pages -- --attach` (shared live state with `npm run dev`) ([developer guide](docs/DEVELOPMENT.md)).
 
+### Chrome Extension (`Cloud Doc PDF Notes`)
+
+Build the extension assets and load the unpacked extension from `extension/` ([extension/README.md](extension/README.md)):
+
+```bash
+npm run build:extension
+```
+
+Then open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select `extension/`. Sign in to your Cloud Doc Worker URL to annotate browser/local/Cloud Doc PDFs, edit notes in the pop-up BlockNote editor, and sync highlights, reading progress, and attachments back to your workspace pages.
+
 
 ## Roadmap
 
@@ -274,6 +285,7 @@ Cloud Doc is young. What's done, and what comes next, roughly in order.
 - [x] Editorial serif UI & Medium-style reader polish, **Hide comments & highlights** mode, zero-shift comment column, and per-document **Workspace appearance** settings (font, margin, banner, background)
 - [x] **Project & workspace share links** with document-level public permissions and collapsible sidebar in shared views
 - [x] Knowledge graph, `[./note.md]` citations, image highlights, copying/moving subtrees across workspaces, R2 storage support, and admin-issued password recovery links
+- [x] **Chrome Extension (`Cloud Doc PDF Notes`)**: token auth, PDF annotator with WASM/CMap rendering, clickable TOC links & Outline tab, SHA-256 fingerprinting, local Blob cache, PDF-Notes Manager, upload check/attach, and floating pop-up BlockNote editor with comment citations
 
 **Next**
 - [ ] **Trash**: restore deleted pages (deleting is permanent today)
