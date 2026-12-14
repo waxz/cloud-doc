@@ -122,7 +122,7 @@ export function ThreadPopover({ pageId, me, role, dark = false, onOpenPanel, onE
         <Button size="compact-xs" variant="light" leftSection={<IconLayoutSidebarRight size={14} />} onClick={() => { onOpenPanel(anchor.id); setAnchor(null); }}>
           Open all comments
         </Button>
-        <ActionIcon size="sm" variant="subtle" color="gray" aria-label="Close" onClick={() => setAnchor(null)}><IconX size={14} /></ActionIcon>
+        <ActionIcon size="sm" variant="default" aria-label="Close" onClick={() => setAnchor(null)}><IconX size={14} /></ActionIcon>
       </Group>
       {thread ? (
         <Thread

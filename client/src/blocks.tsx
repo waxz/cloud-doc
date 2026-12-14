@@ -1,7 +1,7 @@
 import { BlockNoteSchema, createCodeBlockSpec, defaultBlockSpecs, defaultInlineContentSpecs } from '@blocknote/core';
 import { CODE_LANGUAGES, resolveCodeLanguage } from './codeHighlight';
 import { createReactBlockSpec, createReactInlineContentSpec, ResizableFileBlockWrapper } from '@blocknote/react';
-import { IconArrowAutofitHeight, IconArrowAutofitWidth, IconChevronDown, IconChevronUp, IconCloudDownload, IconFileTypePdf, IconPhoto, IconX, IconZoomIn, IconZoomOut } from '@tabler/icons-react';
+import { IconArrowAutofitHeight, IconArrowAutofitWidth, IconChevronDown, IconChevronUp, IconCloudDownload, IconDownload, IconFile, IconFileTypePdf, IconPhoto, IconX, IconZoomIn, IconZoomOut } from '@tabler/icons-react';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -603,8 +603,11 @@ function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentab
   return (
     <div className="pdf-reader">
       <div className="pdf-reader-bar">
-        <IconFileTypePdf size={18} />
-        <span className="pdf-name">{name || 'PDF'}</span>
+        <div className="pdf-bar-head">
+          <IconFileTypePdf size={18} className="pdf-icon" />
+          <span className="pdf-name" title={name || 'PDF'}>{name || 'PDF'}</span>
+          <a className="pdf-open-link" href={url} target="_blank" rel="noopener noreferrer">Open original</a>
+        </div>
         {pageCount > 0 && (
           <div className="pdf-tools" role="toolbar" aria-label="PDF view">
             <button type="button" className="pdf-tool" aria-label="Zoom out" title="Zoom out" onClick={() => zoomBy(1 / 1.25)}><IconZoomOut size={16} /></button>
@@ -628,7 +631,6 @@ function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentab
             <button type="button" className="pdf-tool" aria-label="Next page" title="Next page" disabled={currentPage >= pageCount} onClick={() => jumpTo(currentPage + 1)}><IconChevronDown size={16} /></button>
           </div>
         )}
-        <a href={url} target="_blank" rel="noopener noreferrer">Open original</a>
       </div>
       {loading && <div className="pdf-reader-state">Loading PDF…</div>}
       {error && <div className="pdf-reader-state pdf-reader-error">{error}</div>}
@@ -1101,9 +1103,65 @@ function editableCodeBlockSpec() {
   } as typeof base;
 }
 
+/** Appends `?download=1` on internal `/api/files/` URLs so browsers download attachments cleanly instead of previewing inline. */
+export function downloadHrefFor(url: string): string {
+  if (!url || !url.startsWith('/api/files/')) return url;
+  return url.includes('?') ? (url.includes('download=1') ? url : `${url}&download=1`) : `${url}?download=1`;
+}
+
+/**
+ * Attached non-image, non-PDF files render as a clean downloadable attachment link card in both edit and read modes.
+ */
+export const downloadFileBlock = createReactBlockSpec(
+  {
+    type: 'file',
+    propSchema: {
+      name: { default: '' as const },
+      url: { default: '' as const },
+      caption: { default: '' as const },
+    },
+    content: 'none',
+    meta: { isFileBlock: true },
+  },
+  {
+    render: ({ block }) => {
+      const url = block.props.url?.trim();
+      const label = block.props.name?.trim() || url?.split('/').pop() || 'Attached file';
+      if (!url) {
+        return (
+          <div className="file-download-card is-empty">
+            <span className="file-download-icon"><IconFile size={18} stroke={1.7} /></span>
+            <span className="file-download-meta">
+              <span className="file-download-name">No file attached</span>
+            </span>
+          </div>
+        );
+      }
+      return (
+        <a
+          className="file-download-card"
+          href={downloadHrefFor(url)}
+          download={block.props.name || true}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <span className="file-download-icon"><IconFile size={18} stroke={1.7} /></span>
+          <span className="file-download-meta">
+            <span className="file-download-name">{label}</span>
+            <span className="file-download-hint">Attached file</span>
+          </span>
+          <span className="file-download-cta">
+            <IconDownload size={14} stroke={1.9} /> Download
+          </span>
+        </a>
+      );
+    },
+  }
+);
+
 export const schema = BlockNoteSchema.create({
   blockSpecs: {
     ...defaultBlockSpecs,
+    file: downloadFileBlock(),
     codeBlock: editableCodeBlockSpec(),
     pdf: pdfBlock(),
     latex: latexBlock(),

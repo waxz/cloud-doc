@@ -276,7 +276,7 @@ export function EmojiGrid({
         )}
       </div>
       {onRemove && (
-        <Button size="compact-xs" variant="subtle" color="gray" fullWidth onClick={onRemove}>
+        <Button size="compact-xs" variant="default" fullWidth onClick={onRemove}>
           {removeLabel}
         </Button>
       )}
@@ -292,14 +292,13 @@ export function EmojiButton({ onPick, label = 'Add emoji' }: { onPick: (emoji: s
       <Popover.Target>
         <Tooltip label={label}>
           <ActionIcon
-            variant="subtle"
-            color="gray"
-            size="sm"
+            variant="default"
+            size="md"
             aria-label={label}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setOpen((v) => !v)}
           >
-            <IconMoodSmile size={16} />
+            <IconMoodSmile size={17} />
           </ActionIcon>
         </Tooltip>
       </Popover.Target>

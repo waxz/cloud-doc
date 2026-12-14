@@ -9,17 +9,20 @@ import { syncVisualViewport } from './viewport';
 
 syncVisualViewport();
 
-const SITE_FONT = "'Charter', 'Source Serif 4', Georgia, 'Iowan Old Style', Cambria, 'Noto Serif', serif";
+const UI_FONT = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
 
 const theme = createTheme({
-  fontFamily: SITE_FONT,
+  fontFamily: UI_FONT,
   headings: {
-    fontFamily: SITE_FONT,
+    fontFamily: UI_FONT,
     fontWeight: '650',
   },
   primaryColor: 'blue',
   defaultRadius: 'md',
   components: {
+    Button: { defaultProps: { radius: 'md' } },
+    ActionIcon: { defaultProps: { radius: 'md' } },
+    CloseButton: { defaultProps: { radius: 'md' } },
     Modal: {
       defaultProps: {
         radius: 'lg',

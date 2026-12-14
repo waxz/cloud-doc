@@ -223,11 +223,21 @@ export async function runWorkspaceImport(
   return { name, failed: r.state.failed.length };
 }
 
-/** The block type for an uploaded file. */
-export function blockTypeFor(mime: string): 'image' | 'video' | 'audio' | 'pdf' | 'file' {
+let openInEditPageId: string | null = null;
+/** Marks a newly created page ID so the editor opens directly in Edit mode once. */
+export function markCreatedPageForEdit(pageId: string): void {
+  openInEditPageId = pageId;
+}
+/** Consumes the one-shot edit-mode flag for newly created pages; opened pages default to Read mode. */
+export function takeCreatedPageForEdit(pageId: string): boolean {
+  if (openInEditPageId !== pageId) return false;
+  openInEditPageId = null;
+  return true;
+}
+
+/** The block type for an uploaded file: images and PDFs render inline; all other files use a download link block. */
+export function blockTypeFor(mime: string): 'image' | 'pdf' | 'file' {
   if (mime.startsWith('image/')) return 'image';
-  if (mime.startsWith('video/')) return 'video';
-  if (mime.startsWith('audio/')) return 'audio';
   if (mime === 'application/pdf') return 'pdf';
   return 'file';
 }

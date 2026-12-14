@@ -1,6 +1,6 @@
 import { ActionIcon, Breadcrumbs, Button, CloseButton, Drawer, Group, Loader, Menu, Text, Tooltip } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { IconArrowsHorizontal, IconArrowsMinimize, IconDots, IconDownload, IconEye, IconEyeOff, IconHistory, IconListDetails, IconHighlight, IconMessages, IconPaperclip, IconShare, IconStar, IconStarFilled } from '@tabler/icons-react';
+import { IconArrowsHorizontal, IconArrowsMinimize, IconChevronRight, IconDots, IconDownload, IconEye, IconEyeOff, IconFolder, IconHistory, IconHome, IconListDetails, IconHighlight, IconMessages, IconPaperclip, IconShare, IconStar, IconStarFilled } from '@tabler/icons-react';
 import { useCallback, useEffect, useState, useRef, useMemo } from 'react';
 import { api, ApiError, atLeast, type FileInfo, type PageInfo, type User, type WorkspaceStyle } from './api';
 import { readCachedPage, writeCachedPage } from './cache';
@@ -9,13 +9,15 @@ import { type Editor, PageEditor, type Person } from './Editor';
 import { FilesPanel, insertFile, uploadInto } from './FilesPanel';
 import { HistoryPanel } from './HistoryPanel';
 import { OutlinePanel } from './OutlinePanel';
-import { navigate } from './route';
+import { href, navigate } from './route';
 import { ShareDialog } from './ShareDialog';
 import { ThreadPopover } from './ThreadPopover';
 import { colorFor, debounced, download, errorText, getFavorites, readStoredWidth, saveStoredWidth, startWidthDrag, toggleFavorite } from './util';
 
 interface Props {
   workspaceId?: string;
+  workspaceName?: string;
+  workspaceHref?: string;
   workspaceStyle?: WorkspaceStyle;
   workspaceArticles?: { id: string; title: string; project: string }[];
   pageId: string;
@@ -27,6 +29,8 @@ interface Props {
   /** Extra controls at the right of the page header (the light/dark switch). */
   trailing?: React.ReactNode;
   linkFor: (pageId: string) => string;
+  projectHref?: (projectId: string) => string;
+  onOpenProject?: (projectId: string) => void;
   onTitle?: (pageId: string, title: string) => void;
   onIcon?: (pageId: string, icon: string) => void;
   onError: (message: string) => void;
@@ -50,12 +54,16 @@ interface QuoteAnchor {
   end?: number;
 }
 
-export function PageView({ workspaceId, workspaceStyle, workspaceArticles, pageId, knownUpdatedAt, me, dark, leading, trailing, linkFor, onTitle, onIcon, onError, pendingUpload, onPendingTaken, onNeedStorage, initialCommentId }: Props) {
+export function PageView({ workspaceId, workspaceName, workspaceHref, workspaceStyle, workspaceArticles, pageId, knownUpdatedAt, me, dark, leading, trailing, linkFor, projectHref, onOpenProject, onTitle, onIcon, onError, pendingUpload, onPendingTaken, onNeedStorage, initialCommentId }: Props) {
   const phone = useMediaQuery('(max-width: 48em)');
   const [panelWidth, setPanelWidth] = useState(() => readStoredWidth('cloud-doc-side-panel-width', 360, 280, 680));
   const [info, setInfo] = useState<PageInfo | null>(null);
   const [missing, setMissing] = useState(false);
-  const [panel, setPanel] = useState<Panel | null>(null);
+  const [panel, setPanel] = useState<Panel | null>(() => {
+    if (initialCommentId) return 'highlights';
+    if (typeof window !== 'undefined' && window.matchMedia('(max-width: 48em)').matches) return null;
+    return 'outline';
+  });
   const [hideAnnotations, setHideAnnotations] = useState(() => {
     try { return localStorage.getItem('cloud-doc-hide-annotations') === '1'; } catch { return false; }
   });
@@ -178,6 +186,10 @@ export function PageView({ workspaceId, workspaceStyle, workspaceArticles, pageI
     api.page(pageId).then(
       (data) => {
         if (cancelled) return;
+        if (data.linkTarget) {
+          navigate(href.workspace(data.linkTarget.workspace_id, data.linkTarget.id), true);
+          return;
+        }
         setInfo(data);
         setTitle((cur) => cur || data.page.title);
         void writeCachedPage(pageId, { updatedAt: data.page.updated_at, info: data });
@@ -414,6 +426,55 @@ export function PageView({ workspaceId, workspaceStyle, workspaceArticles, pageI
     .filter(Boolean)
     .join(' ');
 
+  const projectLink = info.project
+    ? (projectHref?.(info.project.id) ?? (workspaceId ? href.workspaceProject(workspaceId, info.project.id) : undefined))
+    : undefined;
+  const breadcrumbItems: React.ReactNode[] = [];
+  if (workspaceHref && workspaceName) {
+    breadcrumbItems.push(
+      <a
+        key="workspace-root"
+        href={workspaceHref}
+        className="crumb crumb-root crumb-workspace"
+        title={`Workspace: ${workspaceName}`}
+        aria-label={`Workspace ${workspaceName}`}
+        onClick={(e) => {
+          e.preventDefault();
+          navigate(workspaceHref);
+        }}
+      >
+        <span className="crumb-root-icon" aria-hidden="true">
+          <IconHome size={13} stroke={1.9} />
+        </span>
+        <span className="crumb-root-label">{workspaceName}</span>
+      </a>
+    );
+  }
+  if (info.project) {
+    breadcrumbItems.push(
+      <a
+        key="project-root"
+        href={projectLink ?? '#'}
+        className="crumb crumb-root crumb-project"
+        title={`Project: ${info.project.name}`}
+        aria-label={`Project ${info.project.name}`}
+        onClick={(e) => {
+          e.preventDefault();
+          onOpenProject?.(info.project!.id);
+          if (projectLink) navigate(projectLink);
+        }}
+      >
+        <span className="crumb-root-icon" aria-hidden="true">
+          <IconFolder size={13} stroke={1.9} />
+        </span>
+        <span className="crumb-root-label">{info.project.name}</span>
+      </a>
+    );
+  }
+  for (const p of shown) {
+    breadcrumbItems.push(<Crumb key={p.id} title={p.title} link={linkFor(p.id)} current={p.id === pageId} />);
+  }
+
   return (
     <div
       className={`page-layout${wide ? ' is-wide' : ''}${reviewOnly ? ' review-only' : ''}${hideAnnotations ? ' hide-annotations' : ''}${styleClasses ? ` ${styleClasses}` : ''}`}
@@ -423,23 +484,16 @@ export function PageView({ workspaceId, workspaceStyle, workspaceArticles, pageI
         <Group justify="space-between" className="page-header" wrap="nowrap" gap="xs">
           <Group gap={6} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
             {leading}
-            <Breadcrumbs separator="/" className="crumbs" separatorMargin={6}>
-              {!phone && info.project && (
-                <Text size="sm" c="dimmed" span>
-                  {info.project.name}
-                </Text>
-              )}
-              {shown.map((p) => (
-                <Crumb key={p.id} title={p.title} link={linkFor(p.id)} current={p.id === pageId} />
-              ))}
+            <Breadcrumbs separator={<IconChevronRight size={13} className="crumb-sep" />} className="crumbs" separatorMargin={4}>
+              {breadcrumbItems}
             </Breadcrumbs>
           </Group>
-          <Group gap={2} wrap="nowrap" style={{ flex: 'none' }}>
+          <Group gap={5} wrap="nowrap" style={{ flex: 'none' }}>
             {trailing}
             {phone ? (
               <Menu position="bottom-end" withinPortal>
                 <Menu.Target>
-                  <ActionIcon variant="subtle" color="gray" size="lg" aria-label="Page actions">
+                  <ActionIcon variant="default" size="lg" aria-label="Page actions">
                     <IconDots size={18} />
                   </ActionIcon>
                 </Menu.Target>
@@ -467,18 +521,6 @@ export function PageView({ workspaceId, workspaceStyle, workspaceArticles, pageI
               </Menu>
             ) : (
               <>
-                {me && (
-                  <Tooltip label={starred ? 'Remove from favorites' : 'Add to favorites'}>
-                    <ActionIcon variant="subtle" color={starred ? 'yellow' : 'gray'} size="md" aria-label={starred ? 'Remove from favorites' : 'Add to favorites'} aria-pressed={starred} onClick={() => toggleFavorite(pageId)}>
-                      {starred ? <IconStarFilled size={18} /> : <IconStar size={18} />}
-                    </ActionIcon>
-                  </Tooltip>
-                )}
-                <Tooltip label={wide ? 'Reading width' : 'Full width'}>
-                  <ActionIcon variant={wide ? 'light' : 'subtle'} color={wide ? undefined : 'gray'} size="md" aria-label={wide ? 'Reading width' : 'Full width'} aria-pressed={wide} onClick={toggleWide}>
-                    {wide ? <IconArrowsMinimize size={18} /> : <IconArrowsHorizontal size={18} />}
-                  </ActionIcon>
-                </Tooltip>
                 <Tooltip label={hideAnnotations ? 'Show comments & highlights' : 'Hide comments & highlights'}>
                   <button
                     type="button"
@@ -492,33 +534,45 @@ export function PageView({ workspaceId, workspaceStyle, workspaceArticles, pageI
                     <span>{hideAnnotations ? 'Notes off' : 'Notes on'}</span>
                   </button>
                 </Tooltip>
+                {me && (
+                  <Tooltip label={starred ? 'Remove from favorites' : 'Add to favorites'}>
+                    <ActionIcon variant={starred ? 'light' : 'default'} color={starred ? 'yellow' : undefined} size="md" aria-label={starred ? 'Remove from favorites' : 'Add to favorites'} aria-pressed={starred} onClick={() => toggleFavorite(pageId)}>
+                      {starred ? <IconStarFilled size={17} /> : <IconStar size={17} />}
+                    </ActionIcon>
+                  </Tooltip>
+                )}
+                <Tooltip label={wide ? 'Reading width' : 'Full width'}>
+                  <ActionIcon variant={wide ? 'light' : 'default'} size="md" aria-label={wide ? 'Reading width' : 'Full width'} aria-pressed={wide} onClick={toggleWide}>
+                    {wide ? <IconArrowsMinimize size={17} /> : <IconArrowsHorizontal size={17} />}
+                  </ActionIcon>
+                </Tooltip>
                 <Menu position="bottom-end" withinPortal>
                   <Menu.Target>
-                    <Tooltip label="Export"><ActionIcon variant="subtle" color="gray" size="md" aria-label="Export page"><IconDownload size={18} /></ActionIcon></Tooltip>
+                    <Tooltip label="Export"><ActionIcon variant="default" size="md" aria-label="Export page"><IconDownload size={17} /></ActionIcon></Tooltip>
                   </Menu.Target>
                   <Menu.Dropdown>{exportItems}</Menu.Dropdown>
                 </Menu>
-                <span className="header-sep" />
-                {panels
-                  .filter((p) => p.show)
-                  .map((p) => (
-                    <Tooltip key={p.key} label={PANEL_TITLE[p.key]}>
-                      <ActionIcon
-                        className="header-panel-btn"
-                        variant={panel === p.key ? 'light' : 'subtle'}
-                        color={panel === p.key ? undefined : 'gray'}
-                        size="md"
-                        onClick={() => toggle(p.key)}
-                        aria-label={PANEL_TITLE[p.key]}
-                        aria-pressed={panel === p.key}
-                      >
-                        {p.icon}
-                      </ActionIcon>
-                    </Tooltip>
-                  ))}
-                {canShare && <span className="header-sep" />}
+                <div className="header-panel-group" role="group" aria-label="Page panels">
+                  {panels
+                    .filter((p) => p.show)
+                    .map((p) => (
+                      <Tooltip key={p.key} label={PANEL_TITLE[p.key]}>
+                        <ActionIcon
+                          className="header-panel-btn"
+                          variant={panel === p.key ? 'light' : 'subtle'}
+                          color={panel === p.key ? undefined : 'gray'}
+                          size="sm"
+                          onClick={() => toggle(p.key)}
+                          aria-label={PANEL_TITLE[p.key]}
+                          aria-pressed={panel === p.key}
+                        >
+                          {p.icon}
+                        </ActionIcon>
+                      </Tooltip>
+                    ))}
+                </div>
                 {canShare && (
-                  <Button size="compact-md" variant="light" radius="md" leftSection={<IconShare size={15} />} onClick={() => setShareOpen(true)} ml={2}>
+                  <Button size="compact-sm" variant="filled" radius="md" leftSection={<IconShare size={14} />} onClick={() => setShareOpen(true)} ml={2}>
                     Share
                   </Button>
                 )}
@@ -553,9 +607,11 @@ export function PageView({ workspaceId, workspaceStyle, workspaceArticles, pageI
         />
       </div>
       {phone ? (
-        <Drawer opened={!!panel} onClose={() => setPanel(null)} position="bottom" size="85%" title={panel && PANEL_TITLE[panel]} radius="md">
-          {annotationTabs}
-          {body}
+        <Drawer opened={!!panel} onClose={() => setPanel(null)} position="bottom" size="85%" title={panel && PANEL_TITLE[panel]} radius="lg" closeButtonProps={{ size: 'lg', 'aria-label': 'Close panel' }} classNames={{ body: 'reader-drawer-body', header: 'reader-drawer-head' }}>
+          <div className="reader-panel reader-drawer-content">
+            {annotationTabs}
+            {body}
+          </div>
         </Drawer>
       ) : (
         <>
@@ -597,7 +653,7 @@ export function PageView({ workspaceId, workspaceStyle, workspaceArticles, pageI
             <aside className="outline-float" aria-label="Outline">
               <Group justify="space-between" mb={6}>
                 <Text fw={650} size="sm">Outline</Text>
-                <CloseButton size="sm" onClick={() => setPanel(null)} aria-label="Close outline" />
+                <CloseButton size="md" onClick={() => setPanel(null)} aria-label="Close outline" />
               </Group>
               {body}
             </aside>

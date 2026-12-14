@@ -71,6 +71,13 @@ const errors = [];
       return t && !t.readOnly && t.value === '';
     });
   };
+  const enterEdit = async (p) => {
+    await p.locator('.page-bar').getByText('Edit', { exact: true }).click();
+    await p.waitForFunction(() => {
+      const t = document.querySelector('.title');
+      return t && !t.readOnly;
+    });
+  };
   const editorHas = (p, text) => p.waitForFunction((t) => document.querySelector('.bn-editor')?.textContent.includes(t), text, { timeout: 10000 });
   const userMenu = async (p, item) => {
     await p.locator('.me-button').click();
@@ -279,9 +286,25 @@ const errors = [];
   await alice.getByText('Bob', { exact: true }).waitFor();
   await alice.keyboard.press('Escape');
   await bob.reload();
+  await bob.locator('.workspace-project-card', { hasText: 'General' }).locator('.workspace-project-note', { hasText: 'Roadmap' }).waitFor();
+  await shot(bob, 'ui-workspace-overview');
   await treeRow(bob, 'Roadmap').click();
   await editorHas(bob, 'Ship the beta in March.');
+  assert.equal(await bob.locator('.title').evaluate((el) => el.readOnly), true, 'opened existing page defaults to Read mode');
+  await bob.locator('.outline-float').waitFor({ timeout: 5000 });
+  await bob.locator('.page-header .crumb-workspace').waitFor({ state: 'visible', timeout: 5000 });
+  await bob.locator('.page-header .crumb-project', { hasText: 'General' }).waitFor({ state: 'visible', timeout: 5000 });
+  await bob.locator('.page-header .crumb-project', { hasText: 'General' }).click();
+  await bob.getByText('Notes in project', { exact: true }).waitFor({ timeout: 5000 });
+  await shot(bob, 'ui-project-overview');
+  assert.match(bob.url(), /\?project=/, 'project root breadcrumb navigates to project overview');
+  await bob.locator('.page-header .crumb-workspace').click();
+  await bob.getByText('Projects & notes', { exact: true }).waitFor({ timeout: 5000 });
+  assert.equal(bob.url().includes('?project='), false, 'workspace root breadcrumb returns to workspace home');
+  await bob.locator('.workspace-project-card', { hasText: 'General' }).locator('.workspace-project-note', { hasText: 'Roadmap' }).click();
+  await editorHas(bob, 'Ship the beta in March.');
   await bob.waitForFunction(() => [...document.querySelectorAll('.bn-editor img')].some((i) => i.complete && i.naturalWidth > 0), null, { timeout: 10000 });
+  await enterEdit(bob);
   await bob.click('.bn-editor p >> nth=0');
   await bob.keyboard.press('End');
   await bob.keyboard.press('Enter');
@@ -533,6 +556,7 @@ const errors = [];
   console.log('✓ big workspaces: the tree loads a level at a time and shows the same pages; title search moves to the server');
 
   // --- columns: drag a block beside another, resize them, stack them again; a reader sees it live ---
+  await enterEdit(alice);
   await alice.locator('.bn-editor').getByText('Two engineers in Q2.').first().click();
   await alice.keyboard.press('End');
   await alice.keyboard.press('Enter');
@@ -595,19 +619,23 @@ const errors = [];
   assert.ok(back.second.y > back.first.y + 10 && back.first.x === back.second.x, 'taking one block out leaves both stacked again');
   console.log('✓ columns: drag a block beside another, resize, stack again, shared live');
 
-  // --- the outline floats over the page: opening it never changes the width of the text, in edit or guest mode ---
+  // --- the outline floats over the page (open by default on desktop): toggling it never changes the width of the text ---
   for (const [who, page] of [['editor', alice], ['guest', visitor]]) {
     const width = () => page.evaluate(() => { const r = document.querySelector('.page').getBoundingClientRect(); return `${Math.round(r.left)}:${Math.round(r.width)}`; });
-    const before = await width();
-    await page.getByRole('button', { name: 'Outline', exact: true }).click();
     await page.locator('.outline-float').waitFor();
     assert.equal(await page.locator('.side-panel').count(), 0, `${who}: the outline is not a column`);
+    const before = await width();
+    await page.getByRole('button', { name: 'Close outline' }).click();
+    await page.locator('.outline-float').waitFor({ state: 'detached' });
+    assert.equal(await width(), before, `${who}: closing the outline leaves the page exactly where it was`);
+    await page.getByRole('button', { name: 'Outline', exact: true }).click();
+    await page.locator('.outline-float').waitFor();
     await page.waitForTimeout(300);
     assert.equal(await width(), before, `${who}: opening the outline leaves the page exactly where it was`);
     await page.getByRole('button', { name: 'Close outline' }).click();
-    assert.equal(await width(), before, `${who}: and closing it does too`);
+    assert.equal(await width(), before, `${who}: and closing it again does too`);
   }
-  console.log('✓ outline: a floating card; the page width never changes');
+  console.log('✓ outline: default open floating card on desktop; the page width never changes');
 
   // --- history: what it takes up, and a way to clear it ---
   await alice.getByRole('button', { name: 'History', exact: true }).click();
@@ -664,6 +692,17 @@ const errors = [];
   assert.equal(phoneLayout.pdfZoomClipped, false, 'PDF zoom and page count are not truncated on phone');
   await phone.waitForTimeout(500);
   await shot(phone, 'ui-phone-page');
+  await phone.locator('.page-header .crumb-workspace').waitFor({ state: 'visible', timeout: 5000 });
+  await phone.locator('.page-header .crumb-project', { hasText: 'General' }).waitFor({ state: 'visible', timeout: 5000 });
+  await phone.locator('.page-header .crumb-project', { hasText: 'General' }).click();
+  await phone.getByText('Notes in project', { exact: true }).waitFor({ timeout: 5000 });
+  await shot(phone, 'ui-phone-project');
+  await phone.locator('.page-header .crumb-workspace').click();
+  await phone.getByText('Projects & notes', { exact: true }).waitFor({ timeout: 5000 });
+  await phone.locator('.workspace-project-card', { hasText: 'General' }).locator('.workspace-project-note', { hasText: 'Roadmap' }).click();
+  await editorHas(phone, 'Ship the beta in March.');
+  await phone.locator('.bn-editor .pdf-reader canvas').first().waitFor({ timeout: 20000 });
+  assert.equal(await phone.getByRole('dialog').count(), 0, 'phone does not open Outline drawer by default');
   await phone.getByRole('button', { name: 'Page actions' }).click();
   await phone.getByRole('menuitem', { name: 'Highlights' }).click();
   await phone.getByRole('dialog').locator('.comments-panel').waitFor();
@@ -696,6 +735,7 @@ const errors = [];
   assert.deepEqual(small, [], 'every field is at least 16px on a phone');
   await phone.getByRole('button', { name: 'Close panel' }).click().catch(() => phone.keyboard.press('Escape'));
   await phone.waitForTimeout(500);
+  await enterEdit(phone);
   await phone.locator('.bn-editor').getByText('Ship the beta in March.').first().click({ clickCount: 3 });
   await phone.locator('.bn-formatting-toolbar').waitFor({ timeout: 5000 });
   const bar = await phone.locator('.bn-formatting-toolbar').boundingBox();
@@ -789,7 +829,7 @@ const errors = [];
   await mobileBar.getByRole('button', { name: 'Hide keyboard' }).click();
   await phone.locator('.bn-mobile-formatting-toolbar').waitFor({ state: 'detached', timeout: 5000 });
   await phone.setViewportSize({ width: 390, height: 844 });
-  await phone.waitForTimeout(250);
+  await phone.waitForTimeout(450);
   await phone.locator('.bn-mobile-formatting-toolbar').waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
   const waitPositionedFloatingBar = async () => {
     await phone.waitForFunction(() => {
@@ -1036,7 +1076,32 @@ const errors = [];
   await nav(alice).getByText('Transfer Note', { exact: true }).nth(1).waitFor();
   assert.equal(await nav(alice).getByText('Transfer Note', { exact: true }).count(), 2, 'moved copy joins original article in target workspace');
   await alice.waitForFunction(() => [...document.querySelectorAll('.bn-editor img')].some((i) => i.complete && i.naturalWidth > 0), null, { timeout: 15000 });
-  console.log('✓ quick menu copies and moves articles and attached images across workspaces');
+  // Link operation alongside Copy and Move: create a shortcut to Transfer Note and remove only the link
+  await treeRow(alice, 'Transfer Note').first().hover();
+  await alice.getByRole('button', { name: 'Actions for Transfer Note' }).first().click();
+  await alice.getByRole('menuitem', { name: 'Link to…' }).click();
+  const linkTransferDlg = alice.getByRole('dialog');
+  await linkTransferDlg.getByRole('button', { name: 'Link', exact: true }).click();
+  await nav(alice).locator('.tree-row .tree-link-badge').first().waitFor({ timeout: 8000 });
+  const linkedRow = nav(alice).locator('.tree-row:has(.tree-link-badge)').first();
+  await linkedRow.hover();
+  await linkedRow.getByRole('button', { name: 'Actions for Transfer Note' }).click();
+  await alice.getByRole('menuitem', { name: 'Remove link' }).click();
+  await btn(alice.getByRole('dialog'), 'Remove link').click();
+  await nav(alice).locator('.tree-row .tree-link-badge').waitFor({ state: 'detached', timeout: 8000 });
+  assert.equal(await nav(alice).getByText('Transfer Note', { exact: true }).count(), 2, 'removing link leaves original articles intact');
+  // Non-image / non-PDF attached files render as a downloadable link block
+  fs.writeFileSync(`${SHOTS}/release-notes.txt`, 'Release checklist v1');
+  await treeRow(alice, 'Transfer Note').first().hover();
+  await alice.getByRole('button', { name: 'Actions for Transfer Note' }).first().click();
+  const txtChooser = alice.waitForEvent('filechooser');
+  await alice.getByRole('menuitem', { name: 'Upload file…' }).click();
+  await (await txtChooser).setFiles(`${SHOTS}/release-notes.txt`);
+  const fileCard = alice.locator('.file-download-card', { hasText: 'release-notes.txt' }).first();
+  await fileCard.waitFor({ timeout: 10000 });
+  const dlHref = await fileCard.getAttribute('href');
+  assert.match(dlHref ?? '', /download=1/, 'attached non-image/non-PDF file exposes a direct download link');
+  console.log('✓ quick menu copies, moves, and links articles; non-renderable attachments show as download links');
 
   // --- edit toolbar z-index/clearance, extra tools, comment on image, and remote URL download ---
   const remoteSrv = require('node:http').createServer((req, res) => {
@@ -1051,6 +1116,7 @@ const errors = [];
   const remotePort = remoteSrv.address().port;
   try {
     // 1. Desktop quick-edit bar is always available while editing (without selecting text) and works for style, columns, and link insertion
+    await enterEdit(alice);
     await alice.locator('.bn-editor p').first().click();
     await alice.keyboard.type('Toolbar check line');
     const quickBar = alice.locator('.quick-edit-bar');
@@ -1175,6 +1241,8 @@ const errors = [];
     await alice.reload();
     await alice.locator('.bn-editor .bn-block-content[data-content-type="codeBlock"]').first().waitFor({ timeout: 10000 });
     const reloadedCode = alice.locator('.bn-block-content[data-content-type="codeBlock"]').first();
+    assert.equal(await reloadedCode.locator('select').isDisabled(), true, 'reloaded page starts in Read mode with code language selector disabled');
+    await enterEdit(alice);
     await alice.waitForFunction(() => {
       const sel = document.querySelector('.bn-block-content[data-content-type="codeBlock"] select');
       return !!sel && !sel.disabled;

@@ -22,12 +22,16 @@ export function DeletePageDialog({ page, preview, onCancel, onConfirm }: {
   const subpages = (preview?.pages ?? 1) - 1;
 
   return (
-    <Modal opened={!!page} onClose={onCancel} title={`Delete “${page?.title || 'Untitled'}”?`} size="md">
+    <Modal opened={!!page} onClose={onCancel} title={page?.link_page_id ? `Remove link “${page?.title || 'Untitled'}”?` : `Delete “${page?.title || 'Untitled'}”?`} size="md">
       <Stack gap="sm">
         <Text size="sm">
-          {subpages > 0
-            ? `The page and its ${subpages} subpage${subpages === 1 ? '' : 's'}, with all their saved versions, will be deleted.`
-            : 'The page and its saved versions will be deleted.'}
+          {page?.link_page_id
+            ? subpages > 0
+              ? `This linked shortcut and ${subpages} item${subpages === 1 ? '' : 's'} nested under it will be removed. The original note and its files are kept.`
+              : 'This linked shortcut will be removed. The original note and its files stay intact.'
+            : subpages > 0
+              ? `The page and its ${subpages} subpage${subpages === 1 ? '' : 's'}, with all their saved versions, will be deleted.`
+              : 'The page and its saved versions will be deleted.'}
         </Text>
         {files.length > 0 && (
           <>
@@ -63,7 +67,7 @@ export function DeletePageDialog({ page, preview, onCancel, onConfirm }: {
         <Group justify="flex-end" mt="xs">
           <Button variant="default" onClick={onCancel}>Cancel</Button>
           <Button color="red" loading={busy} disabled={!preview} onClick={async () => { setBusy(true); try { await onConfirm(deleteFiles && alone.length > 0); } finally { setBusy(false); setDeleteFiles(false); } }}>
-            Delete
+            {page?.link_page_id ? 'Remove link' : 'Delete'}
           </Button>
         </Group>
       </Stack>

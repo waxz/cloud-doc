@@ -1,4 +1,4 @@
-import { ActionIcon, Avatar, Badge, Button, Divider, Group, Modal, MultiSelect, SegmentedControl, Select, Stack, Switch, Table, Text, TextInput } from '@mantine/core';
+import { ActionIcon, Avatar, Badge, Button, Divider, Group, Modal, MultiSelect, SegmentedControl, Select, SimpleGrid, Stack, Switch, Table, Text, TextInput } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { IconShare } from '@tabler/icons-react';
 import { useCallback, useEffect, useState } from 'react';
@@ -118,8 +118,8 @@ export function WorkspaceSettings({ workspace, me, opened, onClose, onChanged, o
   return (
     <Modal opened={opened} onClose={onClose} title="Workspace settings" size="lg" fullScreen={phone}>
       <Stack>
-        <Group align="end">
-          <TextInput label="Name" value={name} onChange={(e) => setName(e.currentTarget.value)} disabled={!isAdmin} style={{ flex: 1 }} />
+        <Group align="end" wrap="wrap" gap="xs">
+          <TextInput label="Name" value={name} onChange={(e) => setName(e.currentTarget.value)} disabled={!isAdmin} style={{ flex: 1, minWidth: 180 }} />
           {isOwner && (
             <Button variant="light" disabled={!name.trim() || name === workspace.name} onClick={() => run(async () => (await api.renameWorkspace(workspace.id, name.trim()), onChanged()))}>
               Rename
@@ -203,7 +203,7 @@ export function WorkspaceSettings({ workspace, me, opened, onClose, onChanged, o
                 </Table.Td>
                 <Table.Td w={40}>
                   {m.role !== 'owner' && (isAdmin || m.id === me.id) && (
-                    <ActionIcon variant="subtle" color="red" aria-label={m.id === me.id ? 'Leave' : 'Remove'} onClick={() => run(() => api.removeMember(workspace.id, m.id))}>
+                    <ActionIcon variant="light" color="red" aria-label={m.id === me.id ? 'Leave' : 'Remove'} onClick={() => run(() => api.removeMember(workspace.id, m.id))}>
                       ×
                     </ActionIcon>
                   )}
@@ -223,7 +223,7 @@ export function WorkspaceSettings({ workspace, me, opened, onClose, onChanged, o
                 </Table.Td>
                 <Table.Td>
                   {isAdmin && (
-                    <ActionIcon variant="subtle" color="red" aria-label="Remove invite" onClick={() => run(() => api.removeInvite(workspace.id, i.email))}>
+                    <ActionIcon variant="light" color="red" aria-label="Remove invite" onClick={() => run(() => api.removeInvite(workspace.id, i.email))}>
                       ×
                     </ActionIcon>
                   )}
@@ -236,7 +236,7 @@ export function WorkspaceSettings({ workspace, me, opened, onClose, onChanged, o
         {isAdmin && (
           <>
             <Divider label="Appearance & sharing" labelPosition="left" />
-            <Group grow align="flex-start">
+            <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
               <div>
                 <Text size="xs" fw={500} mb={4}>
                   Font
@@ -271,8 +271,6 @@ export function WorkspaceSettings({ workspace, me, opened, onClose, onChanged, o
                   ]}
                 />
               </div>
-            </Group>
-            <Group grow align="flex-end">
               <Select
                 size="xs"
                 label="Banner"
@@ -306,9 +304,9 @@ export function WorkspaceSettings({ workspace, me, opened, onClose, onChanged, o
                   ]}
                 />
               </div>
-            </Group>
-            <Group justify="space-between">
-              <Text size="xs" c="dimmed">
+            </SimpleGrid>
+            <Group justify="space-between" wrap="wrap" gap="xs">
+              <Text size="xs" c="dimmed" style={{ flex: 1, minWidth: 200 }}>
                 Publish the whole workspace or customize permissions per document.
               </Text>
               <Button size="compact-sm" variant="light" leftSection={<IconShare size={14} />} onClick={() => setWsShareOpen(true)}>
@@ -404,7 +402,7 @@ export function ProjectSettings({ project, workspaceId, opened, onClose, onChang
           <Group gap="xs">
             {project ? (
               <Button
-                variant="subtle"
+                variant="light"
                 color="red"
                 onClick={async () => {
                   if (!confirm(`Delete "${project.name}" with all its pages, files and history?`)) return;

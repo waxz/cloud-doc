@@ -105,10 +105,10 @@ export function HistoryPanel({ pageId, role, dark, refreshKey, onError }: Props)
           )}
           {canEdit && usage.versions > 0 && (
             <Group gap="xs">
-              <Button size="compact-xs" variant="light" color="red" loading={clearing} disabled={usage.autoVersions === 0} onClick={() => clear('auto')}>
+              <Button size="xs" variant="light" color="red" loading={clearing} disabled={usage.autoVersions === 0} onClick={() => clear('auto')}>
                 Clear automatic versions
               </Button>
-              <Button size="compact-xs" variant="subtle" color="red" loading={clearing} onClick={() => clear('all')}>
+              <Button size="xs" variant="light" color="red" loading={clearing} onClick={() => clear('all')}>
                 Clear all history
               </Button>
             </Group>
@@ -146,7 +146,7 @@ export function HistoryPanel({ pageId, role, dark, refreshKey, onError }: Props)
           {canEdit && (
             <Tooltip label="Delete this version">
               <ActionIcon
-                variant="subtle"
+                variant="light"
                 color="red"
                 aria-label={`Delete the version from ${timeAgo(v.created_at)}`}
                 onClick={async () => {

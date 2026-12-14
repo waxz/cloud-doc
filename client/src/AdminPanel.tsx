@@ -13,6 +13,7 @@ import {
   PasswordInput,
   SegmentedControl,
   Select,
+  SimpleGrid,
   Stack,
   Switch,
   Tabs,
@@ -169,7 +170,7 @@ function InstanceSettings({ onError }: { onError: (m: string) => void }) {
   }, [onError]);
   if (!saved) return <Loader size="sm" />;
   return (
-    <Stack gap="lg" maw={560}>
+    <Stack gap="lg" maw={680}>
       <form
         onSubmit={async (e) => {
           e.preventDefault();
@@ -227,15 +228,17 @@ function InstanceSettings({ onError }: { onError: (m: string) => void }) {
             To let people try the app without a risk to your storage or your Cloudflare allowance, give new workspaces a storage limit and a page limit, and cap the size of a single file.
             Each workspace's own limits (open its settings from the sidebar, as admin) can be changed afterwards. Empty means no limit.
           </Text>
-          <Group align="end" wrap="wrap">
-            <NumberInput label="New workspaces: storage (MB)" description="Files and page history" min={0} decimalScale={2} value={defStorage} onChange={(v) => (setDefStorage(v), setLimitNote(''))} w={210} />
-            <NumberInput label="New workspaces: pages" min={0} allowDecimal={false} value={defPages} onChange={(v) => (setDefPages(v), setLimitNote(''))} w={170} />
-            <NumberInput label="New workspaces: comments" min={0} allowDecimal={false} value={defComments} onChange={(v) => (setDefComments(v), setLimitNote(''))} w={190} />
-            <NumberInput label="Largest page (MB)" description="Past it a page is locked for editors. Default 10" min={0} decimalScale={2} value={pageMb} onChange={(v) => (setPageMb(v), setLimitNote(''))} w={230} />
-            <NumberInput label="Largest single file (MB)" description="Applies everywhere" min={0} decimalScale={2} value={fileMb} onChange={(v) => (setFileMb(v), setLimitNote(''))} w={200} />
-            <NumberInput label="Requests per person per minute" description="0 = no limit; admins are exempt" min={0} allowDecimal={false} value={rateMin} onChange={(v) => (setRateMin(v), setLimitNote(''))} w={230} />
-            <NumberInput label="Requests per person per hour" description="Empty or 0 = no limit" min={0} allowDecimal={false} value={rateHour} onChange={(v) => (setRateHour(v), setLimitNote(''))} w={230} />
-            <NumberInput label="Stop open sign-up at (accounts)" description={`Now ${saved.accounts}. Empty = no cap`} min={0} allowDecimal={false} value={cap} onChange={(v) => (setCap(v), setLimitNote(''))} w={230} />
+          <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
+            <NumberInput label="New workspaces: storage (MB)" description="Files and page history" min={0} decimalScale={2} value={defStorage} onChange={(v) => (setDefStorage(v), setLimitNote(''))} />
+            <NumberInput label="New workspaces: pages" description="Empty = no limit" min={0} allowDecimal={false} value={defPages} onChange={(v) => (setDefPages(v), setLimitNote(''))} />
+            <NumberInput label="New workspaces: comments" description="Empty = no limit" min={0} allowDecimal={false} value={defComments} onChange={(v) => (setDefComments(v), setLimitNote(''))} />
+            <NumberInput label="Largest page (MB)" description="Past it a page is locked for editors. Default 10" min={0} decimalScale={2} value={pageMb} onChange={(v) => (setPageMb(v), setLimitNote(''))} />
+            <NumberInput label="Largest single file (MB)" description="Applies everywhere" min={0} decimalScale={2} value={fileMb} onChange={(v) => (setFileMb(v), setLimitNote(''))} />
+            <NumberInput label="Requests per person per minute" description="0 = no limit; admins are exempt" min={0} allowDecimal={false} value={rateMin} onChange={(v) => (setRateMin(v), setLimitNote(''))} />
+            <NumberInput label="Requests per person per hour" description="Empty or 0 = no limit" min={0} allowDecimal={false} value={rateHour} onChange={(v) => (setRateHour(v), setLimitNote(''))} />
+            <NumberInput label="Stop open sign-up at (accounts)" description={`Now ${saved.accounts}. Empty = no cap`} min={0} allowDecimal={false} value={cap} onChange={(v) => (setCap(v), setLimitNote(''))} />
+          </SimpleGrid>
+          <Group gap="sm">
             <Button type="submit" size="xs">Save limits</Button>
             {limitNote && <Text size="sm" c="teal">{limitNote}</Text>}
           </Group>
@@ -361,8 +364,8 @@ function UserEditor({
       />
       {user && !disabled && (
         <Card withBorder padding="xs" radius="md">
-          <Group justify="space-between" wrap="nowrap" gap="xs">
-            <div style={{ minWidth: 0 }}>
+          <Group justify="space-between" wrap="wrap" gap="xs">
+            <div style={{ minWidth: 180, flex: 1 }}>
               <Text size="xs" fw={600}>
                 Password recovery link
               </Text>
@@ -382,7 +385,7 @@ function UserEditor({
               <CopyButton value={recoveryUrl}>
                 {({ copied, copy }) => (
                   <Tooltip label={copied ? 'Copied' : 'Copy recovery link'}>
-                    <ActionIcon variant="subtle" color={copied ? 'teal' : 'gray'} onClick={copy} aria-label="Copy recovery link">
+                    <ActionIcon variant={copied ? 'light' : 'default'} color={copied ? 'teal' : undefined} onClick={copy} aria-label="Copy recovery link">
                       {copied ? <IconCheck size={16} /> : <IconCopy size={16} />}
                     </ActionIcon>
                   </Tooltip>
@@ -412,7 +415,7 @@ function UserEditor({
       <Group justify="space-between">
         {user && user.id !== me.id ? (
           <Button
-            variant="subtle"
+            variant="light"
             color="red"
             leftSection={<IconTrash size={16} />}
             onClick={async () => {
@@ -481,7 +484,7 @@ function Links({ links, onChanged, onError }: { links: RegistrationLink[] | null
       <Card withBorder padding="sm" radius="md">
         <Stack gap="xs">
           <TextInput label="For email (optional)" placeholder="Anyone with the link" value={email} onChange={(e) => setEmail(e.currentTarget.value)} />
-          <Group grow align="flex-end">
+          <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
             <div>
               <Text size="sm" fw={500} mb={4}>
                 Role
@@ -497,8 +500,8 @@ function Links({ links, onChanged, onError }: { links: RegistrationLink[] | null
               />
             </div>
             <NumberInput label="Expires after (days)" value={days} onChange={setDays} min={0} max={365} />
-          </Group>
-          <Group grow align="flex-start">
+          </SimpleGrid>
+          <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
             <Select
               label="Add to workspace (optional)"
               placeholder="None"
@@ -518,7 +521,7 @@ function Links({ links, onChanged, onError }: { links: RegistrationLink[] | null
               onChange={setStorageId}
               nothingFoundMessage="Add a shared storage first"
             />
-          </Group>
+          </SimpleGrid>
           {storageId && (
             <NumberInput label="Storage limit for this person" placeholder="No limit" suffix=" MB" min={0} allowDecimal={false} value={limit} onChange={setLimit} />
           )}
@@ -580,7 +583,7 @@ function Links({ links, onChanged, onError }: { links: RegistrationLink[] | null
                   <CopyButton value={url(l.token)}>
                     {({ copied, copy }) => (
                       <Tooltip label={copied ? 'Copied' : 'Copy link'}>
-                        <ActionIcon variant="subtle" color={copied ? 'teal' : 'gray'} onClick={copy} aria-label="Copy link">
+                        <ActionIcon variant={copied ? 'light' : 'default'} color={copied ? 'teal' : undefined} onClick={copy} aria-label="Copy link">
                           {copied ? <IconCheck size={16} /> : <IconCopy size={16} />}
                         </ActionIcon>
                       </Tooltip>
@@ -588,7 +591,7 @@ function Links({ links, onChanged, onError }: { links: RegistrationLink[] | null
                   </CopyButton>
                 )}
                 <Tooltip label="Delete link">
-                  <ActionIcon variant="subtle" color="red" onClick={() => run(() => api.adminDeleteLink(l.token))} aria-label="Delete link">
+                  <ActionIcon variant="light" color="red" onClick={() => run(() => api.adminDeleteLink(l.token))} aria-label="Delete link">
                     <IconTrash size={16} />
                   </ActionIcon>
                 </Tooltip>

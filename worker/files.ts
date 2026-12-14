@@ -350,9 +350,10 @@ export async function downloadFile(req: Request, env: Env, u: User | null, fid: 
     if (v) headers.set(h, v);
   }
   headers.set('content-type', f.mime);
-  // Only allow known-safe passive media inline; force attachment + sandbox CSP for everything else.
+  // Only allow known-safe passive media inline; force attachment + sandbox CSP for everything else (or when ?download=1 is requested).
+  const forceDownload = new URL(req.url).searchParams.get('download') === '1';
   const safeInline = /^(?:image\/(?:png|jpeg|jpg|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon)|video\/[a-z0-9.+-]+|audio\/[a-z0-9.+-]+|application\/pdf|text\/(?:plain|csv))$/i.test(f.mime);
-  headers.set('content-disposition', `${safeInline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(f.name)}`);
+  headers.set('content-disposition', `${safeInline && !forceDownload ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(f.name)}`);
   headers.set('x-content-type-options', 'nosniff');
   headers.set('content-security-policy', "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'");
   // Ids are unique per upload, so the content never changes.
@@ -464,15 +465,18 @@ export async function deletePreview(req: Request, env: Env, u: User | null, id: 
   const access = await requirePage(req, env, user, id, 'editor');
   if (access.viaShare) throw new HttpError(403, 'file usage details are only available to project members');
   await requireProject(env, user, access.page.project_id, 'editor');
-  const ids = await subtreeIds(env, id);
-  const idsJson = JSON.stringify(ids);
-  const { results } = await env.DB.prepare(
-    `SELECT ${FILE_COLS},
-            (SELECT COUNT(*) FROM file_refs r WHERE r.file_id = f.id AND r.page_id NOT IN (SELECT value FROM json_each(?1))) AS outside
-     FROM files f WHERE f.id IN (SELECT file_id FROM file_refs WHERE page_id IN (SELECT value FROM json_each(?1)))`
-  )
-    .bind(idsJson)
-    .all<FileRow & { outside: number }>();
+  const idRows = await subtreeRows(env, id);
+  const realIds = idRows.filter((r) => !r.link_page_id).map((r) => r.id);
+  const idsJson = JSON.stringify(realIds);
+  const { results } = realIds.length
+    ? await env.DB.prepare(
+        `SELECT ${FILE_COLS},
+                (SELECT COUNT(*) FROM file_refs r WHERE r.file_id = f.id AND r.page_id NOT IN (SELECT value FROM json_each(?1))) AS outside
+         FROM files f WHERE f.id IN (SELECT file_id FROM file_refs WHERE page_id IN (SELECT value FROM json_each(?1)))`
+      )
+        .bind(idsJson)
+        .all<FileRow & { outside: number }>()
+    : { results: [] as (FileRow & { outside: number })[] };
   const sharedIds = results.filter((f) => f.outside > 0).map((f) => f.id);
   const elsewhereByFile = new Map<string, { id: string; title: string }[]>();
   if (sharedIds.length) {
@@ -496,16 +500,16 @@ export async function deletePreview(req: Request, env: Env, u: User | null, id: 
   for (const f of results) {
     files.push({ ...publicFile(f), shared: f.outside > 0, used_elsewhere: elsewhereByFile.get(f.id) ?? [], can_delete: await canManage(env, user, f, roleCache) });
   }
-  return json({ pages: ids.length, files });
+  return json({ pages: idRows.length, files });
 }
 
-async function subtreeIds(env: Env, id: string): Promise<string[]> {
+async function subtreeRows(env: Env, id: string): Promise<{ id: string; link_page_id: string | null }[]> {
   const { results } = await env.DB.prepare(
-    `WITH RECURSIVE sub(id) AS (SELECT ? UNION ALL SELECT p.id FROM pages p JOIN sub ON p.parent_id = sub.id) SELECT id FROM sub`
+    `WITH RECURSIVE sub(id, link_page_id) AS (SELECT id, link_page_id FROM pages WHERE id = ? UNION ALL SELECT p.id, p.link_page_id FROM pages p JOIN sub ON p.parent_id = sub.id) SELECT id, link_page_id FROM sub`
   )
     .bind(id)
-    .all<{ id: string }>();
-  return results.map((r) => r.id);
+    .all<{ id: string; link_page_id: string | null }>();
+  return results;
 }
 
 /**
@@ -513,6 +517,7 @@ async function subtreeIds(env: Env, id: string): Promise<string[]> {
  * the deleted ones uses (and the user may delete); shared ones stay.
  */
 export async function deleteTreeFiles(env: Env, user: User, pageIds: string[]): Promise<{ filesDeleted: number; filesKept: number }> {
+  if (!pageIds.length) return { filesDeleted: 0, filesKept: 0 };
   const { results } = await env.DB.prepare(
     `SELECT ${FILE_COLS},
             (SELECT COUNT(*) FROM file_refs r WHERE r.file_id = f.id AND r.page_id NOT IN (SELECT value FROM json_each(?1))) AS outside

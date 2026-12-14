@@ -55,6 +55,8 @@ export interface Page {
   icon: string;
   position: number;
   share_role?: SharePageRole | null;
+  link_page_id?: string | null;
+  link_workspace_id?: string | null;
   updated_at: number;
   /** Sent when the tree is loaded a level at a time: whether the page has children that are not loaded yet. */
   has_children?: number;
@@ -291,6 +293,7 @@ export interface PageInfo {
   project: { id: string; name: string; workspace_id: string } | null;
   workspaceStyle?: WorkspaceStyle;
   path: { id: string; title: string }[];
+  linkTarget?: { id: string; workspace_id: string } | null;
 }
 export interface SearchHit {
   kind: 'page';
@@ -597,6 +600,8 @@ export const api = {
     call<Page & { workspace_id?: string }>('PATCH', `/api/pages/${id}`, { parentId, position, ...(projectId ? { projectId } : {}) }),
   copyPage: (id: string, target: { projectId?: string; parentId?: string | null; includeSubpages?: boolean }) =>
     call<{ page: Page; workspaceId: string; projectId: string; copiedCount: number }>('POST', `/api/pages/${id}/copy`, target),
+  linkPage: (id: string, target: { projectId?: string; parentId?: string | null }) =>
+    call<{ page: Page; workspaceId: string; projectId: string }>('POST', `/api/pages/${id}/link`, target),
   deletePage: (id: string, files: 'keep' | 'delete' = 'keep') =>
     call<{ filesDeleted: number; filesKept: number }>('DELETE', `/api/pages/${id}${files === 'delete' ? '?files=delete' : ''}`),
   deletePreview: (id: string) => call<DeletePreview>('GET', `/api/pages/${id}/delete-preview`),

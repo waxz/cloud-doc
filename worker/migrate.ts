@@ -30,6 +30,7 @@ import auditIndexes from '../migrations/0029_audit_indexes.sql';
 import scopeSharesAndStyle from '../migrations/0030_scope_shares_and_workspace_style.sql';
 import documentSharePermission from '../migrations/0031_document_share_permission.sql';
 import pdfFingerprint from '../migrations/0032_pdf_fingerprint.sql';
+import pageLinks from '../migrations/0033_page_links.sql';
 
 /**
  * Migrations bundled into the Worker, applied on first use so a plain
@@ -70,6 +71,7 @@ const MIGRATIONS: [name: string, sql: string][] = [
   ['0030_scope_shares_and_workspace_style.sql', scopeSharesAndStyle],
   ['0031_document_share_permission.sql', documentSharePermission],
   ['0032_pdf_fingerprint.sql', pdfFingerprint],
+  ['0033_page_links.sql', pageLinks],
 ];
 
 /** Splits a migration into statements (no semicolons inside strings in these files). */

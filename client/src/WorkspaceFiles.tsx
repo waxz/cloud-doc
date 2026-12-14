@@ -1,8 +1,9 @@
 import { ActionIcon, Anchor, Badge, Button, Group, Loader, Modal, SegmentedControl, Stack, Text, TextInput, Tooltip } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { IconCopy, IconFile, IconFileTypePdf, IconMovie, IconMusic, IconPhoto, IconRowInsertBottom, IconSearch, IconTrash } from '@tabler/icons-react';
+import { IconCopy, IconDownload, IconFile, IconFileTypePdf, IconMovie, IconMusic, IconPhoto, IconRowInsertBottom, IconSearch, IconTrash } from '@tabler/icons-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, type User, type WorkspaceFile } from './api';
+import { downloadHrefFor } from './blocks';
 import { blockTypeFor, deleteFileAsking, errorText, formatBytes, timeAgo } from './util';
 
 const ICON = { image: IconPhoto, video: IconMovie, audio: IconMusic, pdf: IconFileTypePdf, file: IconFile };
@@ -42,10 +43,11 @@ export function WorkspaceFiles({ workspaceId, opened, onClose, me, pageId, canIn
   return (
     <Modal opened={opened} onClose={onClose} title="Files of this workspace" size="xl" fullScreen={phone}>
       <Stack gap="sm">
-        <Group wrap="wrap" align="flex-end" gap="xs">
-          <TextInput style={{ flex: 1, minWidth: 160 }} size="xs" placeholder="Search files…" leftSection={<IconSearch size={14} />} value={query} onChange={(e) => setQuery(e.currentTarget.value)} />
+        <Group wrap="wrap" align="center" gap="xs">
+          <TextInput style={{ flex: 1, minWidth: 180 }} size="xs" placeholder="Search files…" leftSection={<IconSearch size={14} />} value={query} onChange={(e) => setQuery(e.currentTarget.value)} />
           <SegmentedControl
             size="xs"
+            fullWidth={phone}
             value={filter}
             onChange={(v) => setFilter(v as typeof filter)}
             data={[
@@ -58,42 +60,57 @@ export function WorkspaceFiles({ workspaceId, opened, onClose, me, pageId, canIn
         {!files ? <Loader size="sm" /> : shown.length === 0 ? (
           <Text size="sm" c="dimmed">{files.length ? 'No file matches.' : 'No files yet. Upload one into a page and it appears here.'}</Text>
         ) : shown.map((f) => {
-          const Icon = ICON[blockTypeFor(f.mime)];
+          const blockType = blockTypeFor(f.mime);
+          const renderable = blockType === 'image' || blockType === 'pdf';
+          const Icon = ICON[blockType];
           const expanded = openId === f.id;
           return (
             <div key={f.id} className="file-row workspace-file">
-              <Group gap="xs" wrap={phone ? 'wrap' : 'nowrap'}>
-                <Icon size={20} stroke={1.5} />
-                <div style={{ flex: 1, minWidth: 140 }}>
-                  <Anchor href={f.url} target="_blank" size="sm" truncate="end" display="block">{f.name}</Anchor>
-                  <Text size="xs" c="dimmed">{formatBytes(f.size)} · {f.owner_name ?? 'someone'} · {timeAgo(f.created_at)}{f.storage_name ? ` · ${f.storage_name}` : ''}</Text>
-                </div>
-                {f.used_count === 0 ? (
-                  <Badge size="sm" color="orange" variant="light">Unused</Badge>
-                ) : (
-                  <Badge size="sm" variant="light" style={{ cursor: 'pointer' }} onClick={() => setOpenId(expanded ? null : f.id)} title="Show the pages">
-                    Used in {f.used_count} page{f.used_count === 1 ? '' : 's'}
-                  </Badge>
-                )}
-                <Tooltip label="Copy link">
-                  <ActionIcon variant="subtle" color="gray" aria-label={`Copy link to ${f.name}`} onClick={() => navigator.clipboard?.writeText(new URL(f.url, window.location.origin).href).then(() => undefined, () => undefined)}>
-                    <IconCopy size={16} />
-                  </ActionIcon>
-                </Tooltip>
-                {canInsert && pageId && (
-                  <Tooltip label="Add to the open page">
-                    <ActionIcon variant="subtle" color="gray" aria-label={`Add ${f.name} to the open page`} onClick={() => window.dispatchEvent(new CustomEvent('cloud-doc-insert-file', { detail: f }))}>
-                      <IconRowInsertBottom size={16} />
-                    </ActionIcon>
-                  </Tooltip>
-                )}
-                {f.can_delete && (
-                  <Tooltip label="Delete file">
-                    <ActionIcon variant="subtle" color="red" aria-label={`Delete ${f.name}`} onClick={async () => { if (await deleteFileAsking(f, onError)) void load(); }}>
-                      <IconTrash size={16} />
-                    </ActionIcon>
-                  </Tooltip>
-                )}
+              <Group gap="xs" wrap={phone ? 'wrap' : 'nowrap'} justify="space-between">
+                <Group gap="xs" wrap="nowrap" style={{ flex: 1, minWidth: phone ? '100%' : 160 }}>
+                  <div className="file-icon-box">
+                    <Icon size={18} stroke={1.5} />
+                  </div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <Anchor href={renderable ? f.url : downloadHrefFor(f.url)} target={renderable ? '_blank' : undefined} download={renderable ? undefined : f.name} size="sm" fw={500} truncate="end" display="block">{f.name}</Anchor>
+                    <Text size="xs" c="dimmed" truncate="end">{formatBytes(f.size)} · {f.owner_name ?? 'someone'} · {timeAgo(f.created_at)}{f.storage_name ? ` · ${f.storage_name}` : ''}</Text>
+                  </div>
+                </Group>
+                <Group gap={6} wrap="nowrap" ml={phone ? 42 : 0} justify={phone ? 'space-between' : 'flex-end'} style={phone ? { width: 'calc(100% - 42px)' } : { flex: 'none' }}>
+                  {f.used_count === 0 ? (
+                    <Badge size="sm" color="orange" variant="light">Unused</Badge>
+                  ) : (
+                    <Badge size="sm" variant="light" style={{ cursor: 'pointer' }} onClick={() => setOpenId(expanded ? null : f.id)} title="Show the pages">
+                      Used in {f.used_count} page{f.used_count === 1 ? '' : 's'}
+                    </Badge>
+                  )}
+                  <Group gap={4} wrap="nowrap">
+                    <Tooltip label="Download">
+                      <ActionIcon component="a" href={downloadHrefFor(f.url)} download={f.name} variant="default" aria-label={`Download ${f.name}`}>
+                        <IconDownload size={16} />
+                      </ActionIcon>
+                    </Tooltip>
+                    <Tooltip label="Copy link">
+                      <ActionIcon variant="default" aria-label={`Copy link to ${f.name}`} onClick={() => navigator.clipboard?.writeText(new URL(f.url, window.location.origin).href).then(() => undefined, () => undefined)}>
+                        <IconCopy size={16} />
+                      </ActionIcon>
+                    </Tooltip>
+                    {canInsert && pageId && (
+                      <Tooltip label="Add to the open page">
+                        <ActionIcon variant="default" aria-label={`Add ${f.name} to the open page`} onClick={() => window.dispatchEvent(new CustomEvent('cloud-doc-insert-file', { detail: f }))}>
+                          <IconRowInsertBottom size={16} />
+                        </ActionIcon>
+                      </Tooltip>
+                    )}
+                    {f.can_delete && (
+                      <Tooltip label="Delete file">
+                        <ActionIcon variant="light" color="red" aria-label={`Delete ${f.name}`} onClick={async () => { if (await deleteFileAsking(f, onError)) void load(); }}>
+                          <IconTrash size={16} />
+                        </ActionIcon>
+                      </Tooltip>
+                    )}
+                  </Group>
+                </Group>
               </Group>
               {expanded && (
                 <Group gap={6} mt={4} ml={28}>
@@ -109,7 +126,7 @@ export function WorkspaceFiles({ workspaceId, opened, onClose, me, pageId, canIn
         {unused.length > 0 && filter !== 'unused' && (
           <Group justify="space-between">
             <Text size="xs" c="dimmed">{unused.length} unused file{unused.length === 1 ? '' : 's'} · {formatBytes(unused.reduce((n, f) => n + f.size, 0))}</Text>
-            <Button size="compact-xs" variant="subtle" onClick={() => setFilter('unused')}>Review</Button>
+            <Button size="compact-xs" variant="light" onClick={() => setFilter('unused')}>Review</Button>
           </Group>
         )}
       </Stack>

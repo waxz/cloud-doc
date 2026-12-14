@@ -89,8 +89,8 @@ export function SharedStorages({
                 <Button size="compact-xs" variant="light" leftSection={<IconRefresh size={13} />} loading={scans[s.id] === 'loading'} onClick={() => scan(s.id)}>
                   Check
                 </Button>
-                <Tooltip label="Edit"><ActionIcon variant="subtle" color="gray" aria-label={`Edit ${s.name}`} onClick={() => setEditing(s)}><IconPencil size={16} /></ActionIcon></Tooltip>
-                <Tooltip label="Delete"><ActionIcon variant="subtle" color="red" aria-label={`Delete ${s.name}`} onClick={() => confirm(`Delete the shared storage "${s.name}"? Only possible when nothing is stored on it.`) && run(() => api.adminDeleteSharedStorage(s.id))}><IconTrash size={16} /></ActionIcon></Tooltip>
+                <Tooltip label="Edit"><ActionIcon variant="default" aria-label={`Edit ${s.name}`} onClick={() => setEditing(s)}><IconPencil size={16} /></ActionIcon></Tooltip>
+                <Tooltip label="Delete"><ActionIcon variant="light" color="red" aria-label={`Delete ${s.name}`} onClick={() => confirm(`Delete the shared storage "${s.name}"? Only possible when nothing is stored on it.`) && run(() => api.adminDeleteSharedStorage(s.id))}><IconTrash size={16} /></ActionIcon></Tooltip>
               </Group>
             </Group>
             {scans[s.id] && scans[s.id] !== 'loading' && (
@@ -120,7 +120,7 @@ export function SharedStorages({
                         if (next !== g.limit_bytes) void run(() => api.adminSetGrant(s.id, g.user_id, next));
                       }}
                     />
-                    <ActionIcon variant="subtle" color="gray" aria-label={`Stop sharing with ${g.name}`} onClick={() => run(() => api.adminRemoveGrant(s.id, g.user_id))}><IconX size={14} /></ActionIcon>
+                    <ActionIcon variant="default" aria-label={`Stop sharing with ${g.name}`} onClick={() => run(() => api.adminRemoveGrant(s.id, g.user_id))}><IconX size={14} /></ActionIcon>
                   </Group>
                 </Group>
               ))}
@@ -143,7 +143,7 @@ function AddGrant({ users, onAdd }: { storage: SharedStorage; users: AdminUser[]
       <Select size="xs" w={200} placeholder="Share with…" searchable value={userId} onChange={setUserId} data={users.map((u) => ({ value: u.id, label: `${u.name} (${u.email})` }))} />
       <NumberInput size="xs" w={110} min={0} allowDecimal={false} placeholder="No limit" suffix=" MB" value={limit} onChange={setLimit} aria-label="Limit for the new user" />
       <Button size="xs" disabled={!userId} onClick={() => { if (userId) { onAdd([userId], bytes); setUserId(null); } }}>Share</Button>
-      <Button size="xs" variant="subtle" onClick={() => onAdd(users.map((u) => u.id), bytes)}>Share with everyone</Button>
+      <Button size="xs" variant="light" onClick={() => onAdd(users.map((u) => u.id), bytes)}>Share with everyone</Button>
     </Group>
   );
 }

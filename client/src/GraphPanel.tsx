@@ -197,9 +197,9 @@ export function GraphPanel({ wid, onOpenPage }: Props) {
           ))}
         </Group>
         <Group gap={4}>
-          <Tooltip label="Zoom out"><ActionIcon size="sm" variant="subtle" aria-label="Zoom out" onClick={() => setScale((value) => Math.max(0.5, value - 0.1))}><IconMinus size={15} /></ActionIcon></Tooltip>
-          <Tooltip label="Reset view"><ActionIcon size="sm" variant="subtle" aria-label="Reset graph view" onClick={() => { setScale(1); setOffset({ x: 0, y: 0 }); }}><IconZoomReset size={15} /></ActionIcon></Tooltip>
-          <Tooltip label="Zoom in"><ActionIcon size="sm" variant="subtle" aria-label="Zoom in" onClick={() => setScale((value) => Math.min(2, value + 0.1))}><IconPlus size={15} /></ActionIcon></Tooltip>
+          <Tooltip label="Zoom out"><ActionIcon size="sm" variant="default" aria-label="Zoom out" onClick={() => setScale((value) => Math.max(0.5, value - 0.1))}><IconMinus size={15} /></ActionIcon></Tooltip>
+          <Tooltip label="Reset view"><ActionIcon size="sm" variant="default" aria-label="Reset graph view" onClick={() => { setScale(1); setOffset({ x: 0, y: 0 }); }}><IconZoomReset size={15} /></ActionIcon></Tooltip>
+          <Tooltip label="Zoom in"><ActionIcon size="sm" variant="default" aria-label="Zoom in" onClick={() => setScale((value) => Math.min(2, value + 0.1))}><IconPlus size={15} /></ActionIcon></Tooltip>
         </Group>
       </Group>
       <Group gap="xs" wrap="wrap" className="graph-filters" align="center">
@@ -235,7 +235,7 @@ export function GraphPanel({ wid, onOpenPage }: Props) {
         </Group>
         <Button
           size="compact-xs"
-          variant="subtle"
+          variant="default"
           onClick={() => {
             setSelectedKeyword(null);
             setShownNodes(nodeFilters.map((filter) => filter.kind));

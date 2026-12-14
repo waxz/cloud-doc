@@ -3,6 +3,7 @@ import {
   AppShell,
   Avatar,
   Badge,
+  Breadcrumbs,
   Burger,
   Button,
   Group,
@@ -23,11 +24,14 @@ import {
 import { useDisclosure, useMediaQuery } from '@mantine/hooks';
 import {
   IconAlertCircle,
+  IconArrowLeft,
   IconCheck,
   IconChevronDown,
   IconChevronRight,
   IconAffiliate,
   IconFileText,
+  IconFolder,
+  IconHome,
   IconLock,
   IconLogout,
   IconMoon,
@@ -48,7 +52,7 @@ import { DeletePageDialog } from './DeletePageDialog';
 import { WorkspaceForm } from './WorkspaceForm';
 import { AdminPanel, Loading, OnceOpened, PageView, ProjectSettings, UserSettings, WorkspaceFiles, WorkspaceSettings } from './lazy';
 import { ShareDialog } from './ShareDialog';
-import { getFavorites, requestFind } from './util';
+import { getFavorites, markCreatedPageForEdit, requestFind } from './util';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, atLeast, type DeletePreview, type Me, type Page, type Project, type SearchHit, type SearchResult, type Workspace } from './api';
 import { PageTree } from './PageTree';
@@ -61,6 +65,7 @@ interface Props {
   me: Me;
   workspace: Workspace;
   pageId?: string;
+  projectId?: string;
   commentId?: string;
   dark: boolean;
   /** Reloads the signed-in user's workspaces; resolves once they are in place. */
@@ -69,7 +74,7 @@ interface Props {
   onError: (message: string) => void;
 }
 
-export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onSignOut, onError }: Props) {
+export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeChanged, onSignOut, onError }: Props) {
   const [navOpen, nav] = useDisclosure(false);
   // On a computer the sidebar can be hidden to give the page the whole window (remembered per browser).
   const [navHidden, setNavHidden] = useState(() => {
@@ -124,6 +129,18 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
     try { localStorage.setItem('cloud-doc-collapsed', JSON.stringify(next)); } catch { /* not remembered */ }
     return next;
   });
+  const ensureProjectOpen = useCallback((id: string) => {
+    setCollapsed((c) => {
+      if (!c[id]) return c;
+      const next = { ...c };
+      delete next[id];
+      try { localStorage.setItem('cloud-doc-collapsed', JSON.stringify(next)); } catch { /* not remembered */ }
+      return next;
+    });
+  }, []);
+  useEffect(() => {
+    if (projectId) ensureProjectOpen(projectId);
+  }, [projectId, ensureProjectOpen]);
   const searchInput = useRef<HTMLInputElement>(null);
   const [favorites, setFavorites] = useState(getFavorites);
   useEffect(() => {
@@ -229,8 +246,8 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
   }, [query, searchMode, wid, onError]);
 
   /** Opens a page. A search stays up (it only ends with its exit button), so several results can be visited in turn. */
-  const open = (id: string | null, keepSearch = false) => {
-    navigate(href.workspace(wid, id ?? undefined));
+  const open = (id: string | null, keepSearch = false, targetWorkspaceId?: string | null) => {
+    navigate(href.workspace(targetWorkspaceId || wid, id ?? undefined));
     if (!keepSearch) setQuery('');
     nav.close();
   };
@@ -239,6 +256,7 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
     try {
       const page = await api.createPage(projectId, parentId);
       setPages((m) => ({ ...m, [projectId]: [...(m[projectId] ?? []), page] }));
+      markCreatedPageForEdit(page.id);
       open(page.id);
     } catch (e) {
       onError(errorText(e));
@@ -321,6 +339,18 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
     }
   };
 
+  const linkPage = async (page: Page, target: { workspaceId: string; projectId: string; parentId: string | null }) => {
+    await api.linkPage(page.id, {
+      projectId: target.projectId,
+      parentId: target.parentId,
+    });
+    if (target.workspaceId !== wid) {
+      navigate(href.workspace(target.workspaceId));
+    } else {
+      refresh();
+    }
+  };
+
   const patchPage = useCallback(
     (id: string, patch: Partial<Page>) =>
       setPages((m) => Object.fromEntries(Object.entries(m).map(([k, list]) => [k, list.map((p) => (p.id === id ? { ...p, ...patch } : p))]))),
@@ -393,12 +423,12 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
   };
   const showSidebar = (
     <Tooltip label="Show sidebar (Ctrl+\)">
-      <ActionIcon variant="subtle" color="gray" size={phone ? 'lg' : 'md'} aria-label="Show sidebar" onClick={() => hideNav(false)}><IconLayoutSidebarLeftExpand size={18} /></ActionIcon>
+      <ActionIcon variant="default" size={phone ? 'lg' : 'md'} aria-label="Show sidebar" onClick={() => hideNav(false)}><IconLayoutSidebarLeftExpand size={18} /></ActionIcon>
     </Tooltip>
   );
   const themeToggle = (
     <Tooltip label={dark ? 'Light mode' : 'Dark mode'}>
-      <ActionIcon variant="subtle" color="gray" size={phone ? 'lg' : 'md'} aria-label={dark ? 'Light mode' : 'Dark mode'} onClick={() => toggleColorScheme()}>
+      <ActionIcon variant="default" size={phone ? 'lg' : 'md'} aria-label={dark ? 'Light mode' : 'Dark mode'} onClick={() => toggleColorScheme()}>
         {dark ? <IconSun size={18} /> : <IconMoon size={18} />}
       </ActionIcon>
     </Tooltip>
@@ -456,24 +486,24 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
               </Menu.Dropdown>
             </Menu>
             {phone && (
-              <ActionIcon variant="subtle" color="gray" onClick={nav.close} aria-label="Close pages">
-                <IconX size={18} />
+              <ActionIcon size="lg" variant="default" onClick={nav.close} aria-label="Close pages">
+                <IconX size={20} />
               </ActionIcon>
             )}
           {!phone && (
               <Tooltip label="Hide sidebar (Ctrl+\)">
-                <ActionIcon variant="subtle" color="gray" aria-label="Hide sidebar" onClick={() => hideNav(true)}><IconLayoutSidebarLeftCollapse size={18} /></ActionIcon>
+                <ActionIcon size="md" variant="default" aria-label="Hide sidebar" onClick={() => hideNav(true)}><IconLayoutSidebarLeftCollapse size={18} /></ActionIcon>
               </Tooltip>
             )}
           </Group>
           <div className="nav-tools">
-            <Button variant="subtle" color="gray" size="compact-sm" px={6} styles={{ section: { marginInlineEnd: 4 } }} leftSection={<IconUsersGroup size={15} />} onClick={() => setWsSettings(true)} aria-label="Workspace settings">
+            <Button variant="default" size={phone ? 'sm' : 'xs'} px={6} styles={{ section: { marginInlineEnd: 4 } }} leftSection={<IconUsersGroup size={15} />} onClick={() => setWsSettings(true)} aria-label="Workspace settings">
               Settings
             </Button>
-            <Button variant="subtle" color="gray" size="compact-sm" px={6} styles={{ section: { marginInlineEnd: 4 } }} leftSection={<IconPaperclip size={15} />} onClick={() => setFilesOpen(true)} aria-label="Workspace files">
+            <Button variant="default" size={phone ? 'sm' : 'xs'} px={6} styles={{ section: { marginInlineEnd: 4 } }} leftSection={<IconPaperclip size={15} />} onClick={() => setFilesOpen(true)} aria-label="Workspace files">
               Files
             </Button>
-            <Button variant="subtle" color="gray" size="compact-sm" px={6} styles={{ section: { marginInlineEnd: 4 } }} leftSection={<IconAffiliate size={15} />} onClick={() => setGraphOpen(true)} aria-label="Open knowledge graph">
+            <Button variant="default" size={phone ? 'sm' : 'xs'} px={6} styles={{ section: { marginInlineEnd: 4 } }} leftSection={<IconAffiliate size={15} />} onClick={() => setGraphOpen(true)} aria-label="Open knowledge graph">
               Graph
             </Button>
           </div>
@@ -486,12 +516,13 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
             value={query}
             onChange={(e) => setQuery(e.currentTarget.value)}
             onKeyDown={(e) => { if (e.key === 'Escape') setQuery(''); }}
-            rightSection={query && <ActionIcon size="sm" variant="subtle" color="gray" aria-label="Exit search" onClick={() => setQuery('')}><IconX size={14} /></ActionIcon>}
+            rightSection={query && <ActionIcon size="sm" variant="default" aria-label="Exit search" onClick={() => setQuery('')}><IconX size={14} /></ActionIcon>}
           />
           <SegmentedControl
             mt={6}
             size="xs"
             fullWidth
+            className="nav-search-mode"
             value={searchMode}
             onChange={(v) => pickSearchMode(v as 'all' | 'pages' | 'comments' | 'titles')}
             data={[{ value: 'all', label: 'All' }, { value: 'pages', label: 'Pages' }, { value: 'comments', label: 'Comments' }, { value: 'titles', label: 'Titles' }]}
@@ -586,14 +617,15 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
             )}
             {projects.map((project) => (
               <div key={project.id} className="project">
-                <Group justify="space-between" className="project-head" wrap="nowrap" gap={0}>
+                <Group justify="space-between" className="project-head" wrap="nowrap" gap={4}>
                   <UnstyledButton
+                    className="project-toggle"
                     onClick={() => toggleProject(project.id)}
                     aria-expanded={!collapsed[project.id]}
                     aria-label={`${collapsed[project.id] ? 'Expand' : 'Collapse'} ${project.name}`}
-                    style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, flex: 1 }}
+                    style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, flex: 1 }}
                   >
-                    {collapsed[project.id] ? <IconChevronRight size={14} /> : <IconChevronDown size={14} />}
+                    {collapsed[project.id] ? <IconChevronRight size={phone ? 16 : 14} /> : <IconChevronDown size={phone ? 16 : 14} />}
                     <Text size="xs" fw={600} c="dimmed" tt="uppercase" truncate="end">
                       {project.name}
                     </Text>
@@ -604,25 +636,25 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
                     )}
                     {collapsed[project.id] && <Text size="xs" c="dimmed">({(pages[project.id] ?? []).length})</Text>}
                   </UnstyledButton>
-                  <Group gap={0} wrap="nowrap" className="project-actions">
+                  <Group gap={phone ? 4 : 3} wrap="nowrap" className="project-actions">
                     {atLeast(project.role, 'editor') && (
                       <Tooltip label="Share project">
-                        <ActionIcon size="sm" variant="subtle" color="gray" onClick={() => setShareProject(project)} aria-label={`Share ${project.name}`}>
-                          <IconShare size={13} />
+                        <ActionIcon size={phone ? 'lg' : 'md'} variant="default" onClick={() => setShareProject(project)} aria-label={`Share ${project.name}`}>
+                          <IconShare size={phone ? 17 : 15} />
                         </ActionIcon>
                       </Tooltip>
                     )}
                     {atLeast(project.role, 'admin') && (
                       <Tooltip label="Project settings">
-                        <ActionIcon size="sm" variant="subtle" color="gray" onClick={() => setProjectDialog({ project })} aria-label={`Settings for ${project.name}`}>
-                          <IconSettings size={14} />
+                        <ActionIcon size={phone ? 'lg' : 'md'} variant="default" onClick={() => setProjectDialog({ project })} aria-label={`Settings for ${project.name}`}>
+                          <IconSettings size={phone ? 17 : 15} />
                         </ActionIcon>
                       </Tooltip>
                     )}
                     {atLeast(project.role, 'editor') && (
                       <Tooltip label="New page">
-                        <ActionIcon size="sm" variant="subtle" color="gray" onClick={() => createPage(project.id, null)} aria-label={`New page in ${project.name}`}>
-                          <IconPlus size={14} />
+                        <ActionIcon size={phone ? 'lg' : 'md'} variant="default" onClick={() => createPage(project.id, null)} aria-label={`New page in ${project.name}`}>
+                          <IconPlus size={phone ? 18 : 16} />
                         </ActionIcon>
                       </Tooltip>
                     )}
@@ -643,6 +675,7 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
                   onDelete={deletePage}
                   onMove={movePage}
                   onCopy={copyPage}
+                  onLink={linkPage}
                   onUpload={(p) => {
                     uploadTarget.current = p.id;
                     fileInput.current?.click();
@@ -654,7 +687,7 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
             </>
           )}
           {canCreateProjects && (
-            <Button variant="subtle" color="gray" size="compact-sm" leftSection={<IconPlus size={14} />} onClick={() => setProjectDialog({ project: null })} my="xs">
+            <Button className="nav-new-project-btn" variant="default" justify="flex-start" size={phone ? 'md' : 'sm'} leftSection={<IconPlus size={phone ? 17 : 15} />} onClick={() => setProjectDialog({ project: null })} my="xs">
               New project
             </Button>
           )}
@@ -701,6 +734,8 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
           <PageView
             key={pageId}
             workspaceId={wid}
+            workspaceName={workspace.displayName ?? workspace.name}
+            workspaceHref={href.workspace(wid)}
             workspaceStyle={workspace.style}
             workspaceArticles={workspaceArticles}
             pageId={pageId}
@@ -711,6 +746,8 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
             leading={burger}
             trailing={themeToggle}
             linkFor={linkFor}
+            projectHref={(pid) => href.workspaceProject(wid, pid)}
+            onOpenProject={ensureProjectOpen}
             onTitle={onTitle}
             onIcon={onIcon}
             onError={onError}
@@ -719,19 +756,70 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
             onNeedStorage={() => setUserSettings('storage')}
           />
           </Loading>
-        ) : (
+        ) : (() => {
+          const activeProject = projectId ? projects.find((p) => p.id === projectId) ?? null : null;
+          const displayedProjects = activeProject ? [activeProject] : projects;
+          const activeNotes = activeProject ? flattenProjectNotes(pages[activeProject.id] ?? []) : [];
+          const workspaceName = workspace.displayName ?? workspace.name;
+          const wsHomeHref = href.workspace(wid);
+          const rootCrumbs: React.ReactNode[] = [
+            <a
+              key="workspace-root"
+              href={wsHomeHref}
+              className={`crumb crumb-root crumb-workspace${activeProject ? '' : ' current'}`}
+              title={`Workspace: ${workspaceName}`}
+              aria-label={`Workspace ${workspaceName}`}
+              onClick={(e) => {
+                e.preventDefault();
+                navigate(wsHomeHref);
+              }}
+            >
+              <span className="crumb-root-icon" aria-hidden="true">
+                <IconHome size={13} stroke={1.9} />
+              </span>
+              <span className="crumb-root-label">{workspaceName}</span>
+            </a>,
+          ];
+          if (activeProject) {
+            rootCrumbs.push(
+              <span key="project-root" className="crumb crumb-root crumb-project current" title={`Project: ${activeProject.name}`}>
+                <span className="crumb-root-icon" aria-hidden="true">
+                  <IconFolder size={13} stroke={1.9} />
+                </span>
+                <span className="crumb-root-label">{activeProject.name}</span>
+              </span>
+            );
+          }
+          return (
           <div className="workspace-landing">
             <Group justify="space-between" className="page-header" wrap="nowrap" gap="xs">
-              <Group gap={8} wrap="nowrap" style={{ minWidth: 0 }}>
+              <Group gap={6} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
                 {burger}
-                <Avatar size={22} radius="sm" color={colorFor(wid)} variant="filled">
-                  {(workspace.displayName ?? workspace.name).slice(0, 1).toUpperCase()}
-                </Avatar>
-                <Text size="sm" fw={600} truncate="end">
-                  {workspace.displayName ?? workspace.name}
-                </Text>
+                <Breadcrumbs separator={<IconChevronRight size={13} className="crumb-sep" />} className="crumbs" separatorMargin={4}>
+                  {rootCrumbs}
+                </Breadcrumbs>
+                {!activeProject && !phone && (
+                  <Badge size="xs" variant="light" color="gray" radius="sm" style={{ flex: 'none' }}>
+                    Home
+                  </Badge>
+                )}
               </Group>
-              {themeToggle}
+              <Group gap={6} wrap="nowrap" style={{ flex: 'none' }}>
+                {!phone && (
+                  <>
+                    <Button size="compact-sm" variant="default" leftSection={<IconPaperclip size={14} />} onClick={() => setFilesOpen(true)}>
+                      Files
+                    </Button>
+                    <Button size="compact-sm" variant="default" leftSection={<IconAffiliate size={14} />} onClick={() => setGraphOpen(true)}>
+                      Graph
+                    </Button>
+                    <Button size="compact-sm" variant="default" leftSection={<IconUsersGroup size={14} />} onClick={() => setWsSettings(true)}>
+                      Settings
+                    </Button>
+                  </>
+                )}
+                {themeToggle}
+              </Group>
             </Group>
             <div className="workspace-landing-body">
               {!treeLoaded ? (
@@ -741,77 +829,237 @@ export function Shell({ me, workspace, pageId, commentId, dark, onMeChanged, onS
                 </Group>
               ) : (
                 <Stack gap="lg" className="workspace-hub">
-                  <div className="workspace-hub-hero">
-                    <Group justify="space-between" align="center" wrap="wrap" gap="md">
-                      <Group gap="md" wrap="nowrap">
-                        <Avatar size={48} radius="md" color={colorFor(wid)} variant="filled">
-                          {(workspace.displayName ?? workspace.name).slice(0, 1).toUpperCase()}
-                        </Avatar>
+                  {activeProject ? (
+                    <div className="workspace-hub-hero">
+                      <Stack gap="sm">
                         <div>
-                          <Title order={2} lh={1.2}>{workspace.displayName ?? workspace.name}</Title>
-                          <Text size="sm" c="dimmed" mt={2}>
-                            {projects.length} {projects.length === 1 ? 'project' : 'projects'} · {totalPages} {totalPages === 1 ? 'page' : 'pages'}
-                          </Text>
-                        </div>
-                      </Group>
-                      <Group gap="xs" wrap="wrap">
-                        {projects[0] && atLeast(projects[0].role, 'editor') && (
-                          <Button leftSection={<IconPlus size={16} />} onClick={() => createPage(projects[0]!.id, null)}>
-                            New page in {projects[0].name}
+                          <Button
+                            size="compact-sm"
+                            variant="default"
+                            leftSection={<IconArrowLeft size={14} />}
+                            onClick={() => navigate(wsHomeHref)}
+                          >
+                            All projects
                           </Button>
-                        )}
-                        <Button variant="default" leftSection={<IconPaperclip size={15} />} onClick={() => setFilesOpen(true)}>
-                          Files
-                        </Button>
-                        <Button variant="default" leftSection={<IconAffiliate size={15} />} onClick={() => setGraphOpen(true)}>
-                          Graph
-                        </Button>
-                      </Group>
-                    </Group>
-                  </div>
-                  {recentPages.length > 0 ? (
-                    <Stack gap={8}>
-                      <Text size="xs" fw={650} tt="uppercase" c="dimmed" style={{ letterSpacing: '0.06em' }}>
-                        Recent pages
-                      </Text>
-                      <div className="workspace-recent-grid">
-                        {recentPages.map((p) => (
-                          <button key={p.id} type="button" className="workspace-recent-card-item" onClick={() => open(p.id)}>
-                            <Group gap="sm" wrap="nowrap" align="flex-start" style={{ minWidth: 0, width: '100%' }}>
-                              <span className="workspace-recent-icon">{p.icon || <IconFileText size={16} stroke={1.6} />}</span>
-                              <div style={{ minWidth: 0, flex: 1 }}>
-                                <Text size="sm" fw={600} truncate="end">
-                                  {p.title || 'Untitled'}
-                                </Text>
-                                <Group justify="space-between" gap="xs" mt={4} wrap="nowrap">
-                                  <Text size="xs" c="dimmed" truncate="end">
-                                    {projectName[p.project_id] ?? ''}
-                                  </Text>
-                                  <Text size="xs" c="dimmed" style={{ flex: 'none' }}>
-                                    {timeAgo(p.updated_at)}
-                                  </Text>
-                                </Group>
-                              </div>
-                            </Group>
-                          </button>
-                        ))}
-                      </div>
-                    </Stack>
-                  ) : (
-                    <div className="workspace-empty-box">
-                      <Stack align="center" gap="xs">
-                        <Text fw={500} size="sm">Pick a page, or start a new one.</Text>
-                        <Text size="xs" c="dimmed" ta="center">
-                          Use the explorer on the left to organize pages into projects, upload files, and collaborate live.
-                        </Text>
+                        </div>
+                        <Group justify="space-between" align="center" wrap="wrap" gap="md">
+                          <Group gap="md" wrap="nowrap" style={{ minWidth: 0 }}>
+                            <div className="brand-mark" aria-hidden="true">
+                              <IconFolder size={22} stroke={1.7} />
+                            </div>
+                            <div style={{ minWidth: 0 }}>
+                              <Group gap={8} wrap="wrap">
+                                <Title order={2} lh={1.2} style={{ overflowWrap: 'anywhere' }}>{activeProject.name}</Title>
+                                {activeProject.readOnly && (
+                                  <Badge size="xs" variant="light" color="gray" leftSection={<IconLock size={11} />}>
+                                    Read only
+                                  </Badge>
+                                )}
+                              </Group>
+                              <Text size="sm" c="dimmed" mt={3}>
+                                {workspaceName} · {activeNotes.length} {activeNotes.length === 1 ? 'note' : 'notes'}
+                              </Text>
+                            </div>
+                          </Group>
+                          <Group gap="xs" wrap="wrap" className="workspace-hub-actions">
+                            {atLeast(activeProject.role, 'editor') && (
+                              <Button leftSection={<IconPlus size={16} />} onClick={() => createPage(activeProject.id, null)}>
+                                New note
+                              </Button>
+                            )}
+                            {atLeast(activeProject.role, 'editor') && (
+                              <Button variant="default" leftSection={<IconShare size={15} />} onClick={() => setShareProject(activeProject)}>
+                                Share
+                              </Button>
+                            )}
+                            {atLeast(activeProject.role, 'admin') && (
+                              <Button variant="default" leftSection={<IconSettings size={15} />} onClick={() => setProjectDialog({ project: activeProject })}>
+                                Settings
+                              </Button>
+                            )}
+                          </Group>
+                        </Group>
                       </Stack>
                     </div>
+                  ) : (
+                    <>
+                      <div className="workspace-hub-hero">
+                        <Group justify="space-between" align="center" wrap="wrap" gap="md">
+                          <Group gap="md" wrap="nowrap" style={{ minWidth: 0 }}>
+                            <Avatar size={50} radius="md" color={colorFor(wid)} variant="filled">
+                              {workspaceName.slice(0, 1).toUpperCase()}
+                            </Avatar>
+                            <div style={{ minWidth: 0 }}>
+                              <Title order={2} lh={1.2} style={{ overflowWrap: 'anywhere' }}>{workspaceName}</Title>
+                              <Text size="sm" c="dimmed" mt={3}>
+                                {projects.length} {projects.length === 1 ? 'project' : 'projects'} · {totalPages} {totalPages === 1 ? 'note' : 'notes'} · {members.current} {members.current === 1 ? 'member' : 'members'}
+                              </Text>
+                            </div>
+                          </Group>
+                          <Group gap="xs" wrap="wrap" className="workspace-hub-actions">
+                            {projects[0] && atLeast(projects[0].role, 'editor') && (
+                              <Button leftSection={<IconPlus size={16} />} onClick={() => createPage(projects[0]!.id, null)} maw="100%">
+                                <Text span truncate="end">New page in {projects[0].name}</Text>
+                              </Button>
+                            )}
+                            {canCreateProjects && (
+                              <Button variant="default" leftSection={<IconPlus size={15} />} onClick={() => setProjectDialog({ project: null })}>
+                                New project
+                              </Button>
+                            )}
+                            <Button variant="default" leftSection={<IconPaperclip size={15} />} onClick={() => setFilesOpen(true)}>
+                              Files
+                            </Button>
+                            <Button variant="default" leftSection={<IconAffiliate size={15} />} onClick={() => setGraphOpen(true)}>
+                              Graph
+                            </Button>
+                          </Group>
+                        </Group>
+                      </div>
+                      {recentPages.length > 0 && (
+                        <Stack gap={8}>
+                          <Text size="xs" fw={650} tt="uppercase" c="dimmed" style={{ letterSpacing: '0.06em' }}>
+                            Recent notes
+                          </Text>
+                          <div className="workspace-recent-grid">
+                            {recentPages.slice(0, 4).map((p) => (
+                              <button key={p.id} type="button" className="workspace-recent-card-item" onClick={() => open(p.link_page_id ?? p.id, false, p.link_workspace_id)}>
+                                <Group gap="sm" wrap="nowrap" align="flex-start" style={{ minWidth: 0, width: '100%' }}>
+                                  <span className="workspace-recent-icon">{p.icon || <IconFileText size={16} stroke={1.6} />}</span>
+                                  <div style={{ minWidth: 0, flex: 1 }}>
+                                    <Group gap={6} wrap="nowrap">
+                                      <Text size="sm" fw={600} truncate="end">
+                                        {p.title || 'Untitled'}
+                                      </Text>
+                                      {p.link_page_id && (
+                                        <Badge size="xs" variant="light" color="gray" style={{ flex: 'none' }}>Linked</Badge>
+                                      )}
+                                    </Group>
+                                    <Group justify="space-between" gap="xs" mt={4} wrap="nowrap">
+                                      <Text size="xs" c="dimmed" truncate="end">
+                                        {projectName[p.project_id] ?? ''}
+                                      </Text>
+                                      <Text size="xs" c="dimmed" style={{ flex: 'none' }}>
+                                        {timeAgo(p.updated_at)}
+                                      </Text>
+                                    </Group>
+                                  </div>
+                                </Group>
+                              </button>
+                            ))}
+                          </div>
+                        </Stack>
+                      )}
+                    </>
                   )}
+                  <Stack gap="sm" className="workspace-projects">
+                    <Group justify="space-between" align="center" wrap="wrap" gap="xs">
+                      <Group gap={8}>
+                        <Text size="xs" fw={650} tt="uppercase" c="dimmed" style={{ letterSpacing: '0.06em' }}>
+                          {activeProject ? 'Notes in project' : 'Projects & notes'}
+                        </Text>
+                        {!activeProject && <Badge size="xs" variant="light" color="gray">{projects.length}</Badge>}
+                      </Group>
+                      {!activeProject && canCreateProjects && (
+                        <Button size="compact-sm" variant="default" leftSection={<IconPlus size={14} />} onClick={() => setProjectDialog({ project: null })}>
+                          New project
+                        </Button>
+                      )}
+                    </Group>
+                    {displayedProjects.map((project) => {
+                      const flatNotes = flattenProjectNotes(pages[project.id] ?? []);
+                      return (
+                        <div key={project.id} className="workspace-project-card">
+                          <Group justify="space-between" wrap="wrap" gap="xs" className="workspace-project-head">
+                            <Group gap={8} wrap="nowrap" style={{ minWidth: 0 }}>
+                              {activeProject ? (
+                                <Text fw={650} size="sm" truncate="end">
+                                  {project.name}
+                                </Text>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="workspace-project-link"
+                                  onClick={() => navigate(href.workspaceProject(wid, project.id))}
+                                >
+                                  <IconFolder size={15} stroke={1.8} />
+                                  <span>{project.name}</span>
+                                </button>
+                              )}
+                              {project.readOnly && (
+                                <Badge size="xs" variant="light" color="gray" leftSection={<IconLock size={11} />}>
+                                  Read only
+                                </Badge>
+                              )}
+                              <Badge size="xs" variant="light" color="blue">
+                                {flatNotes.length} {flatNotes.length === 1 ? 'note' : 'notes'}
+                              </Badge>
+                            </Group>
+                            <Group gap={6} wrap="nowrap">
+                              {atLeast(project.role, 'editor') && (
+                                <Button
+                                  size="compact-xs"
+                                  variant="light"
+                                  leftSection={<IconPlus size={13} />}
+                                  onClick={() => createPage(project.id, null)}
+                                >
+                                  New note
+                                </Button>
+                              )}
+                              {atLeast(project.role, 'editor') && (
+                                <Tooltip label={`Share ${project.name}`}>
+                                  <ActionIcon size="sm" variant="default" onClick={() => setShareProject(project)} aria-label={`Share project ${project.name}`}>
+                                    <IconShare size={14} />
+                                  </ActionIcon>
+                                </Tooltip>
+                              )}
+                              {atLeast(project.role, 'admin') && (
+                                <Tooltip label={`Settings for ${project.name}`}>
+                                  <ActionIcon size="sm" variant="default" onClick={() => setProjectDialog({ project })} aria-label={`Project settings for ${project.name}`}>
+                                    <IconSettings size={14} />
+                                  </ActionIcon>
+                                </Tooltip>
+                              )}
+                            </Group>
+                          </Group>
+                          {flatNotes.length > 0 ? (
+                            <div className="workspace-project-notes">
+                              {flatNotes.map(({ page: p, depth }) => (
+                                <button
+                                  key={p.id}
+                                  type="button"
+                                  className="workspace-project-note"
+                                  style={{ paddingLeft: 12 + Math.min(depth, 4) * 18 }}
+                                  onClick={() => open(p.link_page_id ?? p.id, false, p.link_workspace_id)}
+                                >
+                                  {depth > 0 && <span className="workspace-note-branch" aria-hidden="true">↳</span>}
+                                  <span className="workspace-note-icon">{p.icon || <IconFileText size={16} stroke={1.6} />}</span>
+                                  <span className="workspace-note-title">{p.title || 'Untitled'}</span>
+                                  {p.link_page_id && (
+                                    <Badge size="xs" variant="light" color="gray" style={{ flex: 'none' }}>Linked</Badge>
+                                  )}
+                                  <span className="workspace-note-time">{timeAgo(p.updated_at)}</span>
+                                  <IconChevronRight size={14} className="workspace-note-arrow" />
+                                </button>
+                              ))}
+                            </div>
+                          ) : (
+                            <div className="workspace-project-empty">
+                              <Text size="xs" c="dimmed">
+                                {atLeast(project.role, 'editor') ? 'No notes yet — click “New note” to start writing.' : 'No notes in this project yet.'}
+                              </Text>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </Stack>
                 </Stack>
               )}
             </div>
           </div>
-        )}
+          );
+        })()}
       </AppShell.Main>
       <input
         ref={fileInput}
@@ -893,7 +1141,7 @@ function SidebarTasks() {
           {running > 0 && <Badge size="xs" variant="light">{running}</Badge>}
         </Group>
         {finished > 0 && (
-          <Button size="compact-xs" variant="subtle" color="gray" onClick={clearFinishedBackgroundTasks}>
+          <Button size="xs" variant="default" onClick={clearFinishedBackgroundTasks}>
             Clear
           </Button>
         )}
@@ -913,8 +1161,8 @@ function SidebarTasks() {
                 <Text size="xs" fw={600} truncate="end">{task.title}</Text>
               </Group>
               {task.status !== 'running' && (
-                <ActionIcon size="xs" variant="subtle" color="gray" aria-label={`Dismiss ${task.title}`} onClick={() => dismissBackgroundTask(task.id)}>
-                  <IconX size={12} />
+                <ActionIcon size="sm" variant="default" aria-label={`Dismiss ${task.title}`} onClick={() => dismissBackgroundTask(task.id)}>
+                  <IconX size={14} />
                 </ActionIcon>
               )}
             </Group>
@@ -949,6 +1197,30 @@ export function NewWorkspace({
       {opened && <WorkspaceForm onCreated={(w) => { onCreated(w); onClose(); }} onError={onError} />}
     </Modal>
   );
+}
+
+/** Orders a project's pages hierarchically (parents before children) for the workspace overview list. */
+function flattenProjectNotes(list: Page[]): { page: Page; depth: number }[] {
+  const byParent = new Map<string | null, Page[]>();
+  const ids = new Set(list.map((p) => p.id));
+  for (const p of [...list].sort((a, b) => a.position - b.position)) {
+    const key = p.parent_id && ids.has(p.parent_id) ? p.parent_id : null;
+    const bucket = byParent.get(key) ?? [];
+    bucket.push(p);
+    byParent.set(key, bucket);
+  }
+  const out: { page: Page; depth: number }[] = [];
+  const seen = new Set<string>();
+  const walk = (parentId: string | null, depth: number) => {
+    for (const p of byParent.get(parentId) ?? []) {
+      if (seen.has(p.id)) continue;
+      seen.add(p.id);
+      out.push({ page: p, depth });
+      walk(p.id, depth + 1);
+    }
+  };
+  walk(null, 0);
+  return out;
 }
 
 /** Renders FTS5 <mark> highlights cleanly as JSX without dangerouslySetInnerHTML. */

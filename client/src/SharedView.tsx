@@ -120,7 +120,7 @@ export function SharedView({ token, pageId, me, dark, onSignIn, onError }: Props
       <Burger opened={treeOpen} onClick={nav.toggle} size="sm" aria-label="Pages" />
     ) : hasTree && !phone && treeHidden ? (
       <Tooltip label="Show sidebar">
-        <ActionIcon variant="subtle" color="gray" size="md" aria-label="Show sidebar" onClick={() => hideTree(false)}>
+        <ActionIcon variant="default" size="md" aria-label="Show sidebar" onClick={() => hideTree(false)}>
           <IconLayoutSidebarLeftExpand size={18} />
         </ActionIcon>
       </Tooltip>
@@ -135,7 +135,7 @@ export function SharedView({ token, pageId, me, dark, onSignIn, onError }: Props
               {share.scopeName || 'Pages'}
             </Text>
             <Tooltip label="Hide sidebar">
-              <ActionIcon variant="subtle" color="gray" size="sm" aria-label="Hide sidebar" onClick={() => hideTree(true)}>
+              <ActionIcon variant="default" size="sm" aria-label="Hide sidebar" onClick={() => hideTree(true)}>
                 <IconLayoutSidebarLeftCollapse size={17} />
               </ActionIcon>
             </Tooltip>
@@ -166,6 +166,8 @@ export function SharedView({ token, pageId, me, dark, onSignIn, onError }: Props
           <Loading>
             <PageView
               key={current}
+              workspaceName={share.scopeType === 'workspace' ? (share.scopeName || 'Workspace') : undefined}
+              workspaceHref={share.scopeType === 'workspace' ? href.share(token) : undefined}
               workspaceStyle={share.workspaceStyle}
               pageId={current}
               me={me?.user ?? null}

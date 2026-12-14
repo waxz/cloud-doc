@@ -343,8 +343,17 @@ export async function listWorkspacePages(env: Env, u: User | null, wid: string, 
     let results: { project_id: string }[];
     if (total <= threshold) {
       ({ results } = await env.DB.prepare(
-        `SELECT id, project_id, parent_id, title, icon, position, share_role, updated_at FROM pages
-         WHERE project_id IN (SELECT value FROM json_each(?)) ORDER BY position`
+        `SELECT p.id, p.project_id, p.parent_id,
+                COALESCE(lp.title, p.title) AS title,
+                COALESCE(lp.icon, p.icon) AS icon,
+                p.position, p.share_role,
+                COALESCE(lp.updated_at, p.updated_at) AS updated_at,
+                p.link_page_id,
+                lpr.workspace_id AS link_workspace_id
+         FROM pages p
+         LEFT JOIN pages lp ON lp.id = p.link_page_id
+         LEFT JOIN projects lpr ON lpr.id = lp.project_id
+         WHERE p.project_id IN (SELECT value FROM json_each(?)) ORDER BY p.position`
       )
         .bind(visible)
         .all<{ project_id: string }>());
@@ -364,12 +373,20 @@ export async function listWorkspacePages(env: Env, u: User | null, wid: string, 
         for (const row of up) open.add(row.id);
       }
       ({ results } = await env.DB.prepare(
-        `SELECT id, project_id, parent_id, title, icon, position, share_role, updated_at,
-                EXISTS (SELECT 1 FROM pages c WHERE c.parent_id = pages.id) AS has_children
-         FROM pages
-         WHERE project_id IN (SELECT value FROM json_each(?1))
-           AND (parent_id IS NULL OR parent_id IN (SELECT value FROM json_each(?2)))
-         ORDER BY position LIMIT 5000`
+        `SELECT p.id, p.project_id, p.parent_id,
+                COALESCE(lp.title, p.title) AS title,
+                COALESCE(lp.icon, p.icon) AS icon,
+                p.position, p.share_role,
+                COALESCE(lp.updated_at, p.updated_at) AS updated_at,
+                p.link_page_id,
+                lpr.workspace_id AS link_workspace_id,
+                EXISTS (SELECT 1 FROM pages c WHERE c.parent_id = p.id) AS has_children
+         FROM pages p
+         LEFT JOIN pages lp ON lp.id = p.link_page_id
+         LEFT JOIN projects lpr ON lpr.id = lp.project_id
+         WHERE p.project_id IN (SELECT value FROM json_each(?1))
+           AND (p.parent_id IS NULL OR p.parent_id IN (SELECT value FROM json_each(?2)))
+         ORDER BY p.position LIMIT 5000`
       )
         .bind(visible, JSON.stringify([...open]))
         .all<{ project_id: string }>());

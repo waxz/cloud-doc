@@ -9,6 +9,7 @@ import {
   Modal,
   ScrollArea,
   Select,
+  SimpleGrid,
   Stack,
   Text,
   TextInput,
@@ -176,7 +177,7 @@ export function ShareDialog({ scope, workspaceId, opened, canShareEdit, onClose,
           Anyone with a link gets its access across {scopeLabel}, subject to each document&apos;s own permission. <b>Can view</b> links work
           without signing in. Comment and edit links ask people to sign in first.
         </Text>
-        <Group align="end" grow>
+        <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
           <Select
             label="Default link access"
             value={role}
@@ -196,7 +197,7 @@ export function ShareDialog({ scope, workspaceId, opened, canShareEdit, onClose,
             ]}
             allowDeselect={false}
           />
-        </Group>
+        </SimpleGrid>
         <Group justify="space-between" wrap="wrap">
           <Group gap="md">
             {scope.kind === 'page' && (
@@ -240,7 +241,7 @@ export function ShareDialog({ scope, workspaceId, opened, canShareEdit, onClose,
                     </div>
                     <Select
                       size="xs"
-                      w={155}
+                      w={{ base: 132, sm: 165 }}
                       value={d.shareRole ?? 'inherit'}
                       onChange={(val) => void setDocRole(d.id, val)}
                       data={roleOptions}

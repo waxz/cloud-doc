@@ -22,7 +22,7 @@ import { fileIdsInText } from './rewrite.js';
 import { exportRoom, loadRoom, room, tellRoom } from './rooms.js';
 import { cookie, HttpError, json, newId, noContent, randomToken, readJson, str } from './http.js';
 
-const PAGE_COLS = 'id, project_id, parent_id, title, icon, position, share_role, updated_at';
+const PAGE_COLS = 'id, project_id, parent_id, title, icon, position, share_role, link_page_id, updated_at';
 
 /** Run async work across an array with bounded concurrency. */
 async function mapPool<T, R>(items: T[], limit: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
@@ -43,7 +43,18 @@ async function mapPool<T, R>(items: T[], limit: number, fn: (item: T, index: num
 
 export async function listPages(req: Request, env: Env, u: User | null, pid: string): Promise<Response> {
   await requireProject(env, u, pid, 'viewer');
-  const { results } = await env.DB.prepare(`SELECT ${PAGE_COLS} FROM pages WHERE project_id = ? ORDER BY position`)
+  const { results } = await env.DB.prepare(
+    `SELECT p.id, p.project_id, p.parent_id,
+            COALESCE(lp.title, p.title) AS title,
+            COALESCE(lp.icon, p.icon) AS icon,
+            p.position, p.share_role, p.link_page_id,
+            lpr.workspace_id AS link_workspace_id,
+            COALESCE(lp.updated_at, p.updated_at) AS updated_at
+     FROM pages p
+     LEFT JOIN pages lp ON lp.id = p.link_page_id
+     LEFT JOIN projects lpr ON lpr.id = lp.project_id
+     WHERE p.project_id = ? ORDER BY p.position`
+  )
     .bind(pid)
     .all();
   return json(results);
@@ -77,6 +88,14 @@ export async function getPage(req: Request, env: Env, u: User | null, id: string
   let visible = (rootIdx >= 0 ? path.slice(rootIdx) : path.filter((p) => p.id === id))
     .filter((p) => !access.shareToken || p.share_role !== 'none' || p.id === id)
     .map(({ id: pid, title }) => ({ id: pid, title }));
+  const linkRow = await env.DB.prepare(
+    `SELECT lp.id, pr.workspace_id FROM pages p
+     JOIN pages lp ON lp.id = p.link_page_id
+     JOIN projects pr ON pr.id = lp.project_id
+     WHERE p.id = ? AND p.link_page_id IS NOT NULL`
+  )
+    .bind(id)
+    .first<{ id: string; workspace_id: string }>();
   return json(
     {
       page: access.page,
@@ -85,6 +104,7 @@ export async function getPage(req: Request, env: Env, u: User | null, id: string
       project: access.viaShare ? null : project ? { id: project.id, name: project.name, workspace_id: project.workspace_id } : null,
       workspaceStyle: parseWorkspaceStyle(project?.style_json),
       path: visible,
+      linkTarget: linkRow ?? null,
     },
     200,
     { etag, 'cache-control': 'private, no-cache', 'x-content-type-options': 'nosniff' }
@@ -423,6 +443,57 @@ export async function copyPage(req: Request, env: Env, u: User | null, id: strin
   return json({ page: created, workspaceId: dstWid, projectId: targetProjectId, copiedCount: sourcePages.length }, 201);
 }
 
+/** Creates a linked shortcut row pointing to an existing page under the target project/parent. */
+export async function linkPage(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
+  const user = requireUser(u);
+  const access = await requirePage(req, env, user, id, 'viewer');
+  if (access.viaShare) throw new HttpError(403, 'share links cannot link pages');
+  const sourceRow = await env.DB.prepare('SELECT id, project_id, title, icon, link_page_id FROM pages WHERE id = ?')
+    .bind(id)
+    .first<{ id: string; project_id: string; title: string; icon: string; link_page_id: string | null }>();
+  if (!sourceRow) throw new HttpError(404, 'no such page');
+  const targetPageId = sourceRow.link_page_id ?? sourceRow.id;
+  const canonical = sourceRow.link_page_id
+    ? await env.DB.prepare('SELECT id, project_id, title, icon FROM pages WHERE id = ?')
+        .bind(targetPageId)
+        .first<{ id: string; project_id: string; title: string; icon: string }>()
+    : sourceRow;
+  if (!canonical) throw new HttpError(404, 'no such target page');
+  const body = await readJson<{ projectId?: string; parentId?: string | null }>(req);
+  const targetProjectId = body.projectId ?? sourceRow.project_id;
+  const targetParentId = body.parentId ?? null;
+  await requireProject(env, user, targetProjectId, 'editor');
+  await validateTargetParent(env, targetProjectId, targetParentId);
+
+  const [srcProj, dstProj] = await Promise.all([
+    env.DB.prepare('SELECT workspace_id FROM projects WHERE id = ?').bind(canonical.project_id).first<{ workspace_id: string }>(),
+    env.DB.prepare('SELECT workspace_id FROM projects WHERE id = ?').bind(targetProjectId).first<{ workspace_id: string }>(),
+  ]);
+  if (!srcProj || !dstProj) throw new HttpError(404, 'no such project');
+  const dstWid = dstProj.workspace_id;
+  await checkPageLimit(env, dstWid, 1);
+
+  const posRow = await env.DB.prepare(
+    'SELECT COALESCE(MAX(position), 0) + 1 AS next_pos FROM pages WHERE project_id = ? AND parent_id IS ?'
+  )
+    .bind(targetProjectId, targetParentId)
+    .first<{ next_pos: number }>();
+  const linkId = newId();
+  const now = Date.now();
+  await env.DB.prepare(
+    'INSERT INTO pages (id, project_id, parent_id, title, icon, position, link_page_id, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  )
+    .bind(linkId, targetProjectId, targetParentId, canonical.title, canonical.icon ?? '', posRow?.next_pos ?? 1, targetPageId, user.id, now, now)
+    .run();
+
+  if (await pastPageLimit(env, dstWid, linkId)) {
+    await env.DB.prepare('DELETE FROM pages WHERE id = ?').bind(linkId).run();
+    throw new HttpError(403, 'this workspace has reached its page limit');
+  }
+  const created = await env.DB.prepare(`SELECT ${PAGE_COLS} FROM pages WHERE id = ?`).bind(linkId).first<Record<string, unknown>>();
+  return json({ page: { ...(created ?? {}), link_workspace_id: srcProj.workspace_id }, workspaceId: dstWid, projectId: targetProjectId }, 201);
+}
+
 export async function editArticle(
   env: Env,
   u: User | null,
@@ -576,17 +647,18 @@ export async function deletePageTree(
   skipHistoryCleanup = false
 ): Promise<{ filesDeleted: number; filesKept: number }> {
   const { results } = await env.DB.prepare(
-    `WITH RECURSIVE sub(id) AS (SELECT ? UNION ALL SELECT p.id FROM pages p JOIN sub ON p.parent_id = sub.id)
-     SELECT id FROM sub`
+    `WITH RECURSIVE sub(id, link_page_id) AS (SELECT id, link_page_id FROM pages WHERE id = ? UNION ALL SELECT p.id, p.link_page_id FROM pages p JOIN sub ON p.parent_id = sub.id)
+     SELECT id, link_page_id FROM sub`
   )
     .bind(id)
-    .all<{ id: string }>();
+    .all<{ id: string; link_page_id: string | null }>();
   const ids = results.map((r) => r.id);
+  const realIds = results.filter((r) => !r.link_page_id).map((r) => r.id);
   // Files and history first, while their rows still say which storages hold them.
   const workspaceId = skipHistoryCleanup ? '' : await workspaceOfPage(env, id);
-  const outcome = files ? await deleteTreeFiles(env, files.user, ids) : { filesDeleted: 0, filesKept: 0 };
-  if (!skipHistoryCleanup) {
-    await mapPool(ids, 4, (pid) => deletePageHistory(env, workspaceId, pid));
+  const outcome = files && realIds.length ? await deleteTreeFiles(env, files.user, realIds) : { filesDeleted: 0, filesKept: 0 };
+  if (!skipHistoryCleanup && realIds.length) {
+    await mapPool(realIds, 4, (pid) => deletePageHistory(env, workspaceId, pid));
   }
   await env.DB.batch([
     env.DB.prepare('DELETE FROM pages_fts WHERE rowid IN (SELECT rowid FROM pages WHERE id IN (SELECT value FROM json_each(?)))').bind(
@@ -594,9 +666,9 @@ export async function deletePageTree(
     ),
     env.DB.prepare('DELETE FROM pages WHERE id = ?').bind(id), // the rest follows via ON DELETE CASCADE
   ]);
-  for (let i = 0; i < ids.length; i += 20) {
+  for (let i = 0; i < realIds.length; i += 20) {
     await Promise.allSettled(
-      ids.slice(i, i + 20).map(async (pid) => {
+      realIds.slice(i, i + 20).map(async (pid) => {
         const stub = await room(env, pid);
         await stub.fetch(new Request('http://room/', { method: 'DELETE' }));
       })

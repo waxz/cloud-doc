@@ -119,7 +119,7 @@ export function StorageScanBox({
               Restore all ({restorable.length})
             </Button>
           )}
-          <ActionIcon size="xs" variant="subtle" color="gray" aria-label="Close scan" onClick={onClose}>
+          <ActionIcon size="xs" variant="default" aria-label="Close scan" onClick={onClose}>
             <IconX size={13} />
           </ActionIcon>
         </Group>
@@ -262,7 +262,7 @@ export function StorageManager({ uid, storages, defaultId, allowR2 = false, r2Bi
                 </Button>
                 <Menu position="bottom-end" withinPortal>
                   <Menu.Target>
-                    <ActionIcon variant="subtle" color="gray" aria-label={`Actions for ${s.name}`}>
+                    <ActionIcon variant="default" aria-label={`Actions for ${s.name}`}>
                       <IconDots size={16} />
                     </ActionIcon>
                   </Menu.Target>
@@ -469,7 +469,7 @@ export function StorageForm({
               Test
             </Button>
             {onCancel && (
-              <Button variant="subtle" size="xs" onClick={onCancel}>
+              <Button variant="default" size="xs" onClick={onCancel}>
                 Cancel
               </Button>
             )}

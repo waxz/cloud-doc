@@ -140,6 +140,7 @@ route('PATCH', '/api/pages/:id', (r, e, u, [id]) => pages.movePage(r, e, u, id!)
 route('POST', '/api/pages/:id/append', (r, e, u, [id]) => pages.appendNote(r, e, u, id!));
 route('POST', '/api/pages/:id/blocks/pdf', (r, e, u, [id]) => pages.insertPdfBlock(r, e, u, id!));
 route('POST', '/api/pages/:id/copy', (r, e, u, [id]) => pages.copyPage(r, e, u, id!));
+route('POST', '/api/pages/:id/link', (r, e, u, [id]) => pages.linkPage(r, e, u, id!));
 route('DELETE', '/api/pages/:id', (r, e, u, [id]) => pages.deletePage(r, e, u, id!));
 route('POST', '/api/pages/:id/files', (r, e, u, [id]) => files.uploadFile(r, e, u, id!));
 route('POST', '/api/pages/:id/files/remote', (r, e, u, [id]) => files.downloadRemoteFile(r, e, u, id!));

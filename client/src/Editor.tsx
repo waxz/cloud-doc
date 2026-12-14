@@ -60,7 +60,7 @@ import { IconArticle, IconEyeOff, IconKeyboardHide, IconLayoutColumns, IconLink,
 import { COMMENT_COLORS, HIGHLIGHT_SHAPES, PageContext, type HighlightShape, schema, type Schema } from './blocks';
 import { createCodeHighlighter } from './codeHighlight';
 import { startBackgroundTask } from './tasks';
-import { errorText, formatBytes, highlightPositions, pollWhenVisible, takeFind, timeAgo } from './util';
+import { errorText, formatBytes, highlightPositions, pollWhenVisible, takeCreatedPageForEdit, takeFind, timeAgo } from './util';
 
 export interface Person {
   accountId?: string;
@@ -704,7 +704,7 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
   const [peers, setPeers] = useState<Peer[]>([]);
   const [selectedMemberId, setSelectedMemberId] = useState<number | null>(null);
   const [overflowOpen, setOverflowOpen] = useState(false);
-  const [viewMode, setViewMode] = useState<'edit' | 'read'>('edit');
+  const [viewMode, setViewMode] = useState<'edit' | 'read'>(() => (takeCreatedPageForEdit(pageId) ? 'edit' : 'read'));
   const [markdownOpen, setMarkdownOpen] = useState(false);
   const [markdownDraft, setMarkdownDraft] = useState('');
   const [markdownTab, setMarkdownTab] = useState<'edit' | 'preview'>('edit');
@@ -1081,7 +1081,7 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
         const headerBottom = scroller.querySelector<HTMLElement>('.page-header')?.getBoundingClientRect().bottom ?? scrollerRect.top;
         const mobileBar = document.querySelector<HTMLElement>('.bn-mobile-formatting-toolbar');
         const floatingBar = !mobileBar
-          ? document.querySelector<HTMLElement>('.bn-formatting-toolbar, .bn-link-toolbar, .bn-suggestion-menu')
+          ? document.querySelector<HTMLElement>('.bn-link-toolbar, .bn-suggestion-menu')
           : null;
         const vv = window.visualViewport;
         const vvBottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
@@ -1096,7 +1096,7 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
 
         if (floatingBar) {
           const barRect = floatingBar.getBoundingClientRect();
-          if (barRect.width > 0 && barRect.height > 0 && rect.bottom > barRect.top - 6 && rect.top < barRect.bottom + 6) {
+          if (barRect.width > 0 && barRect.height > 0 && rect.bottom > barRect.top + 2 && rect.top < barRect.bottom - 2) {
             const needed = rect.bottom - barRect.top + 12;
             if (needed > 0 && rect.top - needed >= topLimit) {
               scroller.scrollTop += needed;
@@ -1121,8 +1121,8 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
         for (const node of m.addedNodes) {
           if (
             node instanceof HTMLElement &&
-            (node.matches('.bn-mobile-formatting-toolbar, .bn-formatting-toolbar, .bn-link-toolbar, .bn-suggestion-menu') ||
-              node.querySelector('.bn-mobile-formatting-toolbar, .bn-formatting-toolbar, .bn-link-toolbar, .bn-suggestion-menu'))
+            (node.matches('.bn-mobile-formatting-toolbar, .bn-link-toolbar, .bn-suggestion-menu') ||
+              node.querySelector('.bn-mobile-formatting-toolbar, .bn-link-toolbar, .bn-suggestion-menu'))
           ) {
             keepLineClear();
             return;
@@ -1287,7 +1287,7 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
     // a plain click on highlighted text is matched against their rects instead.
     let hitRects: { id: string; left: number; top: number; right: number; bottom: number }[] = [];
     const onClick = (event: MouseEvent) => {
-      if (window.getSelection()?.toString()) return;
+      if (event.detail > 1 || window.getSelection()?.toString()) return;
       const hit = hitRects.find((r) => event.clientX >= r.left && event.clientX <= r.right && event.clientY >= r.top && event.clientY <= r.bottom);
       if (hit) window.dispatchEvent(new CustomEvent('cloud-doc-peek-comment', { detail: { id: hit.id, left: event.clientX, top: hit.top, right: hit.right, bottom: hit.bottom, below: true } }));
     };
@@ -1421,7 +1421,8 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
       if (hideAll) entries.length = 0;
       entries.sort((x, y) => x.top - y.top);
       const CARD = 74;
-      let nextFree = -Infinity;
+      const outlineRect = document.querySelector<HTMLElement>('.outline-float')?.getBoundingClientRect();
+      let nextFree = showCards && outlineRect && outlineRect.width > 0 ? outlineRect.bottom + 12 : -Infinity;
       const wanted = new Set<string>();
       for (const entry of entries) {
         const written = highlightComments.filter((c) => c.thread_id === entry.thread && c.body.trim()).sort((x, y) => x.created_at - y.created_at);
@@ -1823,6 +1824,11 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
     [editable, workspaceId, workspaceArticles]
   );
 
+  const phoneFloatingUIOptions = useMemo(
+    () => (phone ? { useFloatingOptions: { placement: 'bottom-start' as const } } : undefined),
+    [phone]
+  );
+
   return (
     <div
       className={`${synced || cacheReady ? 'page' : 'page is-loading'}${layout === 'article' ? ' is-article' : ''}${!editable && synced ? ' is-reading' : ''}${fontOverrideClass}`}
@@ -1991,38 +1997,38 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
       {workspaceStyle?.banner && workspaceStyle.banner !== 'none' && (
         <div className={`ws-banner ws-banner-${workspaceStyle.banner}`} aria-hidden="true" />
       )}
-      <Group justify="space-between" className="page-bar">
+      <Group justify="space-between" className="page-bar" wrap="nowrap" gap="xs">
         <span className={`live-pill${!synced ? ' is-connecting' : editable ? ' is-editing' : !guest ? ' is-reading' : ''}`}>
           <span className="live-dot" aria-hidden="true" />
-          {!synced ? (cacheReady ? 'Syncing…' : 'Connecting…') : saveNote || (guest ? 'Shared page' : editable ? 'Live · editing' : 'Live · reading')}
+          <span className="live-pill-text">
+            {!synced ? (cacheReady ? 'Syncing…' : 'Connecting…') : saveNote || (guest ? 'Shared page' : editable ? 'Live · editing' : 'Live · reading')}
+          </span>
         </span>
-        <Group gap="sm">
+        <Group gap={phone ? 4 : 'xs'} wrap="nowrap" className="page-bar-tools">
           {editable && (
             <>
               <Tooltip label="Undo">
                 <ActionIcon
-                  variant="subtle"
-                  color="gray"
-                  size="md"
+                  variant="default"
+                  size={phone ? 'sm' : 'md'}
                   aria-label="Undo"
                   disabled={!canUndo}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => activeUndo.undo()}
                 >
-                  <IconArrowBackUp size={18} />
+                  <IconArrowBackUp size={phone ? 16 : 18} />
                 </ActionIcon>
               </Tooltip>
               <Tooltip label="Redo">
                 <ActionIcon
-                  variant="subtle"
-                  color="gray"
-                  size="md"
+                  variant="default"
+                  size={phone ? 'sm' : 'md'}
                   aria-label="Redo"
                   disabled={!canRedo}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => activeUndo.redo()}
                 >
-                  <IconArrowForwardUp size={18} />
+                  <IconArrowForwardUp size={phone ? 16 : 18} />
                 </ActionIcon>
               </Tooltip>
             </>
@@ -2030,9 +2036,8 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
           {canEdit && synced && (
             <Tooltip label="Edit Markdown">
               <ActionIcon
-                variant="subtle"
-                color="gray"
-                size="md"
+                variant="default"
+                size={phone ? 'sm' : 'md'}
                 aria-label="Edit Markdown"
                 onClick={() => {
                   setMarkdownDraft(blocksToMarkdown(editor.document as any));
@@ -2040,7 +2045,7 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
                   setMarkdownOpen(true);
                 }}
               >
-                <IconMarkdown size={18} />
+                <IconMarkdown size={phone ? 16 : 18} />
               </ActionIcon>
             </Tooltip>
           )}
@@ -2048,8 +2053,8 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
             <Popover opened={layoutOpen} onChange={setLayoutOpen} position="bottom-end" shadow="md" withinPortal>
               <Popover.Target>
                 <Tooltip label="Page layout">
-                  <ActionIcon variant={layout ? 'light' : 'subtle'} color={layout ? undefined : 'gray'} size="md" aria-label="Page layout" onClick={() => setLayoutOpen((o) => !o)}>
-                    <IconArticle size={18} />
+                  <ActionIcon variant={layout ? 'light' : 'default'} size={phone ? 'sm' : 'md'} aria-label="Page layout" onClick={() => setLayoutOpen((o) => !o)}>
+                    <IconArticle size={phone ? 16 : 18} />
                   </ActionIcon>
                 </Tooltip>
               </Popover.Target>
@@ -2074,13 +2079,12 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
               <Popover.Target>
                 <Tooltip label="Reading settings">
                   <ActionIcon
-                    variant={readingSettingsOpen ? 'light' : 'subtle'}
-                    color={readingSettingsOpen ? undefined : 'gray'}
-                    size="md"
+                    variant={readingSettingsOpen ? 'light' : 'default'}
+                    size={phone ? 'sm' : 'md'}
                     aria-label="Reading settings"
                     onClick={() => setReadingSettingsOpen((open) => !open)}
                   >
-                    <IconTextSize size={18} />
+                    <IconTextSize size={phone ? 16 : 18} />
                   </ActionIcon>
                 </Tooltip>
               </Popover.Target>
@@ -2090,7 +2094,7 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
                     <Text size="sm" fw={600}>Reading settings</Text>
                     <Button
                       size="compact-xs"
-                      variant="subtle"
+                      variant="light"
                       onClick={() => setReadingSettings(defaultReadingSettings())}
                     >
                       Reset
@@ -2290,7 +2294,7 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
         {editable && (
           <FormattingToolbarController
             formattingToolbar={toolbar}
-            floatingUIOptions={phone ? { useFloatingOptions: { placement: 'bottom-start' } } : undefined}
+            floatingUIOptions={phoneFloatingUIOptions}
           />
         )}
         <SuggestionMenuController
@@ -2443,7 +2447,7 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
                 {linkDraft.existingUrl ? (
                   <Button
                     type="button"
-                    variant="subtle"
+                    variant="light"
                     color="red"
                     size="xs"
                     onClick={() => {
@@ -2460,7 +2464,7 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
                   <span />
                 )}
                 <Group gap="xs">
-                  <Button type="button" variant="subtle" color="gray" size="xs" onClick={() => setLinkDraft(null)}>
+                  <Button type="button" variant="default" size="xs" onClick={() => setLinkDraft(null)}>
                     Cancel
                   </Button>
                   <Button type="submit" size="xs" disabled={!normalizeLinkHref(linkDraft.url)}>
@@ -2524,7 +2528,7 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
             </div>
           )}
           <Group justify="flex-end" gap="xs">
-            <Button variant="subtle" color="gray" onClick={() => setMarkdownOpen(false)}>
+            <Button variant="default" onClick={() => setMarkdownOpen(false)}>
               Cancel
             </Button>
             <Button
@@ -3404,19 +3408,30 @@ function ColumnsButton({ doc, forceTop, testId }: { doc: Y.Doc; forceTop?: boole
       closeOnClickOutside
     >
       <Popover.Target>
-        <div onMouseDown={(e) => e.preventDefault()}>
+        <div
+          onMouseDownCapture={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onPointerDownCapture={(e) => {
+            e.preventDefault();
+          }}
+        >
           <Components.FormattingToolbar.Button
             className="bn-button"
             label="Columns"
             mainTooltip="Columns: put blocks side by side (or drag a block to another block's edge)"
             icon={<IconLayoutColumns size={18} />}
             isSelected={open || !!inRow}
-            onClick={() => setOpen((o) => !o)}
+            onClick={() => {
+              if (!editor.isFocused()) editor.focus();
+              setOpen((o) => !o);
+            }}
             {...buttonProps}
           />
         </div>
       </Popover.Target>
-      <Popover.Dropdown w={260} onMouseDown={(e) => e.preventDefault()} style={phone ? { maxWidth: 'calc(100vw - 24px)' } : undefined}>
+      <Popover.Dropdown w={260} onMouseDown={(e) => e.preventDefault()} onPointerDown={(e) => e.preventDefault()} style={phone ? { maxWidth: 'calc(100vw - 24px)' } : undefined}>
         <Stack gap={2}>
           <Text size="sm" fw={600} mb={2}>Layout</Text>
           {item('Move up', 'Move this block above the one before it', () => editor.moveBlocksUp())}

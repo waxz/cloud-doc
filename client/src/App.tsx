@@ -171,7 +171,7 @@ export function App() {
       return (
         <>
           {banner}
-          <Shell me={me} workspace={workspace} pageId={route.pageId} commentId={route.commentId} dark={dark} onMeChanged={loadMe} onSignOut={signOut} onError={onError} />
+          <Shell me={me} workspace={workspace} pageId={route.pageId} projectId={route.projectId} commentId={route.commentId} dark={dark} onMeChanged={loadMe} onSignOut={signOut} onError={onError} />
         </>
       );
     }
@@ -230,7 +230,7 @@ function FirstWorkspace({
                   <Title order={4}>No workspace yet</Title>
                 </div>
               </Group>
-              <Button variant="subtle" size="compact-xs" color="gray" onClick={onSignOut}>
+              <Button variant="default" size="compact-xs" onClick={onSignOut}>
                 Sign out
               </Button>
             </Group>
@@ -258,7 +258,7 @@ function FirstWorkspace({
                 <Title order={3}>Create a workspace</Title>
               </div>
             </Group>
-            <Button variant="subtle" size="compact-xs" color="gray" onClick={onSignOut}>
+            <Button variant="default" size="compact-xs" onClick={onSignOut}>
               Sign out
             </Button>
           </Group>

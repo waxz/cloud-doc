@@ -1,10 +1,12 @@
 import { ActionIcon, Button, Checkbox, Group, Loader, Menu, Modal, Select, Stack, Text } from '@mantine/core';
+import { useMediaQuery } from '@mantine/hooks';
 import {
   IconChevronRight,
   IconCopy,
   IconDots,
   IconFileText,
   IconLink,
+  IconLinkPlus,
   IconPlus,
   IconTrash,
   IconArrowsMove,
@@ -16,7 +18,7 @@ import { startBackgroundTask } from './tasks';
 import { errorText } from './util';
 
 type Zone = 'before' | 'inside' | 'after';
-type TransferMode = 'move' | 'copy';
+type TransferMode = 'move' | 'copy' | 'link';
 
 interface Props {
   workspaceId: string;
@@ -28,11 +30,12 @@ interface Props {
   canEdit: boolean;
   activeId?: string;
   linkFor: (pageId: string) => string;
-  onOpen: (id: string) => void;
+  onOpen: (id: string, keepSearch?: boolean, targetWorkspaceId?: string | null) => void;
   onCreate: (parentId: string | null) => void;
   onDelete: (page: Page) => void;
   onMove: (page: Page, parentId: string | null, position?: number, projectId?: string, workspaceId?: string) => Promise<void> | void;
   onCopy: (page: Page, target: { workspaceId: string; projectId: string; parentId: string | null; includeSubpages: boolean }) => Promise<void> | void;
+  onLink: (page: Page, target: { workspaceId: string; projectId: string; parentId: string | null }) => Promise<void> | void;
   onUpload: (page: Page) => void;
   /** Called with the pages that are unfolded but whose children haven't been loaded (a big workspace loads its tree a level at a time). */
   onNeedChildren?: (ids: string[]) => void;
@@ -90,9 +93,11 @@ export function PageTree({
   onDelete,
   onMove,
   onCopy,
+  onLink,
   onUpload,
   onNeedChildren,
 }: Props) {
+  const phone = useMediaQuery('(max-width: 48em)');
   const [open, setOpen] = useExpanded(projectId);
   const [drag, setDrag] = useState<string | null>(null);
   const [over, setOver] = useState<{ id: string; zone: Zone } | null>(null);
@@ -168,15 +173,18 @@ export function PageTree({
       const kids = children.get(p.id) ?? [];
       const expandable = kids.length > 0 || !!p.has_children;
       const isOpen = open.has(p.id);
-      const cls = ['tree-row', p.id === activeId && 'active', menuId === p.id && 'menu-open', p.id === drag && 'dragging', over?.id === p.id && `drop-${over.zone}`]
+      const isLinked = !!p.link_page_id;
+      const openTargetId = p.link_page_id ?? p.id;
+      const isActive = p.id === activeId || (!!p.link_page_id && p.link_page_id === activeId);
+      const cls = ['tree-row', isActive && 'active', menuId === p.id && 'menu-open', p.id === drag && 'dragging', over?.id === p.id && `drop-${over.zone}`]
         .filter(Boolean)
         .join(' ');
       return (
-        <div key={p.id} role="treeitem" aria-expanded={expandable ? isOpen : undefined} aria-selected={p.id === activeId}>
+        <div key={p.id} role="treeitem" aria-expanded={expandable ? isOpen : undefined} aria-selected={isActive}>
           <div
             className={cls}
             style={{ paddingLeft: 4 + depth * 16 }}
-            onClick={() => onOpen(p.id)}
+            onClick={() => onOpen(openTargetId, false, p.link_workspace_id)}
             draggable={canEdit}
             onDragStart={(e) => {
               setDrag(p.id);
@@ -200,31 +208,36 @@ export function PageTree({
               onClick={(e) => (e.stopPropagation(), expandable && toggle(p.id))}
               tabIndex={expandable ? 0 : -1}
             >
-              <IconChevronRight size={14} />
+              <IconChevronRight size={phone ? 16 : 14} />
             </button>
             <span className="tree-icon">{p.icon || <IconFileText size={16} stroke={1.6} />}</span>
             <span className="tree-title">{p.title || 'Untitled'}</span>
+            {isLinked && (
+              <span className="tree-link-badge" title="Linked note">
+                <IconLink size={12} />
+              </span>
+            )}
             {(canEdit || workspaces.length > 0) && (
               <span className="tree-actions" onClick={(e) => e.stopPropagation()}>
                 <Menu
                   position="bottom-end"
                   withinPortal
-                  width={190}
+                  width={200}
                   opened={menuId === p.id}
                   onChange={(next) => setMenuId((cur) => (next ? p.id : cur === p.id ? null : cur))}
                 >
                   <Menu.Target>
-                    <ActionIcon size="sm" variant="subtle" color="gray" aria-label={`Actions for ${p.title || 'Untitled'}`}>
-                      <IconDots size={15} />
+                    <ActionIcon size={phone ? 'lg' : 'md'} variant="default" aria-label={`Actions for ${p.title || 'Untitled'}`}>
+                      <IconDots size={phone ? 18 : 16} />
                     </ActionIcon>
                   </Menu.Target>
                   <Menu.Dropdown>
-                    {canEdit && (
+                    {canEdit && !isLinked && (
                       <Menu.Item leftSection={<IconPlus size={15} />} onClick={() => (onCreate(p.id), toggle(p.id))}>
                         Add subpage
                       </Menu.Item>
                     )}
-                    {canEdit && (
+                    {canEdit && !isLinked && (
                       <Menu.Item leftSection={<IconUpload size={15} />} onClick={() => onUpload(p)}>
                         Upload file…
                       </Menu.Item>
@@ -237,29 +250,31 @@ export function PageTree({
                     <Menu.Item leftSection={<IconCopy size={15} />} onClick={() => setTransfer({ page: p, mode: 'copy' })}>
                       Copy to…
                     </Menu.Item>
+                    <Menu.Item leftSection={<IconLinkPlus size={15} />} onClick={() => setTransfer({ page: p, mode: 'link' })}>
+                      Link to…
+                    </Menu.Item>
                     <Menu.Item leftSection={<IconLink size={15} />} onClick={() => copyLink(p)}>
                       Copy link
                     </Menu.Item>
                     {canEdit && <Menu.Divider />}
                     {canEdit && (
                       <Menu.Item color="red" leftSection={<IconTrash size={15} />} onClick={() => onDelete(p)}>
-                        Delete
+                        {isLinked ? 'Remove link' : 'Delete'}
                       </Menu.Item>
                     )}
                   </Menu.Dropdown>
                 </Menu>
-                {canEdit && (
+                {canEdit && !isLinked && (
                   <ActionIcon
-                    size="sm"
-                    variant="subtle"
-                    color="gray"
+                    size={phone ? 'lg' : 'md'}
+                    variant="default"
                     aria-label={`Add subpage to ${p.title || 'Untitled'}`}
                     onClick={() => {
                       onCreate(p.id);
                       if (!isOpen) toggle(p.id);
                     }}
                   >
-                    <IconPlus size={15} />
+                    <IconPlus size={phone ? 18 : 16} />
                   </ActionIcon>
                 )}
               </span>
@@ -290,8 +305,10 @@ export function PageTree({
           if (!transfer) return;
           if (transfer.mode === 'move') {
             await onMove(transfer.page, parentId, undefined, targetPid, targetWid);
-          } else {
+          } else if (transfer.mode === 'copy') {
             await onCopy(transfer.page, { workspaceId: targetWid, projectId: targetPid, parentId, includeSubpages });
+          } else {
+            await onLink(transfer.page, { workspaceId: targetWid, projectId: targetPid, parentId });
           }
         }}
       />
@@ -411,6 +428,10 @@ function TransferPageDialog({
     targetPid === page.project_id &&
     (targetParent || null) === (page.parent_id ?? null);
 
+  const actionVerb = mode === 'move' ? 'Move' : mode === 'copy' ? 'Copy' : 'Link';
+  const progressVerb = mode === 'move' ? 'Moving' : mode === 'copy' ? 'Copying' : 'Linking';
+  const doneVerb = mode === 'move' ? 'Moved' : mode === 'copy' ? 'Copied' : 'Linked';
+
   const submit = () => {
     if (!page || !targetPid) return;
     const label = page.title || 'Untitled';
@@ -422,19 +443,24 @@ function TransferPageDialog({
     };
     onClose();
     void startBackgroundTask(
-      `${mode === 'move' ? 'Moving' : 'Copying'} “${label}”`,
+      `${progressVerb} “${label}”`,
       async ({ update }) => {
-        update({ detail: 'Transferring article and attachments…', progress: 35 });
+        update({ detail: mode === 'link' ? 'Creating linked shortcut…' : 'Transferring article and attachments…', progress: 35 });
         await onSubmit(payload);
-        return `${mode === 'move' ? 'Moved' : 'Copied'} “${label}”`;
+        return `${doneVerb} “${label}”`;
       },
-      { detail: 'Starting transfer…', progress: 15 }
+      { detail: 'Starting…', progress: 15 }
     ).catch(() => undefined);
   };
 
   return (
-    <Modal opened={!!page} onClose={onClose} title={`${mode === 'move' ? 'Move' : 'Copy'} "${page?.title || 'Untitled'}"`}>
+    <Modal opened={!!page} onClose={onClose} title={`${actionVerb} "${page?.title || 'Untitled'}"`}>
       <Stack>
+        {mode === 'link' && (
+          <Text size="xs" c="dimmed">
+            Creates a linked shortcut under the chosen project or note so all edits stay synchronized.
+          </Text>
+        )}
         <Select
           label="Workspace"
           data={workspaces.map((w) => ({ value: w.id, label: w.displayName || w.name }))}
@@ -507,7 +533,7 @@ function TransferPageDialog({
           </Text>
         )}
         <Button onClick={submit} loading={busy} disabled={!targetPid || editableProjects.length === 0 || loadingTree || unchangedMove}>
-          {mode === 'move' ? 'Move' : 'Copy'}
+          {actionVerb}
         </Button>
       </Stack>
     </Modal>

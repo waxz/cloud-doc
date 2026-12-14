@@ -3,7 +3,7 @@ import { filterSuggestionItems } from '@blocknote/core/extensions';
 import { ActionIcon, Badge, Button, Collapse, Group, Menu, Paper, Popover, Select, Stack, Text, Textarea, TextInput, Tooltip, UnstyledButton } from '@mantine/core';
 import { getDefaultReactSlashMenuItems, SuggestionMenuController, useCreateBlockNote } from '@blocknote/react';
 import { BlockNoteView } from '@blocknote/mantine';
-import { IconAt, IconCheck, IconChevronDown, IconChevronRight, IconLink, IconMessageCircle, IconRotate, IconPalette, IconSearch, IconTrash, IconX } from '@tabler/icons-react';
+import { IconAt, IconCheck, IconChevronDown, IconChevronRight, IconDots, IconLink, IconMessageCircle, IconRotate, IconPalette, IconSearch, IconTrash, IconX } from '@tabler/icons-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, atLeast, type Comment, type RegisteredMember, type Role, type User } from './api';
 import { COMMENT_COLORS, HIGHLIGHT_SHAPES, schema } from './blocks';
@@ -92,8 +92,8 @@ function MentionButton({ members, meId, onPick }: { members: RegisteredMember[];
     <Popover opened={open} onChange={(v) => { setOpen(v); if (!v) setQ(''); }} position="bottom-start" withinPortal zIndex={420} shadow="md" width={240}>
       <Popover.Target>
         <Tooltip label="Mention someone (@)" openDelay={350}>
-          <ActionIcon variant="subtle" color="gray" size="sm" aria-label="Mention someone" onMouseDown={(e) => e.preventDefault()} onClick={() => setOpen((v) => !v)}>
-            <IconAt size={15} />
+          <ActionIcon variant="default" size="md" aria-label="Mention someone" onMouseDown={(e) => e.preventDefault()} onClick={() => setOpen((v) => !v)}>
+            <IconAt size={16} />
           </ActionIcon>
         </Tooltip>
       </Popover.Target>
@@ -384,7 +384,7 @@ export function CommentsPanel({ mode, pageId, role, me, dark = false, editor, re
                 {quoteAnchor?.page !== undefined && <Text span size="xs" c="dimmed" fw={600}>p.{quoteAnchor.page} · </Text>}
                 <span className={quoteShape ? `quote-${quoteShape}` : undefined}>{quote}</span>
               </Text>
-              <ActionIcon size="xs" variant="subtle" color="gray" aria-label="Remove quote" onClick={() => { setQuote(''); setQuoteAnchor(undefined); setQuoteColor(undefined); setQuoteShape(undefined); }}><IconX size={12} /></ActionIcon>
+              <ActionIcon size="sm" variant="default" aria-label="Remove quote" onClick={() => { setQuote(''); setQuoteAnchor(undefined); setQuoteColor(undefined); setQuoteShape(undefined); }}><IconX size={14} /></ActionIcon>
             </div>
           )}
           {mode === 'highlights' && quote && (
@@ -401,9 +401,9 @@ export function CommentsPanel({ mode, pageId, role, me, dark = false, editor, re
             <Group gap={4} wrap="nowrap" style={{ minWidth: 0 }}>
               <MentionButton members={members} meId={me?.id} onPick={(m) => { commentEditor.focus(); commentEditor.insertInlineContent(`${formatMention(m)} `); }} />
               <EmojiButton onPick={(emoji) => { commentEditor.focus(); commentEditor.insertInlineContent(emoji); }} />
-              <Text size="xs" c="dimmed" truncate="end">Ctrl+Enter to send · @ mention · : emoji</Text>
+              <Text size="xs" c="dimmed" truncate="end" className="composer-kbd-hint">Ctrl+Enter to send · @ mention · : emoji</Text>
             </Group>
-            <Button size="compact-sm" radius="xl" disabled={!draft.trim() || posting} loading={posting} onClick={post}>
+            <Button size="sm" radius="xl" disabled={!draft.trim() || posting} loading={posting} onClick={post}>
               {mode === 'highlights' && quote ? 'Save note' : mode === 'highlights' ? 'Comment' : 'Post'}
             </Button>
           </Group>
@@ -530,8 +530,8 @@ function ReplyComposer({ pageId, threadId, parentId, me, dark = false, run, memb
           <EmojiButton onPick={(emoji) => { editor.focus(); editor.insertInlineContent(emoji); }} />
         </Group>
         <Group gap={6}>
-          <Button size="compact-xs" variant="subtle" color="gray" radius="xl" onClick={onDone}>Cancel</Button>
-          <Button size="compact-xs" radius="xl" disabled={!text.trim() || sending} loading={sending} onClick={send}>Reply</Button>
+          <Button size="xs" variant="default" radius="xl" onClick={onDone}>Cancel</Button>
+          <Button size="xs" radius="xl" disabled={!text.trim() || sending} loading={sending} onClick={send}>Reply</Button>
         </Group>
       </Group>
     </div>
@@ -614,7 +614,7 @@ export function Thread({ root, replies, focused, me, role, dark = false, run, pa
           <Group gap={2} wrap="nowrap" className="thread-actions" onClick={(e) => e.stopPropagation()}>
             {canDeleteThread && root.quote && (
               <Popover position="bottom-end" withinPortal shadow="md">
-                <Popover.Target><ActionIcon size="xs" variant="subtle" color="gray" aria-label="Change highlight style"><IconPalette size={14} /></ActionIcon></Popover.Target>
+                <Popover.Target><ActionIcon size="sm" variant="default" aria-label="Change highlight style"><IconPalette size={15} /></ActionIcon></Popover.Target>
                 <Popover.Dropdown p={6}>
                   <div className="selection-highlight-toolbar" style={{ position: 'static', boxShadow: 'none', border: 0, padding: 0 }}>
                     <div className="selection-shape-buttons" role="toolbar" aria-label="Highlight shape">
@@ -639,7 +639,7 @@ export function Thread({ root, replies, focused, me, role, dark = false, run, pa
                 </Popover.Dropdown>
               </Popover>
             )}
-            {canDeleteThread && <ActionIcon size="xs" variant="subtle" color="gray" aria-label="Delete thread" onClick={() => { if (window.confirm('Delete this whole thread and its replies?')) run(() => api.deleteComment(root.id)); }}><IconTrash size={14} /></ActionIcon>}
+            {canDeleteThread && <ActionIcon size="sm" variant="light" color="red" aria-label="Delete thread" onClick={() => { if (window.confirm('Delete this whole thread and its replies?')) run(() => api.deleteComment(root.id)); }}><IconTrash size={15} /></ActionIcon>}
           </Group>
         </Group>
       )}
@@ -742,7 +742,7 @@ function CommentItem({ c, me, role, run, members, token, onToken }: {
           )}
           <Text size="xs" fw={600} truncate="end">{c.author_name} <Text span size="xs" c="dimmed" fw={400}>{timeAgo(c.created_at)}{c.edited_at ? ' · edited' : ''}</Text></Text>
         </Group>
-        {(mine || canDelete) && <Menu position="bottom-end" withinPortal><Menu.Target><ActionIcon variant="subtle" size="xs" color="gray" aria-label="Comment actions">⋯</ActionIcon></Menu.Target><Menu.Dropdown>
+        {(mine || canDelete) && <Menu position="bottom-end" withinPortal><Menu.Target><ActionIcon variant="default" size="sm" aria-label="Comment actions"><IconDots size={16} /></ActionIcon></Menu.Target><Menu.Dropdown>
           {mine && <Menu.Item onClick={() => setEditing(true)}>Edit</Menu.Item>}
           {canDelete && <Menu.Item color="red" onClick={() => { if (window.confirm(c.id === c.thread_id ? 'Delete this whole thread and its replies?' : 'Delete this comment and the replies to it?')) run(() => api.deleteComment(c.id)); }}>{c.id === c.thread_id ? 'Delete thread' : 'Delete'}</Menu.Item>}
         </Menu.Dropdown></Menu>}
@@ -769,8 +769,8 @@ function CommentItem({ c, me, role, run, members, token, onToken }: {
             <EmojiButton onPick={(emoji) => insertInEdit(emoji)} />
           </Group>
           <Group gap={6}>
-            <Button size="compact-xs" disabled={!body.trim()} onClick={() => run(async () => { const trimmed = body.trim(); await api.editComment(c.id, trimmed, liveMentions(trimmed, [], members)); setEditing(false); setAtQuery(null); })}>Save</Button>
-            <Button size="compact-xs" variant="subtle" onClick={() => { setEditing(false); setBody(c.body); setAtQuery(null); }}>Cancel</Button>
+            <Button size="xs" disabled={!body.trim()} onClick={() => run(async () => { const trimmed = body.trim(); await api.editComment(c.id, trimmed, liveMentions(trimmed, [], members)); setEditing(false); setAtQuery(null); })}>Save</Button>
+            <Button size="xs" variant="default" onClick={() => { setEditing(false); setBody(c.body); setAtQuery(null); }}>Cancel</Button>
           </Group>
         </Group>
       </> : (

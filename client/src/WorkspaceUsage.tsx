@@ -1,4 +1,4 @@
-import { Badge, Button, Divider, Group, NumberInput, Progress, Stack, Text } from '@mantine/core';
+import { Badge, Button, Divider, Group, NumberInput, Progress, SimpleGrid, Stack, Text } from '@mantine/core';
 import { useCallback, useEffect, useState } from 'react';
 import { api, type User, type WorkspaceUsage as Usage } from './api';
 import { errorText, formatBytes } from './util';
@@ -68,13 +68,17 @@ export function WorkspaceUsage({ workspaceId, me, onError }: { workspaceId: stri
             }
           }}
         >
-          <Group align="end" wrap="wrap">
-            <NumberInput label="Storage limit (MB)" description="Files and history. Empty = none" min={0} decimalScale={2} value={storageMb} onChange={setStorageMb} w={190} />
-            <NumberInput label="Page limit" description="Empty = none" min={0} allowDecimal={false} value={pages} onChange={setPages} w={150} />
-            <NumberInput label="Comment limit" description="Empty = none" min={0} allowDecimal={false} value={comments} onChange={setComments} w={150} />
-            <Button type="submit" size="sm">Save limits</Button>
-            {note && <Text size="sm" c="teal">{note}</Text>}
-          </Group>
+          <Stack gap="xs">
+            <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="xs">
+              <NumberInput label="Storage limit (MB)" description="Files and history. Empty = none" min={0} decimalScale={2} value={storageMb} onChange={setStorageMb} />
+              <NumberInput label="Page limit" description="Empty = none" min={0} allowDecimal={false} value={pages} onChange={setPages} />
+              <NumberInput label="Comment limit" description="Empty = none" min={0} allowDecimal={false} value={comments} onChange={setComments} />
+            </SimpleGrid>
+            <Group gap="sm">
+              <Button type="submit" size="sm">Save limits</Button>
+              {note && <Text size="sm" c="teal">{note}</Text>}
+            </Group>
+          </Stack>
         </form>
       ) : (
         <Text size="xs" c="dimmed">Limits are set by this server's admin.</Text>

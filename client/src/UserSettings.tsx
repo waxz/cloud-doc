@@ -174,7 +174,7 @@ function Profile({ settings, onSaved, onError }: { settings: Settings; onSaved: 
             {settings.user.avatar && (
               <Button
                 size="xs"
-                variant="subtle"
+                variant="light"
                 color="red"
                 leftSection={<IconTrash size={14} />}
                 disabled={avatarBusy}
@@ -304,7 +304,7 @@ function McpAccess({ onError }: { onError: (message: string) => void }) {
               {token.last_used_at ? ` · Last used ${new Date(token.last_used_at).toLocaleString()}` : ' · Not used yet'}
             </Text>
           </div>
-          <Button size="xs" color="red" variant="subtle" disabled={busy} onClick={() => void revoke(token.id)}>Revoke</Button>
+          <Button size="xs" color="red" variant="light" disabled={busy} onClick={() => void revoke(token.id)}>Revoke</Button>
         </Group>
       ))}
     </Stack>

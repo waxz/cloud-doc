@@ -1,7 +1,8 @@
 import { ActionIcon, Anchor, Button, FileButton, Group, Stack, Text, TextInput, Tooltip } from '@mantine/core';
-import { IconCloudDownload, IconFile, IconFiles, IconFileTypePdf, IconMovie, IconMusic, IconPhoto, IconRowInsertBottom, IconTrash, IconUpload, IconX } from '@tabler/icons-react';
+import { IconCloudDownload, IconDownload, IconFile, IconFiles, IconFileTypePdf, IconMovie, IconMusic, IconPhoto, IconRowInsertBottom, IconTrash, IconUpload, IconX } from '@tabler/icons-react';
 import { useCallback, useEffect, useState } from 'react';
 import { api, atLeast, type FileInfo, type Role, type User } from './api';
+import { downloadHrefFor } from './blocks';
 import type { Editor } from './Editor';
 import { startBackgroundTask } from './tasks';
 import { blockTypeFor, deleteFileAsking, errorText, formatBytes, timeAgo } from './util';
@@ -139,8 +140,8 @@ export function FilesPanel({ pageId, role, me, editor, refreshKey, onError }: Pr
           <Button size="xs" loading={remoteBusy} disabled={!remoteUrl.trim()} onClick={fetchRemote}>
             Save
           </Button>
-          <ActionIcon size="sm" variant="subtle" color="gray" aria-label="Close URL input" onClick={() => setRemoteOpen(false)}>
-            <IconX size={14} />
+          <ActionIcon size="md" variant="default" aria-label="Close URL input" onClick={() => setRemoteOpen(false)}>
+            <IconX size={16} />
           </ActionIcon>
         </Group>
       )}
@@ -154,23 +155,31 @@ export function FilesPanel({ pageId, role, me, editor, refreshKey, onError }: Pr
         </div>
       )}
       {files?.map((f) => {
-        const Icon = ICON[blockTypeFor(f.mime)];
+        const blockType = blockTypeFor(f.mime);
+        const renderable = blockType === 'image' || blockType === 'pdf';
+        const Icon = ICON[blockType];
+        const hrefUrl = renderable ? f.url : downloadHrefFor(f.url);
         return (
           <Group key={f.id} gap="sm" wrap="nowrap" className="file-row">
             <div className="file-icon-box">
               <Icon size={18} stroke={1.6} />
             </div>
             <div style={{ flex: 1, minWidth: 0 }}>
-              <Anchor href={f.url} target="_blank" size="sm" fw={500} truncate="end" display="block">
+              <Anchor href={hrefUrl} target={renderable ? '_blank' : undefined} download={renderable ? undefined : f.name} size="sm" fw={500} truncate="end" display="block">
                 {f.name}
               </Anchor>
               <Text size="xs" c="dimmed">
                 {formatBytes(f.size)} · {timeAgo(f.created_at)}
               </Text>
             </div>
+            <Tooltip label={renderable ? 'Download file' : 'Download'}>
+              <ActionIcon component="a" href={downloadHrefFor(f.url)} download={f.name} variant="default" aria-label={`Download ${f.name}`}>
+                <IconDownload size={16} />
+              </ActionIcon>
+            </Tooltip>
             {canEdit && editor && (
               <Tooltip label="Add to the page">
-                <ActionIcon variant="subtle" color="gray" onClick={() => insertFile(editor, f, pageId, canComment)} aria-label={`Add ${f.name} to the page`}>
+                <ActionIcon variant="default" onClick={() => insertFile(editor, f, pageId, canComment)} aria-label={`Add ${f.name} to the page`}>
                   <IconRowInsertBottom size={16} />
                 </ActionIcon>
               </Tooltip>
@@ -178,7 +187,7 @@ export function FilesPanel({ pageId, role, me, editor, refreshKey, onError }: Pr
             {canEdit && (f.owner_id === me?.id || atLeast(role, 'admin')) && (
               <Tooltip label="Delete file">
                 <ActionIcon
-                  variant="subtle"
+                  variant="light"
                   color="red"
                   aria-label={`Delete ${f.name}`}
                   onClick={async () => {
