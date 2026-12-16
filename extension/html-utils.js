@@ -35,6 +35,258 @@ export function isHtmlComment(c) {
   return Boolean(c?.quote_pdf_url && !c?.quote_page && c?.quote_start !== null && c?.quote_end !== null);
 }
 
+const CSS_URL_RE = /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi;
+const URL_ATTRS = ['src', 'href', 'poster', 'data', 'xlink:href', 'action'];
+const LAZY_SRC_ATTRS = ['data-src', 'data-original', 'data-lazy-src', 'data-actualsrc', 'data-hi-res-src', 'data-url'];
+const PLACEHOLDER_IMG_RE = /\/(?:blank|spacer|pixel|loading|spinner|grey|gray|placeholder)\.(?:gif|png|jpe?g|webp|svg)(?:$|[?#])/i;
+const MEDIA_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|svg|bmp|ico|mp4|m4v|webm|ogv|mov|mp3|wav|ogg|oga|m4a|aac|flac)(?:$|[?#])/i;
+
+function isSkippableUrl(val) {
+  return !val || /^(?:data:|blob:|mailto:|tel:|#|about:|\/api\/files\/)/i.test(val);
+}
+
+function isDangerousUrl(val) {
+  return /^(?:javascript|vbscript|data:\s*text\/html):/i.test(val);
+}
+
+function isPlaceholderImageSrc(cur) {
+  if (!cur) return true;
+  if (/^data:image\/(?:gif|svg\+xml)/i.test(cur) && cur.length < 300) return true;
+  return PLACEHOLDER_IMG_RE.test(cur);
+}
+
+export function resolveUrlAgainstBase(raw, baseUrl) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed || isSkippableUrl(trimmed)) return trimmed;
+  if (isDangerousUrl(trimmed)) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith('//') && /^https?:/i.test(baseUrl)) {
+    try {
+      return `${new URL(baseUrl).protocol}${trimmed}`;
+    } catch {
+      return trimmed;
+    }
+  }
+  if (!baseUrl) return trimmed;
+  try {
+    return new URL(trimmed, baseUrl).href;
+  } catch {
+    return trimmed;
+  }
+}
+
+function mapSrcsetUrls(raw, mapper) {
+  if (!raw || /^\s*data:/i.test(raw)) return raw;
+  return raw
+    .split(',')
+    .map((part) => {
+      const m = /^(\s*)(\S+)([\s\S]*)$/.exec(part);
+      if (!m) return part;
+      const [, lead, urlPart, tail] = m;
+      const next = mapper(urlPart);
+      return `${lead}${next || urlPart}${tail}`;
+    })
+    .join(',');
+}
+
+function mapCssUrls(cssText, mapper) {
+  CSS_URL_RE.lastIndex = 0;
+  return String(cssText || '').replace(CSS_URL_RE, (whole, quote, inner) => {
+    const val = inner.trim();
+    if (!val || /^(?:data:|blob:|#)/i.test(val)) return whole;
+    const next = mapper(val);
+    return next && next !== val ? `url(${quote}${next}${quote})` : whole;
+  });
+}
+
+export function resolveHtmlBaseUrl(doc, fallbackSourceUrl = '') {
+  const baseHref = doc.querySelector('base[href]')?.getAttribute('href')?.trim() || '';
+  if (/^https?:\/\//i.test(baseHref)) return baseHref;
+  const src = String(fallbackSourceUrl || '').trim();
+  return /^https?:\/\//i.test(src) ? src : '';
+}
+
+/**
+ * Rewrites relative HTML/CSS URLs using `<base href>` or `sourceUrl`, promotes lazy images,
+ * sets `target="_blank"` on links, and strips `<base>` so CSP `base-uri 'self'` never blocks URLs.
+ */
+export function fixHtmlDocumentInPlace(doc, sourceUrl = '', options = {}) {
+  const baseUrl = resolveHtmlBaseUrl(doc, sourceUrl);
+  const fixLazy = options.fixLazy !== false;
+  let fixedCount = 0;
+
+  for (const baseEl of [...doc.querySelectorAll('base')]) {
+    baseEl.remove();
+    fixedCount++;
+  }
+
+  const resolveMapper = (val) => resolveUrlAgainstBase(val, baseUrl);
+
+  for (const el of doc.querySelectorAll('*')) {
+    if (fixLazy && (el.tagName === 'IMG' || el.tagName === 'SOURCE' || el.tagName === 'VIDEO' || el.tagName === 'AUDIO')) {
+      const curSrc = (el.getAttribute('src') || '').trim();
+      if (isPlaceholderImageSrc(curSrc)) {
+        for (const lazyAttr of LAZY_SRC_ATTRS) {
+          const lazyVal = (el.getAttribute(lazyAttr) || '').trim();
+          if (lazyVal && !isDangerousUrl(lazyVal)) {
+            const abs = resolveMapper(lazyVal);
+            if (abs && abs !== curSrc) {
+              el.setAttribute('src', abs);
+              fixedCount++;
+              break;
+            }
+          }
+        }
+      }
+      const curSrcset = (el.getAttribute('srcset') || '').trim();
+      const lazySrcset = (el.getAttribute('data-srcset') || '').trim();
+      if (!curSrcset && lazySrcset) {
+        el.setAttribute('srcset', mapSrcsetUrls(lazySrcset, resolveMapper));
+        fixedCount++;
+      }
+    }
+
+    for (const attrName of URL_ATTRS) {
+      if (!el.hasAttribute(attrName)) continue;
+      const raw = el.getAttribute(attrName) || '';
+      const resolved = resolveMapper(raw);
+      if (resolved !== raw) {
+        if (resolved === '') el.removeAttribute(attrName);
+        else el.setAttribute(attrName, resolved);
+        fixedCount++;
+      }
+    }
+
+    if (el.hasAttribute('srcset')) {
+      const raw = el.getAttribute('srcset') || '';
+      const next = mapSrcsetUrls(raw, resolveMapper);
+      if (next !== raw) {
+        el.setAttribute('srcset', next);
+        fixedCount++;
+      }
+    }
+
+    if (el.hasAttribute('style')) {
+      const rawStyle = el.getAttribute('style') || '';
+      const nextStyle = mapCssUrls(rawStyle, resolveMapper);
+      if (nextStyle !== rawStyle) {
+        el.setAttribute('style', nextStyle);
+        fixedCount++;
+      }
+    }
+
+    if (el.tagName === 'A' && el.hasAttribute('href')) {
+      const hrefVal = (el.getAttribute('href') || '').trim();
+      if (hrefVal && !hrefVal.startsWith('#') && !el.getAttribute('target')) {
+        el.setAttribute('target', '_blank');
+        el.setAttribute('rel', 'noopener noreferrer');
+      }
+    }
+  }
+
+  for (const styleEl of doc.querySelectorAll('style')) {
+    const rawCss = styleEl.textContent || '';
+    const nextCss = mapCssUrls(rawCss, resolveMapper);
+    if (nextCss !== rawCss) {
+      styleEl.textContent = nextCss;
+      fixedCount++;
+    }
+  }
+
+  return fixedCount;
+}
+
+export function fixHtmlBaseAndUrls(rawHtml, sourceUrl = '') {
+  const parsed = new DOMParser().parseFromString(String(rawHtml || ''), 'text/html');
+  const fixedCount = fixHtmlDocumentInPlace(parsed, sourceUrl, { fixLazy: true });
+  return { html: `<!doctype html>\n${parsed.documentElement.outerHTML}`, fixedCount };
+}
+
+export function collectHtmlMediaUrls(rawHtml, sourceUrl = '', limit = 100) {
+  const parsed = new DOMParser().parseFromString(String(rawHtml || ''), 'text/html');
+  fixHtmlDocumentInPlace(parsed, sourceUrl, { fixLazy: true });
+  const seen = new Set();
+  const addUrl = (candidate) => {
+    const clean = String(candidate || '').trim();
+    if (!/^https?:\/\//i.test(clean) || seen.has(clean)) return;
+    if (seen.size < limit) seen.add(clean);
+  };
+
+  for (const el of parsed.querySelectorAll('img, audio, video, source, track')) {
+    const src = el.getAttribute('src');
+    if (src) addUrl(src);
+    const poster = el.getAttribute('poster');
+    if (poster) addUrl(poster);
+    const srcset = el.getAttribute('srcset');
+    if (srcset) mapSrcsetUrls(srcset, (u) => { addUrl(u); return u; });
+  }
+  for (const el of parsed.querySelectorAll('image')) {
+    const href = el.getAttribute('href') || el.getAttribute('xlink:href');
+    if (href) addUrl(href);
+  }
+  for (const el of parsed.querySelectorAll('[style]')) {
+    mapCssUrls(el.getAttribute('style') || '', (u) => {
+      if (MEDIA_EXT_RE.test(u) || el.tagName === 'DIV' || el.tagName === 'SECTION' || el.tagName === 'SPAN' || el.tagName === 'BODY') {
+        addUrl(u);
+      }
+      return u;
+    });
+  }
+  for (const styleEl of parsed.querySelectorAll('style')) {
+    mapCssUrls(styleEl.textContent || '', (u) => {
+      if (MEDIA_EXT_RE.test(u)) addUrl(u);
+      return u;
+    });
+  }
+  return [...seen];
+}
+
+export function rewriteHtmlResourceUrls(rawHtml, urlMap, sourceUrl = '') {
+  if (!urlMap || !urlMap.size) return { html: rawHtml, replacedCount: 0 };
+  const parsed = new DOMParser().parseFromString(String(rawHtml || ''), 'text/html');
+  fixHtmlDocumentInPlace(parsed, sourceUrl, { fixLazy: true });
+  let replacedCount = 0;
+
+  const replaceFn = (val) => {
+    const mapped = urlMap.get(String(val || '').trim());
+    if (mapped) {
+      replacedCount++;
+      return mapped;
+    }
+    return val;
+  };
+
+  for (const el of parsed.querySelectorAll('*')) {
+    for (const attrName of ['src', 'poster', 'href', 'xlink:href']) {
+      if (!el.hasAttribute(attrName)) continue;
+      if ((attrName === 'href' || attrName === 'xlink:href') && el.tagName.toLowerCase() !== 'image') continue;
+      const raw = el.getAttribute(attrName) || '';
+      const mapped = urlMap.get(raw.trim());
+      if (mapped) {
+        el.setAttribute(attrName, mapped);
+        replacedCount++;
+      }
+    }
+    if (el.hasAttribute('srcset')) {
+      const raw = el.getAttribute('srcset') || '';
+      const next = mapSrcsetUrls(raw, replaceFn);
+      if (next !== raw) el.setAttribute('srcset', next);
+    }
+    if (el.hasAttribute('style')) {
+      const rawStyle = el.getAttribute('style') || '';
+      const nextStyle = mapCssUrls(rawStyle, replaceFn);
+      if (nextStyle !== rawStyle) el.setAttribute('style', nextStyle);
+    }
+  }
+  for (const styleEl of parsed.querySelectorAll('style')) {
+    const rawCss = styleEl.textContent || '';
+    const nextCss = mapCssUrls(rawCss, replaceFn);
+    if (nextCss !== rawCss) styleEl.textContent = nextCss;
+  }
+
+  return { html: `<!doctype html>\n${parsed.documentElement.outerHTML}`, replacedCount };
+}
+
 /** Strips active script vectors from HTML so it can be rendered safely inside a sandboxed viewer iframe. */
 export function sanitizeHtmlForViewer(rawHtml, sourceUrl = '') {
   const parsed = new DOMParser().parseFromString(String(rawHtml || ''), 'text/html');
@@ -47,21 +299,13 @@ export function sanitizeHtmlForViewer(rawHtml, sourceUrl = '') {
       const val = attr.value.trim();
       if (name.startsWith('on') || name === 'srcdoc') {
         el.removeAttribute(attr.name);
-      } else if ((name === 'href' || name === 'xlink:href' || name === 'src' || name === 'action' || name === 'formaction' || name === 'poster' || name === 'data') && /^(?:javascript|vbscript|data:\s*text\/html):/i.test(val)) {
+      } else if ((name === 'href' || name === 'xlink:href' || name === 'src' || name === 'action' || name === 'formaction' || name === 'poster' || name === 'data') && isDangerousUrl(val)) {
         el.removeAttribute(attr.name);
       }
     }
   }
   const head = parsed.head || parsed.documentElement.insertBefore(parsed.createElement('head'), parsed.documentElement.firstChild);
-  let base = head.querySelector('base');
-  if (!base) {
-    base = parsed.createElement('base');
-    if (sourceUrl && /^https?:\/\//i.test(sourceUrl)) base.setAttribute('href', sourceUrl);
-    base.setAttribute('target', '_blank');
-    head.insertBefore(base, head.firstChild);
-  } else if (!base.getAttribute('target')) {
-    base.setAttribute('target', '_blank');
-  }
+  fixHtmlDocumentInPlace(parsed, sourceUrl, { fixLazy: true });
   const csp = parsed.createElement('meta');
   csp.setAttribute('http-equiv', 'Content-Security-Policy');
   csp.setAttribute('content', "script-src 'none'; object-src 'none'; frame-src 'none';");
@@ -77,7 +321,7 @@ export function sanitizeHtmlForViewer(rawHtml, sourceUrl = '') {
   return `<!doctype html>\n${parsed.documentElement.outerHTML}`;
 }
 
-/** Clones documentElement and removes viewer-only mark wrappers and CSP/style injections before saving HTML. */
+/** Clones documentElement, restores localized `/api/files/` attributes, and removes viewer-only wrappers before saving HTML. */
 export function serializeCleanedHtml(doc) {
   const clone = doc.documentElement.cloneNode(true);
   for (const mark of [...clone.querySelectorAll('mark.cloud-doc-html-mark')]) {
@@ -86,6 +330,24 @@ export function serializeCleanedHtml(doc) {
     while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
     parent.removeChild(mark);
     parent.normalize();
+  }
+  for (const el of [...clone.querySelectorAll('[data-cloud-src], [data-cloud-poster], [data-cloud-srcset], [data-cloud-href]')]) {
+    if (el.hasAttribute('data-cloud-src')) {
+      el.setAttribute('src', el.getAttribute('data-cloud-src'));
+      el.removeAttribute('data-cloud-src');
+    }
+    if (el.hasAttribute('data-cloud-poster')) {
+      el.setAttribute('poster', el.getAttribute('data-cloud-poster'));
+      el.removeAttribute('data-cloud-poster');
+    }
+    if (el.hasAttribute('data-cloud-srcset')) {
+      el.setAttribute('srcset', el.getAttribute('data-cloud-srcset'));
+      el.removeAttribute('data-cloud-srcset');
+    }
+    if (el.hasAttribute('data-cloud-href')) {
+      el.setAttribute('href', el.getAttribute('data-cloud-href'));
+      el.removeAttribute('data-cloud-href');
+    }
   }
   for (const el of [...clone.querySelectorAll('meta[http-equiv="Content-Security-Policy"], meta[name="referrer"][content="no-referrer"], style[data-cloud-doc-marks="true"]')]) {
     el.remove();

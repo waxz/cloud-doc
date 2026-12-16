@@ -2065,24 +2065,26 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
   assert.ok(afterClipBody.data.content.includes('Example Bookmark'), 'bookmark title is indexed in page content');
   assert.ok(afterClipBody.data.content.includes('#reading'), 'bookmark keywords are indexed in page content');
 
-  // Verify bookmark link mark only covers the title and never leaks into #keywords
+  // Verify bookmark inserts a structured <bookmark> card element with separate title, url, keywords, and note
   const bmSnap = await extCall('GET', `/api/pages/${extPage.data.id}/snapshot`);
   assert.equal(bmSnap.status, 200);
   const bmDoc = new Y.Doc();
   Y.applyUpdate(bmDoc, bmSnap.data);
-  const bmDeltas = [];
-  const collectDeltas = (n) => {
+  const bookmarks = [];
+  const collectBookmarks = (n) => {
     for (const c of n.toArray()) {
-      if (c instanceof Y.XmlText) bmDeltas.push(...c.toDelta());
-      else if (c instanceof Y.XmlElement) collectDeltas(c);
+      if (c instanceof Y.XmlElement) {
+        if (c.nodeName === 'bookmark') bookmarks.push(c.getAttributes());
+        else collectBookmarks(c);
+      }
     }
   };
-  collectDeltas(bmDoc.getXmlFragment('document-store'));
+  collectBookmarks(bmDoc.getXmlFragment('document-store'));
   bmDoc.destroy();
-  const linkOp = bmDeltas.find((op) => op.attributes?.link?.href === 'https://example.com/bookmark-target');
-  assert.ok(linkOp, 'bookmark link op exists');
-  assert.equal(linkOp.insert, 'Example Bookmark', 'bookmark link caption must only be the title, not #keywords');
-  assert.ok(bmDeltas.some((op) => !op.attributes?.link && typeof op.insert === 'string' && op.insert.includes('#reading')), 'keywords sit outside the link mark');
+  const bmNode = bookmarks.find((b) => b.url === 'https://example.com/bookmark-target');
+  assert.ok(bmNode, 'bookmark card block exists');
+  assert.equal(bmNode.title, 'Example Bookmark', 'bookmark title excludes #keywords');
+  assert.ok(String(bmNode.keywords ?? '').includes('reading'), 'keywords stored in bookmark metadata');
 
   // Logout revokes the bearer token
   const out = await extCall('POST', '/api/auth/logout');

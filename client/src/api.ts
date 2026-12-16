@@ -770,8 +770,12 @@ export const api = {
   adminDeleteLink: (token: string) => call<void>('DELETE', `/api/admin/links/${enc(token)}`),
 
   files: (pageId: string) => call<FileInfo[]>('GET', `/api/pages/${pageId}/files`),
-  downloadRemoteFile: (pageId: string, url: string, name?: string) =>
-    call<FileInfo>('POST', `/api/pages/${pageId}/files/remote`, { url, ...(name ? { name } : {}) }),
+  downloadRemoteFile: (pageId: string, url: string, name?: string, referer?: string) =>
+    call<FileInfo>('POST', `/api/pages/${pageId}/files/remote`, {
+      url,
+      ...(name ? { name } : {}),
+      ...(referer ? { referer } : {}),
+    }),
   deleteFile: (fid: string, force = false) => call<void>('DELETE', `/api/files/${fid}${force ? '?force=1' : ''}`),
   async updateFileHtml(fid: string, html: string): Promise<FileInfo> {
     const res = await fetch(`/api/files/${enc(fid)}`, {

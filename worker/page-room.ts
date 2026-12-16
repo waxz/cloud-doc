@@ -9,7 +9,7 @@ import { HttpError, json, newId, readJson, str } from './http.js';
 import { storageClient, checkQuota, checkWorkspaceQuota, historyKey, maxPageBytes, pageDocKey, resolveStorage, storageById, workspaceOfPage, workspacePrimaryStorage, pastStorageLimit } from './storage.js';
 import { SYNC_DOC_COOLDOWN_MS, syncPageDocToStorage, syncWorkspaceManifest } from './sync-storage.js';
 import { syncFileRefs } from './files.js';
-import { extractDocumentData } from './graph.js';
+import { extractDocumentData, formatHashtags } from './graph.js';
 import { deriveId, fileIdsInText, rewriteDocument } from './rewrite.js';
 
 /** BlockNote keeps the document in this XML fragment; the title lives in `meta`. */
@@ -825,14 +825,14 @@ export class PageRoom extends YServer<Env> {
         let host = '';
         try { host = new URL(url).hostname; } catch { /* ignore */ }
         const dateStr = new Date().toISOString().slice(0, 10);
-        const tagStr = keywords.map((k) => `#${k}`).join(' ');
-        const suffix = [host && host !== title ? host : '', dateStr, tagStr, note].filter(Boolean).join(' · ');
         this.document.transact(() => {
-          const item = new Y.XmlElement('bulletListItem');
-          const text = new Y.XmlText();
-          text.insert(0, title, { link: { href: url } });
-          if (suffix) text.insert(title.length, ` — ${suffix}`, { link: null } as Record<string, unknown>);
-          item.insert(0, [text]);
+          const item = new Y.XmlElement('bookmark');
+          item.setAttribute('url', url);
+          item.setAttribute('title', title);
+          if (note) item.setAttribute('note', note);
+          if (keywords.length) item.setAttribute('keywords', keywords.join(', '));
+          if (host && host !== title) item.setAttribute('host', host);
+          item.setAttribute('savedAt', dateStr);
           appendBlockToFragment(this.document.getXmlFragment(FRAGMENT), item);
         });
         await this.persist(true);
@@ -1037,6 +1037,15 @@ export function fragmentText(node: Y.XmlFragment | Y.XmlElement | Y.XmlText): st
     return (node.toDelta() as { insert: unknown }[])
       .map((d) => (typeof d.insert === 'string' ? d.insert : ''))
       .join('');
+  }
+  if (node instanceof Y.XmlElement && node.nodeName === 'bookmark') {
+    const title = String(node.getAttribute('title') ?? '');
+    const url = String(node.getAttribute('url') ?? '');
+    const host = String(node.getAttribute('host') ?? '');
+    const savedAt = String(node.getAttribute('savedAt') ?? '');
+    const note = String(node.getAttribute('note') ?? '');
+    const tags = formatHashtags(node.getAttribute('keywords'));
+    return [title, url, host, savedAt, tags, note].filter(Boolean).join(' ');
   }
   const parts: string[] = [];
   for (const child of node.toArray()) {

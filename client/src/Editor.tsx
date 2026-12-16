@@ -23,9 +23,17 @@ import { ActionIcon, Alert, Avatar, Button, Checkbox, Group, Loader, Menu, Modal
 import { EmojiGrid } from './EmojiPicker';
 import { blocksToMarkdown, RichText } from './richText';
 import {
+  clipboardToMarkdownWithLatex,
+  hasRichSemanticHtml,
+  looksLikeMarkdownOrLatex,
+  parseHtmlWithMath,
+  parseMarkdownWithLatex,
+} from './markdownLatex';
+import {
   IconArrowBackUp,
   IconArrowForwardUp,
   IconBlockquote,
+  IconBookmark,
   IconClearFormatting,
   IconCloudDownload,
   IconCode,
@@ -246,6 +254,49 @@ function inlineWithMarkdownLinks(content: unknown): unknown {
     }
   }
   return changed ? out : content;
+}
+
+/** Returns true when a BlockNote block list contains display `latex` blocks or inline `latex-inline` spans. */
+function blocksContainLatex(blocks: any[]): boolean {
+  for (const b of blocks) {
+    if (!b) continue;
+    if (b.type === 'latex') return true;
+    if (Array.isArray(b.content) && b.content.some((c: { type?: string }) => c?.type === 'latex-inline')) return true;
+    if (Array.isArray(b.children) && blocksContainLatex(b.children)) return true;
+  }
+  return false;
+}
+
+/** Inserts parsed BlockNote blocks smoothly at the active cursor position (inline when appropriate). */
+function insertBlocksAtCursor(
+  editor: Editor,
+  current: { id: string; type: string; content?: unknown },
+  parsedBlocks: any[]
+): void {
+  if (!parsedBlocks.length) return;
+  const isEmptyPara =
+    current.type === 'paragraph' &&
+    (!Array.isArray(current.content) || current.content.length === 0 || (current.content.length === 1 && !(current.content[0] as { text?: string })?.text));
+  if (
+    !isEmptyPara &&
+    parsedBlocks.length === 1 &&
+    parsedBlocks[0]?.type === 'paragraph' &&
+    Array.isArray(parsedBlocks[0].content) &&
+    parsedBlocks[0].content.length > 0 &&
+    (!Array.isArray(parsedBlocks[0].children) || parsedBlocks[0].children.length === 0)
+  ) {
+    try {
+      editor.insertInlineContent(parsedBlocks[0].content);
+      return;
+    } catch {
+      /* fallback to block insert below */
+    }
+  }
+  if (isEmptyPara) {
+    editor.replaceBlocks([current.id], parsedBlocks);
+  } else {
+    editor.insertBlocks(parsedBlocks, current.id, 'after');
+  }
 }
 
 /** Converts pasted HTML anchors `<a href="...">desc</a>` into `[desc](url)` text for code blocks. */
@@ -744,10 +795,14 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
   const [peers, setPeers] = useState<Peer[]>([]);
   const [selectedMemberId, setSelectedMemberId] = useState<number | null>(null);
   const [overflowOpen, setOverflowOpen] = useState(false);
-  const [viewMode, setViewMode] = useState<'edit' | 'read'>(() => (takeCreatedPageForEdit(pageId) ? 'edit' : 'read'));
+  const [viewMode, setViewMode] = useState<'edit' | 'markdown' | 'read'>(() => (takeCreatedPageForEdit(pageId) ? 'edit' : 'read'));
   const [markdownOpen, setMarkdownOpen] = useState(false);
   const [markdownDraft, setMarkdownDraft] = useState('');
   const [markdownTab, setMarkdownTab] = useState<'edit' | 'preview'>('edit');
+  const [markdownModeText, setMarkdownModeText] = useState('');
+  const [markdownModeDirty, setMarkdownModeDirty] = useState(false);
+  const [markdownPaneView, setMarkdownPaneView] = useState<'split' | 'write' | 'preview'>('split');
+  const [markdownModeBusy, setMarkdownModeBusy] = useState(false);
   const [linkDraft, setLinkDraft] = useState<{ url: string; existingUrl: string; text: string; from: number; to: number } | null>(null);
   const [markdownBusy, setMarkdownBusy] = useState(false);
   const [highlightComments, setHighlightComments] = useState<Comment[]>([]);
@@ -1984,6 +2039,7 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
       });
     };
 
+    updateHighlights();
     schedule();
     timer = setTimeout(updateHighlights, 80);
     const observer = new MutationObserver(schedule);
@@ -2018,6 +2074,46 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
     [editable]
   );
 
+  const applyMarkdownToDocument = useCallback(
+    async (sourceMarkdown: string) => {
+      const parsed = await parseMarkdownWithLatex(editor as any, sourceMarkdown);
+      editor.replaceBlocks(
+        editor.document,
+        parsed.length ? parsed : [{ type: 'paragraph', content: '' } as any]
+      );
+    },
+    [editor]
+  );
+
+  const switchViewMode = useCallback(
+    async (nextMode: 'edit' | 'markdown' | 'read') => {
+      if (nextMode === viewMode) return;
+      if (nextMode === 'markdown') {
+        if (!canEdit || !synced) return;
+        setMarkdownModeText(blocksToMarkdown(editor.document as any));
+        setMarkdownModeDirty(false);
+        setMarkdownPaneView(phone ? 'write' : 'split');
+        setViewMode('markdown');
+        return;
+      }
+      if (viewMode === 'markdown' && markdownModeDirty && !markdownModeBusy) {
+        setMarkdownModeBusy(true);
+        try {
+          await applyMarkdownToDocument(markdownModeText);
+          setMarkdownModeDirty(false);
+        } catch (err) {
+          onError?.(errorText(err));
+          setMarkdownModeBusy(false);
+          return;
+        } finally {
+          setMarkdownModeBusy(false);
+        }
+      }
+      setViewMode(nextMode);
+    },
+    [viewMode, canEdit, synced, editor, phone, markdownModeDirty, markdownModeBusy, applyMarkdownToDocument, markdownModeText, onError]
+  );
+
   const phoneFloatingUIOptions = useMemo(
     () => (phone ? { useFloatingOptions: { placement: 'bottom-start' as const } } : undefined),
     [phone]
@@ -2030,8 +2126,28 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
       onClick={handleCitationClick}
       onMouseMove={handleKeywordHover}
       onMouseLeave={(e) => { e.currentTarget.style.cursor = ''; }}
+      onCopyCapture={(event) => {
+        if (viewMode === 'markdown') return;
+        const active = document.activeElement;
+        if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) return;
+        let selected: { blocks?: any[] } | undefined;
+        try {
+          selected = editor.getSelection() as { blocks?: any[] } | undefined;
+        } catch {
+          return;
+        }
+        if (selected?.blocks?.length && blocksContainLatex(selected.blocks)) {
+          const md = blocksToMarkdown(selected.blocks as any);
+          if (md && event.clipboardData) {
+            event.preventDefault();
+            event.clipboardData.setData('text/plain', md);
+          }
+        }
+      }}
       onPasteCapture={(event) => {
         if (!editable) return;
+        const active = document.activeElement;
+        if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) return;
         let current: { id: string; type: string; content?: unknown } | undefined;
         try {
           current = editor.getTextCursorPosition().block as { id: string; type: string; content?: unknown };
@@ -2039,6 +2155,7 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
           return;
         }
         const html = event.clipboardData?.getData('text/html') ?? '';
+        const plain = event.clipboardData?.getData('text/plain') ?? '';
         const files = [...(event.clipboardData?.files ?? [])];
         if (isInTableCell(editor)) {
           const imgFiles = files.filter((f) => f.type.startsWith('image/'));
@@ -2062,8 +2179,8 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
             }
           }
         }
-        if (!html) return;
         if (current?.type === 'codeBlock') {
+          if (!html) return;
           const converted = htmlLinksToMarkdown(html);
           if (!converted) return;
           event.preventDefault();
@@ -2071,7 +2188,7 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
           editor.insertInlineContent([{ type: 'text', text: converted, styles: {} }]);
           return;
         }
-        if (/<table\b/i.test(html) && /<img\b/i.test(html)) {
+        if (html && /<table\b/i.test(html) && /<img\b/i.test(html)) {
           event.preventDefault();
           event.stopPropagation();
           const anchorId = current.id;
@@ -2093,6 +2210,35 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
               }
             }
           });
+          return;
+        }
+
+        // Google AI Mode / KaTeX / MathJax / literal LaTeX inside rich HTML clipboard content
+        const hasMathInHtml = html && (
+          /<annotation\b[^>]*encoding=["']application\/x-tex["']|class=["'][^"']*\bkatex\b|mjx-container|data-math=|data-tex=/i.test(html) ||
+          /(?:\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\))/.test(html)
+        );
+        if (html && hasMathInHtml && hasRichSemanticHtml(html)) {
+          event.preventDefault();
+          event.stopPropagation();
+          const targetBlock = current;
+          void parseHtmlWithMath(editor as any, html).then((parsedBlocks) => {
+            if (!parsedBlocks.length) return;
+            insertBlocksAtCursor(editor, targetBlock, parsedBlocks);
+          }).catch((err) => onError?.(errorText(err)));
+          return;
+        }
+
+        // Plain-text Markdown + LaTeX paste (Google AI Mode Copy button, Gemini, Markdown sources)
+        if (plain && (!html.trim() || !hasRichSemanticHtml(html) || hasMathInHtml) && looksLikeMarkdownOrLatex(plain)) {
+          event.preventDefault();
+          event.stopPropagation();
+          const targetBlock = current;
+          void parseMarkdownWithLatex(editor as any, plain).then((parsedBlocks) => {
+            if (!parsedBlocks.length) return;
+            insertBlocksAtCursor(editor, targetBlock, parsedBlocks);
+          }).catch((err) => onError?.(errorText(err)));
+          return;
         }
       }}
       onDropCapture={(event) => {
@@ -2352,7 +2498,16 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
             </Popover>
           )}
           {canEdit && synced && (
-            <SegmentedControl size="xs" value={viewMode} onChange={(value) => setViewMode(value as 'edit' | 'read')} data={[{ value: 'edit', label: 'Edit' }, { value: 'read', label: 'Read' }]} />
+            <SegmentedControl
+              size="xs"
+              value={viewMode}
+              onChange={(value) => void switchViewMode(value as 'edit' | 'markdown' | 'read')}
+              data={[
+                { value: 'edit', label: 'Edit' },
+                { value: 'markdown', label: 'Markdown' },
+                { value: 'read', label: 'Read' },
+              ]}
+            />
           )}
           {members.length > 0 && (
             <Avatar.Group>
@@ -2485,6 +2640,136 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
           </div>
         );
       })()}
+      {viewMode === 'markdown' && canEdit && synced && (
+        <div className="markdown-mode-workspace">
+          <div className="markdown-mode-bar">
+            <Group gap="xs" wrap="wrap">
+              <SegmentedControl
+                size="xs"
+                value={markdownPaneView}
+                onChange={(v) => setMarkdownPaneView(v as 'split' | 'write' | 'preview')}
+                data={[
+                  { value: 'write', label: 'Write' },
+                  ...(!phone ? [{ value: 'split', label: 'Split' }] : []),
+                  { value: 'preview', label: 'Preview' },
+                ]}
+              />
+              <Text size="xs" c="dimmed">
+                {markdownModeText ? markdownModeText.split('\n').length : 0} lines · {markdownModeText.length} chars
+              </Text>
+              <Text size="xs" c="dimmed">
+                Supports Markdown + LaTeX (<code>$...$</code>, <code>$$...$$</code>, <code>\(...\)</code>, <code>\[...\]</code>)
+              </Text>
+            </Group>
+            <Group gap="xs" wrap="nowrap">
+              <Button
+                size="compact-xs"
+                variant="default"
+                onClick={() => navigator.clipboard?.writeText(markdownModeText).catch(() => undefined)}
+              >
+                Copy Markdown
+              </Button>
+              {markdownModeDirty && (
+                <Button
+                  size="compact-xs"
+                  variant="subtle"
+                  color="gray"
+                  onClick={() => {
+                    setMarkdownModeText(blocksToMarkdown(editor.document as any));
+                    setMarkdownModeDirty(false);
+                  }}
+                >
+                  Discard
+                </Button>
+              )}
+              <Button
+                size="compact-xs"
+                loading={markdownModeBusy}
+                disabled={!markdownModeDirty}
+                onClick={async () => {
+                  if (markdownModeBusy) return;
+                  setMarkdownModeBusy(true);
+                  try {
+                    await applyMarkdownToDocument(markdownModeText);
+                    setMarkdownModeDirty(false);
+                  } catch (err) {
+                    onError?.(errorText(err));
+                  } finally {
+                    setMarkdownModeBusy(false);
+                  }
+                }}
+              >
+                Apply
+              </Button>
+            </Group>
+          </div>
+          <div className={`markdown-mode-panes is-${markdownPaneView}`}>
+            {markdownPaneView !== 'preview' && (
+              <textarea
+                aria-label="Markdown mode editor"
+                className="markdown-mode-textarea"
+                placeholder="# Title&#10;&#10;Paste Markdown or Google AI Mode content with $...$ or $$...$$ formulas…"
+                value={markdownModeText}
+                onChange={(e) => {
+                  setMarkdownModeText(e.currentTarget.value);
+                  setMarkdownModeDirty(true);
+                }}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+                    e.preventDefault();
+                    if (!markdownModeBusy) {
+                      setMarkdownModeBusy(true);
+                      void applyMarkdownToDocument(markdownModeText)
+                        .then(() => setMarkdownModeDirty(false))
+                        .catch((err) => onError?.(errorText(err)))
+                        .finally(() => setMarkdownModeBusy(false));
+                    }
+                    return;
+                  }
+                  if (e.key === 'Tab') {
+                    e.preventDefault();
+                    const el = e.currentTarget;
+                    const start = el.selectionStart ?? 0;
+                    const end = el.selectionEnd ?? start;
+                    const nextVal = `${el.value.slice(0, start)}  ${el.value.slice(end)}`;
+                    setMarkdownModeText(nextVal);
+                    setMarkdownModeDirty(true);
+                    requestAnimationFrame(() => {
+                      el.selectionStart = start + 2;
+                      el.selectionEnd = start + 2;
+                    });
+                  }
+                }}
+                onPaste={(e) => {
+                  const html = e.clipboardData?.getData('text/html') ?? '';
+                  const plain = e.clipboardData?.getData('text/plain') ?? '';
+                  if (!html) return;
+                  const hasMathDom = /<annotation\b[^>]*encoding=["']application\/x-tex["']|class=["'][^"']*\bkatex\b|mjx-container|data-math=|data-tex=/i.test(html);
+                  if (!hasMathDom && !hasRichSemanticHtml(html)) return;
+                  e.preventDefault();
+                  const el = e.currentTarget;
+                  const start = el.selectionStart ?? 0;
+                  const end = el.selectionEnd ?? start;
+                  void clipboardToMarkdownWithLatex(editor as any, html, plain, (b) => blocksToMarkdown(b)).then((md) => {
+                    setMarkdownModeText((cur) => `${cur.slice(0, start)}${md}${cur.slice(end)}`);
+                    setMarkdownModeDirty(true);
+                    requestAnimationFrame(() => {
+                      el.selectionStart = start + md.length;
+                      el.selectionEnd = start + md.length;
+                    });
+                  });
+                }}
+              />
+            )}
+            {markdownPaneView !== 'write' && (
+              <div className="markdown-mode-preview">
+                <RichText text={markdownModeText} members={[]} active={null} onToken={() => undefined} />
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+      <div style={viewMode === 'markdown' ? { display: 'none' } : undefined}>
       <PageContext.Provider value={{ pageId, canComment: canComment && !!onComment, canEdit }}>
       <BlockNoteView editor={editor} theme={dark ? 'dark' : 'light'} editable={editable} formattingToolbar={false} slashMenu={false}>
         {editable && (
@@ -2546,6 +2831,18 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
                   onItemClick: () => insertOrUpdateBlockForSlashMenu(editor, { type: 'html', props: { pageId } }),
                 },
                 {
+                  title: 'Bookmark',
+                  subtext: 'Insert a bookmark card with callout note and tags',
+                  aliases: ['bookmark', 'link', 'card', 'callout'],
+                  group: 'Media',
+                  icon: <IconBookmark size={18} />,
+                  onItemClick: () =>
+                    insertOrUpdateBlockForSlashMenu(editor, {
+                      type: 'bookmark',
+                      props: { savedAt: new Date().toISOString().slice(0, 10) },
+                    }),
+                },
+                {
                   title: 'LaTeX',
                   subtext: 'Insert a rendered LaTeX equation',
                   aliases: ['latex', 'math', 'equation'],
@@ -2601,7 +2898,8 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
         )}
       </BlockNoteView>
       </PageContext.Provider>
-      {synced && <ColumnsLayer editor={editor} doc={doc} canEdit={editable} />}
+      </div>
+      {synced && viewMode !== 'markdown' && <ColumnsLayer editor={editor} doc={doc} canEdit={editable} />}
       {canComment && onComment && (!canEdit || viewMode === 'read') && (
         <SelectionComment editor={editor} onComment={onComment} pageId={pageId} onError={onError} />
       )}
@@ -2741,11 +3039,7 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
                 if (markdownBusy) return;
                 setMarkdownBusy(true);
                 try {
-                  const parsed = await editor.tryParseMarkdownToBlocks(markdownDraft);
-                  editor.replaceBlocks(
-                    editor.document,
-                    parsed.length ? parsed : [{ type: 'paragraph', content: '' } as any]
-                  );
+                  await applyMarkdownToDocument(markdownDraft);
                   setMarkdownOpen(false);
                 } catch (e) {
                   onError?.(errorText(e));

@@ -1,4 +1,5 @@
 import { api, getPrefs, getSession, isHttpUrl } from './api.js';
+import { collectHtmlMediaUrls, rewriteHtmlResourceUrls } from './html-utils.js';
 
 function sanitizeHtmlFileName(title, fallbackUrl) {
   let base = String(title || '').trim();
@@ -125,7 +126,8 @@ export async function saveUrlAsBookmark({ url, title = '', note = '', keywords =
  * Injected into the active browser tab to produce a self-contained static HTML snapshot:
  * resolves relative URLs, inlines accessible stylesheets, and strips scripts/event handlers.
  */
-function captureActiveDocumentHtml() {
+function captureActiveDocumentHtml(options) {
+  const fixUrls = !options || options.fixUrls !== false;
   const pageUrl = window.location.href;
   const pageTitle = document.title || window.location.hostname || 'Web Page';
   const clone = document.documentElement.cloneNode(true);
@@ -155,7 +157,7 @@ function captureActiveDocumentHtml() {
     });
   };
 
-  // Remove executable scripts and preload hints for scripts
+  // Remove executable scripts and preload hints for scripts; remove <base> when resolving URLs so CSP base-uri 'self' never blocks images
   for (const el of clone.querySelectorAll('script, base, meta[http-equiv="refresh" i], link[rel="preload" i][as="script" i], link[rel="modulepreload" i]')) {
     el.remove();
   }
@@ -168,29 +170,51 @@ function captureActiveDocumentHtml() {
         el.removeAttribute(attr.name);
         continue;
       }
-      if (name === 'href' || name === 'src' || name === 'poster' || name === 'action') {
+      if (!fixUrls) continue;
+      if (name === 'href' || name === 'src' || name === 'poster' || name === 'data' || name === 'xlink:href' || name === 'action') {
         const abs = toAbs(attr.value);
         if (abs === '') el.removeAttribute(attr.name);
         else if (abs !== attr.value) el.setAttribute(attr.name, abs);
       } else if (name === 'srcset') {
-        const rewritten = attr.value
-          .split(',')
-          .map((part) => {
-            const pieces = part.trim().split(/\s+/);
-            if (!pieces[0]) return part;
-            pieces[0] = toAbs(pieces[0]) || pieces[0];
-            return pieces.join(' ');
-          })
-          .join(', ');
-        el.setAttribute('srcset', rewritten);
+        if (!/^\s*data:/i.test(attr.value)) {
+          const rewritten = attr.value
+            .split(',')
+            .map((part) => {
+              const m = /^(\s*)(\S+)([\s\S]*)$/.exec(part);
+              if (!m) return part;
+              return `${m[1]}${toAbs(m[2]) || m[2]}${m[3]}`;
+            })
+            .join(',');
+          el.setAttribute('srcset', rewritten);
+        }
+      } else if (name === 'style') {
+        const nextStyle = rewriteCssUrls(attr.value, document.baseURI);
+        if (nextStyle !== attr.value) el.setAttribute('style', nextStyle);
       }
     }
-    if (el.tagName === 'IMG') {
-      const dataSrc = el.getAttribute('data-src') || el.getAttribute('data-original');
-      const curSrc = el.getAttribute('src') || '';
-      if (dataSrc && (!curSrc || curSrc.startsWith('data:image/gif'))) {
-        const abs = toAbs(dataSrc);
-        if (abs) el.setAttribute('src', abs);
+    if (fixUrls && (el.tagName === 'IMG' || el.tagName === 'SOURCE' || el.tagName === 'VIDEO' || el.tagName === 'AUDIO')) {
+      const curSrc = (el.getAttribute('src') || '').trim();
+      const isPlaceholder = !curSrc || (/^data:image\/(?:gif|svg\+xml)/i.test(curSrc) && curSrc.length < 300) || /\/(?:blank|spacer|pixel|loading|spinner|grey|gray|placeholder)\.(?:gif|png|jpe?g|webp|svg)(?:$|[?#])/i.test(curSrc);
+      if (isPlaceholder) {
+        const dataSrc = el.getAttribute('data-src') || el.getAttribute('data-original') || el.getAttribute('data-lazy-src') || el.getAttribute('data-actualsrc') || el.getAttribute('data-hi-res-src') || el.getAttribute('data-url');
+        if (dataSrc) {
+          const abs = toAbs(dataSrc);
+          if (abs) el.setAttribute('src', abs);
+        }
+      }
+      if (!el.getAttribute('srcset') && el.getAttribute('data-srcset')) {
+        const ds = el.getAttribute('data-srcset');
+        el.setAttribute('srcset', ds.split(',').map((part) => {
+          const m = /^(\s*)(\S+)([\s\S]*)$/.exec(part);
+          return m ? `${m[1]}${toAbs(m[2]) || m[2]}${m[3]}` : part;
+        }).join(','));
+      }
+    }
+    if (el.tagName === 'A' && el.hasAttribute('href')) {
+      const hv = (el.getAttribute('href') || '').trim();
+      if (hv && !hv.startsWith('#') && !el.getAttribute('target')) {
+        el.setAttribute('target', '_blank');
+        el.setAttribute('rel', 'noopener noreferrer');
       }
     }
   }
@@ -201,10 +225,12 @@ function captureActiveDocumentHtml() {
   charset.setAttribute('charset', 'utf-8');
   head.insertBefore(charset, head.firstChild);
 
-  const base = document.createElement('base');
-  base.setAttribute('href', pageUrl);
-  base.setAttribute('target', '_blank');
-  head.insertBefore(base, charset.nextSibling);
+  if (!fixUrls) {
+    const base = document.createElement('base');
+    base.setAttribute('href', pageUrl);
+    base.setAttribute('target', '_blank');
+    head.insertBefore(base, charset.nextSibling);
+  }
 
   const inlinedLinks = new Set();
   for (const sheet of [...document.styleSheets]) {
@@ -236,19 +262,93 @@ function captureActiveDocumentHtml() {
   };
 }
 
+function guessAssetName(assetUrl, contentType) {
+  let base = 'media';
+  try {
+    const u = new URL(assetUrl);
+    const seg = u.pathname.split('/').filter(Boolean).pop() || '';
+    if (seg) base = decodeURIComponent(seg);
+  } catch { /* ignore */ }
+  base = base.replace(/[/\\\u0000-\u001f]+/g, '_').slice(-100) || 'media';
+  if (/\.[a-z0-9]{2,5}$/i.test(base)) return base;
+  const mime = String(contentType || '').split(';')[0].trim().toLowerCase();
+  const extMap = {
+    'image/jpeg': '.jpg', 'image/png': '.png', 'image/gif': '.gif', 'image/webp': '.webp',
+    'image/avif': '.avif', 'image/svg+xml': '.svg', 'video/mp4': '.mp4', 'video/webm': '.webm',
+    'audio/mpeg': '.mp3', 'audio/wav': '.wav', 'audio/ogg': '.ogg',
+  };
+  return `${base}${extMap[mime] || ''}`;
+}
+
+/**
+ * Downloads external image/audio/video resources into Cloud Doc storage for `pageId`
+ * and rewrites HTML URLs to `/api/files/...`.
+ */
+export async function localizeHtmlMedia(pageId, rawHtml, sourceUrl = '', onProgress) {
+  const urls = collectHtmlMediaUrls(rawHtml, sourceUrl);
+  if (!urls.length) {
+    return { html: rawHtml, total: 0, savedCount: 0, replacedCount: 0, failedCount: 0 };
+  }
+  const urlMap = new Map();
+  let done = 0;
+  let failedCount = 0;
+  const queue = [...urls];
+  const workerCount = Math.min(3, queue.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (queue.length) {
+        const nextUrl = queue.shift();
+        let saved = null;
+        try {
+          const res = await fetch(nextUrl, { credentials: 'include' });
+          if (res.ok) {
+            const ct = res.headers.get('content-type') || '';
+            if (!ct.toLowerCase().startsWith('text/html')) {
+              const bytes = new Uint8Array(await res.arrayBuffer());
+              if (bytes.byteLength > 0 && bytes.byteLength <= 30 * 1024 * 1024) {
+                saved = await api.uploadAsset(pageId, guessAssetName(nextUrl, ct), bytes, ct || 'application/octet-stream');
+              }
+            }
+          }
+        } catch { /* fall back to server fetch */ }
+        if (!saved?.url) {
+          try {
+            saved = await api.downloadRemoteFile(pageId, nextUrl, undefined, sourceUrl || undefined);
+          } catch { /* ignore individual asset failure */ }
+        }
+        if (saved?.url) urlMap.set(nextUrl, saved.url);
+        else failedCount++;
+        done++;
+        onProgress?.(done, urls.length);
+      }
+    }),
+  );
+  if (!urlMap.size) {
+    return { html: rawHtml, total: urls.length, savedCount: 0, replacedCount: 0, failedCount };
+  }
+  const { html: nextHtml, replacedCount } = rewriteHtmlResourceUrls(rawHtml, urlMap, sourceUrl);
+  return { html: nextHtml, total: urls.length, savedCount: urlMap.size, replacedCount, failedCount };
+}
+
 /**
  * Scrapes the rendered HTML of a browser tab, creates a new page in the configured
- * workspace-project, uploads the `.html` snapshot, and embeds an inline `html` block.
+ * workspace-project, optionally localizes media assets, uploads the `.html` snapshot,
+ * and embeds an inline `html` block.
  */
-export async function scrapeAndSaveTab({ tabId, url = '', title = '', keywords = '' }) {
+export async function scrapeAndSaveTab({ tabId, url = '', title = '', keywords = '', fixUrls, downloadMedia, onProgress }) {
   if (!tabId) throw new Error('No active browser tab.');
   if (url && !isHttpUrl(url)) throw new Error('Only http(s) pages can be scraped.');
+
+  const prefs = await getPrefs();
+  const useFixUrls = typeof fixUrls === 'boolean' ? fixUrls : prefs.scrapeFixUrls !== false;
+  const useDownloadMedia = typeof downloadMedia === 'boolean' ? downloadMedia : Boolean(prefs.scrapeDownloadMedia);
 
   let scraped = null;
   try {
     const results = await chrome.scripting.executeScript({
       target: { tabId },
       func: captureActiveDocumentHtml,
+      args: [{ fixUrls: useFixUrls }],
     });
     scraped = results?.[0]?.result || null;
   } catch (err) {
@@ -261,8 +361,14 @@ export async function scrapeAndSaveTab({ tabId, url = '', title = '', keywords =
   const sourceUrl = isHttpUrl(scraped.url) ? scraped.url : url;
   const kwList = normalizeKeywords(keywords);
   const created = await api.createPage(projectId, pageTitle);
+  let finalHtml = scraped.html;
+  let mediaStats = null;
+  if (useDownloadMedia) {
+    mediaStats = await localizeHtmlMedia(created.id, finalHtml, sourceUrl, onProgress);
+    finalHtml = mediaStats.html;
+  }
   const filename = sanitizeHtmlFileName(pageTitle, sourceUrl);
-  const uploaded = await api.uploadHtml(created.id, filename, scraped.html);
+  const uploaded = await api.uploadHtml(created.id, filename, finalHtml);
   await api.insertHtmlBlock(created.id, uploaded.url, uploaded.name, sourceUrl, '', kwList, pageTitle);
   return {
     workspaceId,
@@ -271,6 +377,7 @@ export async function scrapeAndSaveTab({ tabId, url = '', title = '', keywords =
     pageTitle,
     keywords: kwList,
     file: uploaded,
+    mediaStats,
     cloudUrl: cloudPageUrl(session.serverUrl, workspaceId, created.id),
   };
 }

@@ -133,12 +133,22 @@ const EXT_FOR_MIME: Record<string, string> = {
   'image/jpeg': '.jpg',
   'image/gif': '.gif',
   'image/webp': '.webp',
+  'image/avif': '.avif',
+  'image/bmp': '.bmp',
+  'image/x-icon': '.ico',
+  'image/vnd.microsoft.icon': '.ico',
   'image/svg+xml': '.svg',
   'application/pdf': '.pdf',
   'video/mp4': '.mp4',
   'video/webm': '.webm',
+  'video/ogg': '.ogv',
+  'video/quicktime': '.mov',
   'audio/mpeg': '.mp3',
   'audio/wav': '.wav',
+  'audio/ogg': '.ogg',
+  'audio/mp4': '.m4a',
+  'audio/aac': '.aac',
+  'audio/flac': '.flac',
   'text/html': '.html',
 };
 
@@ -148,12 +158,23 @@ const MIME_FOR_EXT: Record<string, string> = {
   '.jpeg': 'image/jpeg',
   '.gif': 'image/gif',
   '.webp': 'image/webp',
+  '.avif': 'image/avif',
+  '.bmp': 'image/bmp',
+  '.ico': 'image/x-icon',
   '.svg': 'image/svg+xml',
   '.pdf': 'application/pdf',
   '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
   '.webm': 'video/webm',
+  '.ogv': 'video/ogg',
+  '.mov': 'video/quicktime',
   '.mp3': 'audio/mpeg',
   '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
+  '.oga': 'audio/ogg',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.flac': 'audio/flac',
   '.html': 'text/html',
   '.htm': 'text/html',
 };
@@ -323,14 +344,25 @@ export async function downloadRemoteFile(req: Request, env: Env, u: User | null,
   const user = requireUser(u);
   const access = await requirePage(req, env, user, id, 'editor');
   if (access.viaShare) throw new HttpError(403, 'uploads are only available to project members');
-  const body = await readJson<{ url?: string; name?: string }>(req);
+  const body = await readJson<{ url?: string; name?: string; referer?: string }>(req);
   let target = parseRemoteUrl(str(body.url, 'URL', 2000), req.url);
+  let refererHeader = '';
+  if (typeof body.referer === 'string' && /^https?:\/\//i.test(body.referer.trim())) {
+    try {
+      refererHeader = parseRemoteUrl(body.referer.trim(), req.url).href;
+    } catch {
+      refererHeader = '';
+    }
+  }
   let res: Response | null = null;
   for (let hop = 0; hop < 4; hop++) {
     res = await fetch(target.href, {
       redirect: 'manual',
       signal: AbortSignal.timeout(30_000),
-      headers: { accept: 'image/*,application/pdf,*/*;q=0.8' },
+      headers: {
+        accept: 'image/*,audio/*,video/*,application/pdf,*/*;q=0.8',
+        ...(refererHeader ? { referer: refererHeader } : {}),
+      },
     }).catch((err: Error) => {
       throw new HttpError(502, `could not fetch URL (${err.message})`);
     });

@@ -8,17 +8,14 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">
+    <div class="brand" title="Cloud Doc Notes &amp; Clipper">
       <img src="icons/icon48.png" alt="" class="brand-icon" />
-      <div>
-        <div class="brand-title">Cloud Doc</div>
-        <div class="brand-sub">PDF, HTML &amp; Web Clipper</div>
-      </div>
+      <span class="brand-title">Cloud Doc</span>
     </div>
     <div class="topbar-actions">
-      <button id="open-overview-btn" class="btn btn-ghost btn-sm" type="button" title="Jump to Overview">Overview</button>
-      <button id="open-settings-btn" class="btn btn-ghost btn-sm hidden" type="button" title="Extension Settings">Settings</button>
-      <button id="open-viewer-btn" class="btn btn-ghost btn-sm" type="button" title="Open Viewer">Viewer</button>
+      <button id="open-overview-btn" class="btn btn-ghost btn-xs" type="button" title="Jump to Overview">Overview</button>
+      <button id="open-viewer-btn" class="btn btn-ghost btn-xs" type="button" title="Open Viewer">Viewer</button>
+      <button id="open-settings-btn" class="btn btn-ghost btn-xs hidden" type="button" title="Storage settings">Settings</button>
     </div>
   </header>
 
@@ -42,73 +39,85 @@
   </main>
 
   <main id="app-view" class="panel hidden">
-    <section class="account-card">
-      <div class="avatar" id="user-avatar">U</div>
-      <div class="account-meta">
-        <div class="account-name" id="user-name">User</div>
-        <div class="account-sub" id="user-sub">server</div>
+    <section class="account-bar">
+      <div class="account-top">
+        <div class="avatar" id="user-avatar">U</div>
+        <div class="account-meta">
+          <span class="account-name" id="user-name">User</span>
+          <span class="account-sub" id="user-sub">server</span>
+        </div>
+        <button id="logout-btn" class="link-btn link-muted" type="button">Sign out</button>
       </div>
-      <button id="logout-btn" class="btn btn-ghost btn-sm" type="button">Sign out</button>
+      <div class="workspace-bar">
+        <select id="workspace-select" aria-label="Active workspace"></select>
+        <button id="open-note-editor-btn" class="btn btn-secondary btn-xs" type="button" title="Open Note Editor">Editor</button>
+        <button id="open-server-btn" class="btn btn-ghost btn-xs" type="button" title="Open Cloud Doc web app">Web ↗</button>
+      </div>
     </section>
 
     <section id="tab-pdf-card" class="highlight-card hidden">
-      <div class="card-label">Active Tab PDF Detected</div>
-      <div class="tab-pdf-name" id="tab-pdf-name">document.pdf</div>
-      <div class="tab-pdf-binding hidden" id="tab-pdf-binding"></div>
-      <button id="open-tab-pdf-btn" class="btn btn-primary" type="button">Open &amp; Take Notes</button>
+      <div class="pdf-card-info">
+        <div class="pdf-card-title-row">
+          <span class="badge-pill">PDF</span>
+          <span class="tab-pdf-name" id="tab-pdf-name">document.pdf</span>
+        </div>
+        <div class="tab-pdf-binding hidden" id="tab-pdf-binding"></div>
+      </div>
+      <button id="open-tab-pdf-btn" class="btn btn-primary btn-xs" type="button">Annotate</button>
     </section>
 
     <section id="tab-web-card" class="web-card hidden">
       <div class="web-card-head">
-        <span class="card-label">Current Web Page</span>
-        <button id="clip-configure-btn" class="link-btn" type="button">Storage settings</button>
+        <div class="web-card-title-wrap">
+          <div class="tab-pdf-name" id="tab-web-title">Page title</div>
+          <div class="tab-web-url" id="tab-web-url">https://…</div>
+        </div>
+        <button id="clip-configure-btn" class="link-btn" type="button" title="Configure default storage targets">Targets</button>
       </div>
-      <div class="tab-pdf-name" id="tab-web-title">Page title</div>
-      <div class="tab-web-url" id="tab-web-url">https://…</div>
-      <input id="clip-keywords-input" type="text" placeholder="Keywords (e.g. ai, docs, research)…" maxlength="300" />
-      <input id="bookmark-note-input" type="text" placeholder="Optional bookmark note…" maxlength="500" />
+      <div class="clip-fields-grid">
+        <input id="clip-keywords-input" type="text" placeholder="Keywords (ai, docs)…" maxlength="300" />
+        <input id="bookmark-note-input" type="text" placeholder="Bookmark note…" maxlength="500" />
+      </div>
       <div class="web-actions-row">
-        <button id="save-bookmark-btn" class="btn btn-primary btn-sm" type="button">Save Bookmark</button>
-        <button id="scrape-html-btn" class="btn btn-secondary btn-sm" type="button">Scrape HTML</button>
+        <button id="save-bookmark-btn" class="btn btn-primary btn-xs" type="button">Save Bookmark</button>
+        <button id="scrape-html-btn" class="btn btn-secondary btn-xs" type="button">Scrape HTML</button>
       </div>
-      <div id="clip-target-hint" class="clip-hint"></div>
+      <div class="clip-opts-bar">
+        <label class="clip-opt-pill" title="Fix relative/lazy image URLs and remove &lt;base&gt; to avoid CSP errors">
+          <input id="opt-scrape-fix-urls" type="checkbox" checked />
+          <span>Fix URLs</span>
+        </label>
+        <label class="clip-opt-pill" title="Download images, audio, and video to Cloud Doc storage and replace links in HTML">
+          <input id="opt-scrape-download-media" type="checkbox" />
+          <span>Save Media</span>
+        </label>
+        <span id="clip-target-hint" class="clip-hint" title=""></span>
+      </div>
       <div id="clip-status" class="clip-status hidden"></div>
     </section>
 
-    <section class="stack">
-      <div class="actions-row">
-        <button id="open-empty-viewer-btn" class="btn btn-secondary btn-sm" type="button">Overview</button>
-        <button id="open-note-editor-btn" class="btn btn-secondary btn-sm" type="button">Note Editor</button>
-        <button id="open-server-btn" class="btn btn-ghost btn-sm" type="button">Cloud Doc</button>
-      </div>
-
-      <label class="field">
-        <span>Workspace</span>
-        <select id="workspace-select"></select>
-      </label>
-
-      <div class="popup-tabs" role="tablist">
-        <button id="popup-tab-pdf" class="popup-tab is-active" type="button" role="tab" aria-selected="true">Notes</button>
-        <button id="popup-tab-clips" class="popup-tab" type="button" role="tab" aria-selected="false">Bookmarks &amp; HTML</button>
-      </div>
-
-      <div id="popup-pdf-panel" class="stack">
-        <div class="section-head">
-          <span>Continue PDF &amp; HTML Notes</span>
-          <button id="refresh-files-btn" class="link-btn" type="button">Refresh</button>
+    <section class="library-section">
+      <div class="popup-tabs-row">
+        <div class="popup-tabs" role="tablist">
+          <button id="popup-tab-pdf" class="popup-tab is-active" type="button" role="tab" aria-selected="true">Notes</button>
+          <button id="popup-tab-clips" class="popup-tab" type="button" role="tab" aria-selected="false">Bookmarks &amp; HTML</button>
         </div>
+        <button id="refresh-files-btn" class="link-btn" type="button" title="Refresh list">Refresh</button>
+      </div>
+
+      <div id="popup-pdf-panel" class="stack-tight">
         <div id="files-list" class="files-list"></div>
       </div>
 
-      <div id="popup-clips-panel" class="stack hidden">
+      <div id="popup-clips-panel" class="stack-tight hidden">
         <div class="clips-filter-row">
-          <input id="clips-search" type="search" placeholder="Search bookmarks, HTML, #keywords…" />
+          <input id="clips-search" type="search" placeholder="Filter #keywords, title, URL…" />
           <select id="clips-kind" aria-label="Filter type">
             <option value="all">All</option>
-            <option value="bookmark">Bookmarks</option>
+            <option value="bookmark">Links</option>
             <option value="html">HTML</option>
           </select>
-          <button id="refresh-clips-btn" class="link-btn" type="button">Refresh</button>
+          <button id="refresh-clips-btn" class="link-btn" type="button" title="Refresh clips">↻</button>
         </div>
         <div id="clips-keywords" class="clips-keywords hidden"></div>
         <div id="clips-list" class="files-list"></div>
@@ -119,35 +128,39 @@
   <main id="settings-view" class="panel hidden">
     <div class="settings-head">
       <div>
-        <div class="settings-title">Browser Settings</div>
-        <div class="settings-sub">Stored locally in this browser</div>
+        <div class="settings-title">Storage Settings</div>
+        <div class="settings-sub">Default workspace &amp; project (this browser)</div>
       </div>
-      <button id="close-settings-btn" class="btn btn-ghost btn-sm" type="button">Back</button>
+      <button id="close-settings-btn" class="btn btn-ghost btn-xs" type="button">Back</button>
     </div>
 
-    <div class="stack">
+    <div class="stack-tight">
       <section class="settings-group">
-        <div class="settings-group-title">PDF Notes Default (Workspace / Project)</div>
-        <label class="field">
-          <span>Workspace</span>
-          <select id="setting-pdf-workspace"></select>
-        </label>
-        <label class="field">
-          <span>Project</span>
-          <select id="setting-pdf-project"></select>
-        </label>
+        <div class="settings-group-title">PDF Notes</div>
+        <div class="settings-grid">
+          <label class="field">
+            <span>Workspace</span>
+            <select id="setting-pdf-workspace"></select>
+          </label>
+          <label class="field">
+            <span>Project</span>
+            <select id="setting-pdf-project"></select>
+          </label>
+        </div>
       </section>
 
       <section class="settings-group">
-        <div class="settings-group-title">Bookmark Storage (Workspace / Project)</div>
-        <label class="field">
-          <span>Workspace</span>
-          <select id="setting-bookmark-workspace"></select>
-        </label>
-        <label class="field">
-          <span>Project</span>
-          <select id="setting-bookmark-project"></select>
-        </label>
+        <div class="settings-group-title">Bookmarks</div>
+        <div class="settings-grid">
+          <label class="field">
+            <span>Workspace</span>
+            <select id="setting-bookmark-workspace"></select>
+          </label>
+          <label class="field">
+            <span>Project</span>
+            <select id="setting-bookmark-project"></select>
+          </label>
+        </div>
         <label class="field">
           <span>Bookmarks page title</span>
           <input id="setting-bookmark-page" type="text" placeholder="Bookmarks" maxlength="120" />
@@ -155,15 +168,17 @@
       </section>
 
       <section class="settings-group">
-        <div class="settings-group-title">Scraped HTML Storage (Workspace / Project)</div>
-        <label class="field">
-          <span>Workspace</span>
-          <select id="setting-scrape-workspace"></select>
-        </label>
-        <label class="field">
-          <span>Project</span>
-          <select id="setting-scrape-project"></select>
-        </label>
+        <div class="settings-group-title">Scraped HTML</div>
+        <div class="settings-grid">
+          <label class="field">
+            <span>Workspace</span>
+            <select id="setting-scrape-workspace"></select>
+          </label>
+          <label class="field">
+            <span>Project</span>
+            <select id="setting-scrape-project"></select>
+          </label>
+        </div>
       </section>
 
       <div id="settings-status" class="settings-status hidden">Saved in browser</div>

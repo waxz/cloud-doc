@@ -5,6 +5,7 @@ import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { CODE_LANGUAGES, resolveCodeLanguage } from '../client/src/codeHighlight';
+import { createBookmarkBlockSpec } from '../client/src/bookmarkCard';
 import { api, openViewerTab } from '../extension/api.js';
 
 export interface ExtensionEditorContextValue {
@@ -378,12 +379,15 @@ function editableCodeBlockSpec() {
   });
 }
 
+const bookmarkBlock = createBookmarkBlockSpec();
+
 export const extensionSchema = BlockNoteSchema.create({
   blockSpecs: {
     ...defaultBlockSpecs,
     codeBlock: editableCodeBlockSpec(),
     pdf: pdfBlock(),
     html: htmlBlock(),
+    bookmark: bookmarkBlock(),
     latex: latexBlock(),
   },
   inlineContentSpecs: {

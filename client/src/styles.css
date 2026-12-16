@@ -808,6 +808,16 @@ button.page-icon:hover { background: var(--hover); }
 .html-crumb-btn.is-current { color: var(--accent); border-color: var(--accent); font-weight: 600; }
 .html-inspect-msg { font-size: 11.5px; color: var(--accent); }
 .html-inspect-msg.is-error { color: var(--mantine-color-red-6); }
+.html-asset-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 12px; border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--accent) 7%, var(--side));
+}
+.html-asset-dismiss {
+  display: inline-grid; place-items: center; border: none; background: transparent;
+  color: inherit; cursor: pointer; padding: 2px; border-radius: 4px; opacity: 0.75;
+}
+.html-asset-dismiss:hover { opacity: 1; background: var(--hover); }
 .html-inspect-box {
   position: absolute; pointer-events: none; z-index: 4; box-sizing: border-box;
   border-radius: 2px;
@@ -893,17 +903,23 @@ button.page-icon:hover { background: var(--hover); }
 .pdf-text-layer span { -webkit-user-select: text; user-select: text; }
 .pdf-reader ::selection { background: rgb(37 99 235 / 28%); }
 .ProseMirror-selectednode .pdf-reader, .ProseMirror-selectednode > .pdf-reader, .bn-block-content[data-content-type="pdf"].ProseMirror-selectednode > *,
-.ProseMirror-selectednode .html-reader, .ProseMirror-selectednode > .html-reader, .bn-block-content[data-content-type="html"].ProseMirror-selectednode > * { outline: none !important; box-shadow: none !important; background-color: transparent; }
+.ProseMirror-selectednode .html-reader, .ProseMirror-selectednode > .html-reader, .bn-block-content[data-content-type="html"].ProseMirror-selectednode > *,
+.ProseMirror-selectednode .bookmark-card, .ProseMirror-selectednode > .bookmark-card, .bn-block-content[data-content-type="bookmark"].ProseMirror-selectednode > * { outline: none !important; box-shadow: none !important; background-color: transparent; }
 .bn-block-content[data-content-type="pdf"].ProseMirror-selectednode > *::after,
 .bn-block-content[data-content-type="html"].ProseMirror-selectednode > *::after,
+.bn-block-content[data-content-type="bookmark"].ProseMirror-selectednode > *::after,
 .ProseMirror-selectednode > .bn-block-content[data-content-type="pdf"] > *::after,
 .ProseMirror-selectednode > .bn-block-content[data-content-type="html"] > *::after,
+.ProseMirror-selectednode > .bn-block-content[data-content-type="bookmark"] > *::after,
 .bn-block-content[data-content-type="pdf"] .ProseMirror-selectednode::after,
 .bn-block-content[data-content-type="html"] .ProseMirror-selectednode::after,
+.bn-block-content[data-content-type="bookmark"] .ProseMirror-selectednode::after,
 .node-pdf.ProseMirror-selectednode::after,
-.node-html.ProseMirror-selectednode::after { display: none !important; content: none !important; background: none !important; box-shadow: none !important; }
+.node-html.ProseMirror-selectednode::after,
+.node-bookmark.ProseMirror-selectednode::after { display: none !important; content: none !important; background: none !important; box-shadow: none !important; }
 .ProseMirror-selectednode:has(.pdf-reader), .ProseMirror-selectednode:has(.pdf-reader) > *,
-.ProseMirror-selectednode:has(.html-reader), .ProseMirror-selectednode:has(.html-reader) > * { outline: none !important; box-shadow: none !important; }
+.ProseMirror-selectednode:has(.html-reader), .ProseMirror-selectednode:has(.html-reader) > *,
+.ProseMirror-selectednode:has(.bookmark-card), .ProseMirror-selectednode:has(.bookmark-card) > * { outline: none !important; box-shadow: none !important; }
 
 /* PDF viewer tools: zoom, fit, page jump. They stay under the page header while the PDF scrolls by. */
 .pdf-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2182,4 +2198,329 @@ button.page-icon:hover { background: var(--hover); }
 
 @media (max-width: 48em) {
   .ws-banner { height: 64px; margin: 6px 16px 0; border-radius: 10px; }
+}
+
+/* Bookmark callout & quote card */
+.bn-block-content[data-content-type="bookmark"] {
+  width: 100%;
+}
+
+.bookmark-card {
+  width: 100%;
+  margin: 8px 0;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
+  background: var(--mantine-color-body);
+  box-shadow: 0 2px 8px rgb(15 23 42 / 5%), 0 1px 2px rgb(15 23 42 / 4%);
+  overflow: hidden;
+  font-family: var(--font-ui-sans);
+  transition: border-color .15s, box-shadow .15s;
+}
+
+.bookmark-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--line));
+  box-shadow: 0 4px 14px rgb(15 23 42 / 8%), 0 1px 3px rgb(15 23 42 / 5%);
+}
+
+[data-mantine-color-scheme='dark'] .bookmark-card {
+  background: color-mix(in srgb, var(--mantine-color-dark-7) 88%, var(--accent) 4%);
+  box-shadow: 0 2px 10px rgb(0 0 0 / 28%);
+}
+
+.bookmark-card-callout-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 14px;
+  background: color-mix(in srgb, var(--accent) 7%, var(--side));
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 16%, var(--line));
+}
+
+.bookmark-card-badges {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.bookmark-card-callout-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .02em;
+  text-transform: uppercase;
+}
+
+.bookmark-card-host,
+.bookmark-card-date {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bookmark-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.bookmark-card-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--btn-border);
+  background: var(--btn-bg);
+  color: var(--ink);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background .12s, border-color .12s;
+}
+
+.bookmark-card-btn:hover {
+  background: var(--btn-bg-hover);
+  border-color: var(--btn-border-hover);
+}
+
+.bookmark-card-btn.is-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.bookmark-card-btn.is-primary:hover {
+  filter: brightness(1.06);
+}
+
+.bookmark-card-body {
+  padding: 13px 16px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bookmark-card-title-row {
+  min-width: 0;
+}
+
+.page .bn-editor .bookmark-card-title,
+.bookmark-card-title {
+  display: inline;
+  font-size: 15.5px;
+  font-weight: 680;
+  line-height: 1.4;
+  color: var(--ink-heading);
+  text-decoration: none;
+  word-break: break-word;
+}
+
+.page .bn-editor .bookmark-card-title:hover,
+.bookmark-card-title:hover {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.bookmark-card-url {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.page .bn-editor blockquote.bookmark-card-quote,
+blockquote.bookmark-card-quote {
+  margin: 4px 0 0;
+  padding: 10px 14px;
+  border-left: 3.5px solid var(--accent);
+  border-radius: 0 9px 9px 0;
+  background: color-mix(in srgb, var(--accent) 5.5%, var(--side));
+  font-style: normal;
+  color: var(--ink);
+}
+
+.bookmark-card-quote-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .03em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.bookmark-card-quote-text {
+  margin: 0;
+  font-family: var(--font-doc, var(--font-serif));
+  font-size: 14px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: color-mix(in srgb, var(--ink) 92%, transparent);
+}
+
+.bookmark-card-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.bookmark-card-editor {
+  padding: 12px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bookmark-card-edit-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+@media (max-width: 48em) {
+  .bookmark-card-edit-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+.bookmark-card-edit-label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.bookmark-card-input,
+.bookmark-card-textarea {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--mantine-color-body);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+}
+
+.bookmark-card-textarea {
+  resize: vertical;
+  line-height: 1.45;
+}
+
+.bookmark-card-edit-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* First-class Markdown & LaTeX editor mode */
+.markdown-mode-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px var(--page-pad-x, 48px) 48px;
+  max-width: 1120px;
+  margin: 0 auto;
+  width: 100%;
+}
+
+.markdown-mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--side);
+}
+
+.markdown-mode-bar code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+}
+
+.markdown-mode-panes {
+  display: grid;
+  gap: 12px;
+  min-height: 58vh;
+}
+
+.markdown-mode-panes.is-split {
+  grid-template-columns: 1fr 1fr;
+}
+
+.markdown-mode-panes.is-write,
+.markdown-mode-panes.is-preview {
+  grid-template-columns: 1fr;
+}
+
+.markdown-mode-textarea,
+.markdown-mode-preview {
+  min-height: 58vh;
+  max-height: 74vh;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--mantine-color-body);
+  padding: 14px 16px;
+}
+
+.markdown-mode-textarea {
+  width: 100%;
+  resize: vertical;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  line-height: 1.6;
+  outline: none;
+}
+
+.markdown-mode-textarea:focus {
+  border-color: var(--accent);
+}
+
+.markdown-mode-preview {
+  overflow-y: auto;
+  color: var(--ink);
+}
+
+@media (max-width: 48em) {
+  .markdown-mode-workspace {
+    padding: 8px 14px 36px;
+  }
+  .markdown-mode-panes.is-split {
+    grid-template-columns: 1fr;
+  }
 }

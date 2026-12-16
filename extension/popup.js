@@ -54,6 +54,8 @@ const clipKeywordsInput = document.getElementById('clip-keywords-input');
 const bookmarkNoteInput = document.getElementById('bookmark-note-input');
 const saveBookmarkBtn = document.getElementById('save-bookmark-btn');
 const scrapeHtmlBtn = document.getElementById('scrape-html-btn');
+const optScrapeFixUrls = document.getElementById('opt-scrape-fix-urls');
+const optScrapeDownloadMedia = document.getElementById('opt-scrape-download-media');
 const clipConfigureBtn = document.getElementById('clip-configure-btn');
 const clipTargetHint = document.getElementById('clip-target-hint');
 const clipStatus = document.getElementById('clip-status');
@@ -279,8 +281,12 @@ async function refreshClipTargetHint() {
     describe(bmWid, bmWid === prefs.bookmarkWorkspaceId ? prefs.bookmarkProjectId : (bmWid === prefs.pdfWorkspaceId ? prefs.pdfProjectId : '')),
     describe(scWid, scWid === prefs.scrapeWorkspaceId ? prefs.scrapeProjectId : (scWid === prefs.bookmarkWorkspaceId ? prefs.bookmarkProjectId : (scWid === prefs.pdfWorkspaceId ? prefs.pdfProjectId : ''))),
   ]);
-  clipTargetHint.textContent = bmDest === scDest
-    ? `Saving to: ${bmDest}`
+  const targetSummary = bmDest === scDest
+    ? `→ ${bmDest}`
+    : `BM → ${bmDest} · HTML → ${scDest}`;
+  clipTargetHint.textContent = targetSummary;
+  clipTargetHint.title = bmDest === scDest
+    ? `Saving bookmarks & HTML to: ${bmDest}`
     : `Bookmarks → ${bmDest} · HTML → ${scDest}`;
 }
 
@@ -730,9 +736,16 @@ async function renderApp(session) {
 
   userAvatar.textContent = (session.user?.name || session.user?.email || 'U').slice(0, 1).toUpperCase();
   userName.textContent = session.user?.name || session.user?.email || 'Signed in';
-  userSub.textContent = `${session.user?.email || ''} · ${session.serverUrl}`;
+  const serverHost = (() => {
+    try { return new URL(session.serverUrl).host; } catch { return session.serverUrl; }
+  })();
+  userSub.textContent = serverHost;
+  userSub.title = `${session.user?.email || ''} · ${session.serverUrl}`;
 
   const prefs = await getPrefs();
+  document.documentElement.classList.toggle('dark', Boolean(prefs.dark));
+  if (optScrapeFixUrls) optScrapeFixUrls.checked = prefs.scrapeFixUrls !== false;
+  if (optScrapeDownloadMedia) optScrapeDownloadMedia.checked = Boolean(prefs.scrapeDownloadMedia);
   const workspaces = session.workspaces || [];
   populateWorkspaceOptions(workspaceSelect, workspaces);
   const preferredWid = prefs.pdfWorkspaceId || prefs.defaultWorkspaceId;
@@ -796,7 +809,7 @@ openViewerBtn.addEventListener('click', () => {
   window.close();
 });
 
-openEmptyViewerBtn.addEventListener('click', () => {
+openEmptyViewerBtn?.addEventListener('click', () => {
   void openViewerTab({ view: 'overview', workspaceId: workspaceSelect.value || '' });
   window.close();
 });
@@ -936,6 +949,14 @@ saveBookmarkBtn.addEventListener('click', async () => {
   }
 });
 
+optScrapeFixUrls?.addEventListener('change', () => {
+  void savePrefs({ scrapeFixUrls: Boolean(optScrapeFixUrls.checked) });
+});
+
+optScrapeDownloadMedia?.addEventListener('change', () => {
+  void savePrefs({ scrapeDownloadMedia: Boolean(optScrapeDownloadMedia.checked) });
+});
+
 scrapeHtmlBtn.addEventListener('click', async () => {
   if (!activeTabInfo) return;
   saveBookmarkBtn.disabled = true;
@@ -948,9 +969,17 @@ scrapeHtmlBtn.addEventListener('click', async () => {
       url: activeTabInfo.url,
       title: activeTabInfo.title,
       keywords: clipKeywordsInput.value.trim(),
+      fixUrls: optScrapeFixUrls ? Boolean(optScrapeFixUrls.checked) : true,
+      downloadMedia: optScrapeDownloadMedia ? Boolean(optScrapeDownloadMedia.checked) : false,
+      onProgress: (done, total) => {
+        scrapeHtmlBtn.textContent = `Media ${done}/${total}…`;
+      },
     });
     clipKeywordsInput.value = '';
-    showClipStatus(`Saved HTML "${res.pageTitle}"`, {
+    const mediaNote = res.mediaStats && res.mediaStats.total > 0
+      ? ` (${res.mediaStats.savedCount}/${res.mediaStats.total} media saved)`
+      : '';
+    showClipStatus(`Saved HTML "${res.pageTitle}"${mediaNote}`, {
       linkUrl: res.cloudUrl,
       viewerParams: res.file?.url ? {
         kind: 'html',

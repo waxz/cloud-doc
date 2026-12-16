@@ -52,6 +52,8 @@ export async function getPrefs() {
     bookmarkPageTitle: 'Bookmarks',
     scrapeWorkspaceId: '',
     scrapeProjectId: '',
+    scrapeFixUrls: true,
+    scrapeDownloadMedia: false,
     dark: false,
     ...(res[PREFS_KEY] || {}),
   };
@@ -220,6 +222,14 @@ export const api = {
       timeoutMs: 120_000,
     });
   },
+  uploadAsset: (pageId, filename, bytes, mime = 'application/octet-stream') =>
+    request('POST', `/api/pages/${encodeURIComponent(pageId)}/files`, bytes, {
+      headers: {
+        'content-type': mime || 'application/octet-stream',
+        'x-filename': encodeURIComponent(filename || 'asset'),
+      },
+      timeoutMs: 120_000,
+    }),
   uploadHtml: (pageId, filename, htmlText) => {
     const bytes = new TextEncoder().encode(String(htmlText || ''));
     return request('POST', `/api/pages/${encodeURIComponent(pageId)}/files`, bytes, {
@@ -230,6 +240,13 @@ export const api = {
       timeoutMs: 120_000,
     });
   },
+  downloadRemoteFile: (pageId, url, name, referer) =>
+    request(
+      'POST',
+      `/api/pages/${encodeURIComponent(pageId)}/files/remote`,
+      { url, ...(name ? { name } : {}), ...(referer ? { referer } : {}) },
+      { timeoutMs: 120_000 },
+    ),
   downloadRemotePdf: (pageId, url, name) =>
     request('POST', `/api/pages/${encodeURIComponent(pageId)}/files/remote`, { url, ...(name ? { name } : {}) }, { timeoutMs: 120_000 }),
   insertPdfBlock: (pageId, url, name, caption = '') =>

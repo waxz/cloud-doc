@@ -64,37 +64,84 @@ function inlineMarkdown(content: unknown): string {
   }).join('');
 }
 
-/** The comment editor's content as markdown, keeping bold, links, lists, code and LaTeX. */
+const blockQuoteMarkdown = (text: string): string =>
+  text
+    .split('\n')
+    .map((l) => `> ${l}`)
+    .join('\n');
+
+const LIST_TYPES = new Set(['bulletListItem', 'toggleListItem', 'numberedListItem', 'checkListItem']);
+
+/** The comment & page editor's content as Markdown, keeping headings, tables, dividers, code, lists, bookmarks and LaTeX. */
 export function blocksToMarkdown(blocks: Block[]): string {
-  const lines: string[] = [];
-  let number = 0;
+  const chunks: { text: string; isList: boolean }[] = [];
   const walk = (list: Block[], depth: number) => {
+    let number = 0;
     for (const block of list) {
+      if (block.type === 'columnList' || block.type === 'column') {
+        if (block.children?.length) walk(block.children, depth);
+        continue;
+      }
       const pad = '  '.repeat(depth);
       const text = inlineMarkdown(block.content);
       number = block.type === 'numberedListItem' ? number + 1 : 0;
-      if (block.type === 'heading') lines.push(`${'#'.repeat(Math.min(6, Number(block.props?.level ?? 1)))} ${text}`);
-      else if (block.type === 'bulletListItem' || block.type === 'toggleListItem') lines.push(`${pad}- ${text}`);
-      else if (block.type === 'numberedListItem') lines.push(`${pad}${number}. ${text}`);
-      else if (block.type === 'checkListItem') lines.push(`${pad}- [${block.props?.checked ? 'x' : ' '}] ${text}`);
-      else if (block.type === 'quote') lines.push(`> ${text}`);
-      else if (block.type === 'codeBlock') lines.push(`\`\`\`${String(block.props?.language ?? '').replace(/[^\w+#-]/g, '')}`, text, '```');
-      else if (block.type === 'table') lines.push(...tableMarkdown(block.content));
-      else if (block.type === 'image') {
+      if (block.type === 'heading') {
+        chunks.push({ text: `${'#'.repeat(Math.min(6, Number(block.props?.level ?? 1)))} ${text}`, isList: false });
+      } else if (block.type === 'bulletListItem' || block.type === 'toggleListItem') {
+        chunks.push({ text: `${pad}- ${text}`, isList: true });
+      } else if (block.type === 'numberedListItem') {
+        chunks.push({ text: `${pad}${number}. ${text}`, isList: true });
+      } else if (block.type === 'checkListItem') {
+        chunks.push({ text: `${pad}- [${block.props?.checked ? 'x' : ' '}] ${text}`, isList: true });
+      } else if (block.type === 'quote') {
+        chunks.push({ text: blockQuoteMarkdown(text), isList: false });
+      } else if (block.type === 'divider') {
+        chunks.push({ text: '---', isList: false });
+      } else if (block.type === 'codeBlock') {
+        const lang = String(block.props?.language ?? '').replace(/[^\w+#-]/g, '');
+        chunks.push({ text: [`\`\`\`${lang}`, text, '```'].join('\n'), isList: false });
+      } else if (block.type === 'table') {
+        const tableLines = tableMarkdown(block.content);
+        if (tableLines.length) chunks.push({ text: tableLines.join('\n'), isList: false });
+      } else if (block.type === 'image') {
         const url = String(block.props?.url ?? '');
-        if (url) lines.push(`![${String(block.props?.caption || block.props?.name || '').replace(/[\]\n]/g, ' ')}](${url})`);
+        if (url) chunks.push({ text: `![${String(block.props?.caption || block.props?.name || '').replace(/[\]\n]/g, ' ')}](${url})`, isList: false });
       } else if (['video', 'audio', 'file', 'pdf', 'html'].includes(block.type)) {
         const url = String(block.props?.url ?? '');
-        if (url) lines.push(`[${String(block.props?.name || block.props?.caption || url).replace(/[\]\n]/g, ' ')}](${url})`);
+        if (url) chunks.push({ text: `[${String(block.props?.name || block.props?.caption || url).replace(/[\]\n]/g, ' ')}](${url})`, isList: false });
+      } else if (block.type === 'bookmark') {
+        const url = String(block.props?.url ?? '').trim();
+        const title = String(block.props?.title ?? url).replace(/[\]\n]/g, ' ').trim();
+        const note = String(block.props?.note ?? '').trim();
+        const kws = String(block.props?.keywords ?? '')
+          .split(/[,\s]+/)
+          .map((k) => k.replace(/^#+/, '').trim())
+          .filter(Boolean)
+          .map((k) => `#${k}`)
+          .join(' ');
+        const lines: string[] = [];
+        if (url) lines.push(`> [${title || url}](${url})`);
+        else if (title) lines.push(`> ${title}`);
+        if (note) lines.push(blockQuoteMarkdown(note));
+        if (kws) lines.push(`> ${kws}`);
+        if (lines.length) chunks.push({ text: lines.join('\n'), isList: false });
+      } else if (block.type === 'latex') {
+        if (block.props?.source) chunks.push({ text: ['$$', String(block.props.source), '$$'].join('\n'), isList: false });
+      } else if (text || block.children?.length) {
+        if (text) chunks.push({ text, isList: false });
       }
-      else if (block.type === 'latex') {
-        if (block.props?.source) lines.push('$$', String(block.props.source), '$$');
-      } else lines.push(text);
-      if (block.children?.length) walk(block.children, depth + 1);
+      if (block.children?.length) walk(block.children, LIST_TYPES.has(block.type) ? depth + 1 : depth);
     }
   };
   walk(blocks, 0);
-  return lines.join('\n\n').replace(/\n{3,}/g, '\n\n').trim();
+  if (!chunks.length) return '';
+  let result = chunks[0]!.text;
+  for (let idx = 1; idx < chunks.length; idx++) {
+    const prev = chunks[idx - 1]!;
+    const cur = chunks[idx]!;
+    result += (prev.isList && cur.isList ? '\n' : '\n\n') + cur.text;
+  }
+  return result.replace(/\n{3,}/g, '\n\n').trim();
 }
 
 // ---------- markdown text -> React ----------
@@ -215,18 +262,19 @@ function inline(text: string, ctx: Ctx, base = 0): ReactNode[] {
   }
   const parts = [
     '`([^`\\n]+)`',                                   // 1 code
-    '\\$(?!\\s)([^$\\n]*?[^\\s$])\\$(?!\\d)',          // 2 inline math
+    '\\\\\\(([^\\n]*?\\S)\\s*\\\\\\)',                // 2 \( ... \) inline math
+    '\\$(?!\\s)([^$\\n]*?[^\\s$])\\$(?!\\d)',          // 3 inline math
     // No lookbehind anywhere in this file: Safari only has it from iOS 16.4, and a regex it can't read stops the whole
     // page's code from loading. "Doesn't end in a space" is written into the pattern instead (`.*?\\S`), and the
     // "not right after a word character" check for italics is done in the loop below.
-    '\\*\\*(?!\\s)(.*?\\S)\\*\\*',                    // 3 bold
-    '~~(?!\\s)(.*?\\S)~~',                           // 4 strike
-    '\\*(?![\\s*])(.*?[^\\s*])\\*(?![\\w*])',        // 5 italic
-    '\\[([^\\]\\n]+)\\]\\(([^)\\s]+)\\)',              // 6 text, 7 url
-    '(https?:\\/\\/[^\\s<>]*[^\\s<>.,;:!?)\\]\'"])',   // 8 bare url
-    memberPatterns.length ? `(${memberPatterns.join('|')})` : '((?!))', // 9 member
-    '(#[\\p{L}\\p{N}_-]+)',                           // 10 tag
-    '!\\[([^\\]\\n]*)\\]\\(([^)\\s]+)\\)',               // 11 alt, 12 url
+    '(?:\\*\\*(?!\\s)(.*?\\S)\\*\\*|__(?!\\s)(.*?\\S)__)', // 4 **bold** or 5 __bold__
+    '~~(?!\\s)(.*?\\S)~~',                           // 6 strike
+    '(?:\\*(?![\\s*])(.*?[^\\s*])\\*(?![\\w*])|_(?![\\s_])(.*?[^\\s_])_(?![\\w_]))', // 7 *italic* or 8 _italic_
+    '\\[([^\\]\\n]+)\\]\\(([^)\\s]+)\\)',              // 9 text, 10 url
+    '(https?:\\/\\/[^\\s<>]*[^\\s<>.,;:!?)\\]\'"])',   // 11 bare url
+    memberPatterns.length ? `(${memberPatterns.join('|')})` : '((?!))', // 12 member
+    '(#[\\p{L}\\p{N}_-]+)',                           // 13 tag
+    '!\\[([^\\]\\n]*)\\]\\(([^)\\s]+)\\)',               // 14 alt, 15 url
   ];
   const re = new RegExp(parts.join('|'), 'giu');
   const out: ReactNode[] = [];
@@ -239,8 +287,8 @@ function inline(text: string, ctx: Ctx, base = 0): ReactNode[] {
       re.lastIndex += cp !== undefined && cp > 0xffff ? 2 : 1;
       continue;
     }
-    // an italic star right after a word character or another star is just text: look again from the next character
-    if (m[5] !== undefined && m.index > 0 && /[\w*]/.test(text[m.index - 1]!)) {
+    // an italic * or _ right after a word character is treated as literal text
+    if ((m[7] !== undefined || m[8] !== undefined) && m.index > 0 && /[\w*_]/.test(text[m.index - 1]!)) {
       re.lastIndex = m.index + 1;
       continue;
     }
@@ -248,21 +296,24 @@ function inline(text: string, ctx: Ctx, base = 0): ReactNode[] {
     last = m.index! + m[0].length;
     const key = k++;
     if (m[1] !== undefined) out.push(<code key={key} className="comment-code">{m[1]}</code>);
-    else if (m[2] !== undefined) out.push(math(m[2], false, key));
-    else if (m[11] !== undefined) out.push(<Img key={key} alt={m[11]} src={m[12]!} />);
-    else if (m[3] !== undefined) out.push(<strong key={key}>{inline(m[3], ctx, key * 100)}</strong>);
-    else if (m[4] !== undefined) out.push(<s key={key}>{inline(m[4], ctx, key * 100)}</s>);
-    else if (m[5] !== undefined) out.push(<em key={key}>{inline(m[5], ctx, key * 100)}</em>);
-    else if (m[6] !== undefined) out.push(<Link key={key} href={m[7]!}>{inline(m[6], { ...ctx, noLinks: true }, key * 100)}</Link>);
-    else if (m[8] !== undefined) out.push(ctx.noLinks ? m[8] : <Link key={key} href={m[8]}>{m[8]}</Link>);
-    else if (m[9]) {
-      const ids = findMentionedMemberIds(m[9], ctx.members);
+    else if (m[2] !== undefined) out.push(math(m[2].trim(), false, key));
+    else if (m[3] !== undefined) out.push(math(m[3], false, key));
+    else if (m[14] !== undefined) out.push(<Img key={key} alt={m[14]} src={m[15]!} />);
+    else if (m[4] !== undefined) out.push(<strong key={key}>{inline(m[4], ctx, key * 100)}</strong>);
+    else if (m[5] !== undefined) out.push(<strong key={key}>{inline(m[5], ctx, key * 100)}</strong>);
+    else if (m[6] !== undefined) out.push(<s key={key}>{inline(m[6], ctx, key * 100)}</s>);
+    else if (m[7] !== undefined) out.push(<em key={key}>{inline(m[7], ctx, key * 100)}</em>);
+    else if (m[8] !== undefined) out.push(<em key={key}>{inline(m[8], ctx, key * 100)}</em>);
+    else if (m[9] !== undefined) out.push(<Link key={key} href={m[10]!}>{inline(m[9], { ...ctx, noLinks: true }, key * 100)}</Link>);
+    else if (m[11] !== undefined) out.push(ctx.noLinks ? m[11] : <Link key={key} href={m[11]}>{m[11]}</Link>);
+    else if (m[12]) {
+      const ids = findMentionedMemberIds(m[12], ctx.members);
       const matched = ids.length === 1 ? ctx.members.find((x) => x.id === ids[0]) : undefined;
       const token: TokenFilter = matched
         ? { kind: 'member', value: matched.name, email: matched.email }
-        : { kind: 'member', value: m[9].slice(1) };
-      out.push(tokenButton(key, m[9], token, ctx));
-    } else if (m[10]) out.push(tokenButton(key, m[10], { kind: 'tag', value: m[10].slice(1) }, ctx));
+        : { kind: 'member', value: m[12].slice(1) };
+      out.push(tokenButton(key, m[12], token, ctx));
+    } else if (m[13]) out.push(tokenButton(key, m[13], { kind: 'tag', value: m[13].slice(1) }, ctx));
   }
   if (last < text.length) out.push(text.slice(last));
   return out;
@@ -299,12 +350,29 @@ export function RichText({ text, members, onToken, active }: { text: string } & 
       for (i++; i < lines.length && !/^```/.test(lines[i]!); i++) code.push(lines[i]!);
       i++;
       out.push(<pre key={key++} className="comment-pre"><code>{code.join('\n')}</code></pre>);
-    } else if (/^\$\$\s*$/.test(line)) {
-      const src: string[] = [];
-      for (i++; i < lines.length && !/^\$\$\s*$/.test(lines[i]!); i++) src.push(lines[i]!);
-      i++;
-      out.push(math(src.join('\n'), true, key++));
-    } else if (/^\s*\|.*\|?\s*$/.test(line) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(lines[i + 1]!) && lines[i + 1]!.includes('-')) {
+    } else if (/^\$\$\s*$/.test(line) || /^\$\$[^$]+\$\$$/.test(line.trim())) {
+      const single = /^\$\$([^$]+)\$\$$/.exec(line.trim());
+      if (single) {
+        i++;
+        out.push(math(single[1]!.trim(), true, key++));
+      } else {
+        const src: string[] = [];
+        for (i++; i < lines.length && !/^\$\$\s*$/.test(lines[i]!); i++) src.push(lines[i]!);
+        i++;
+        out.push(math(src.join('\n'), true, key++));
+      }
+    } else if (/^\\\[\s*$/.test(line.trim()) || /^\\\[.+\\\]$/.test(line.trim())) {
+      const single = /^\\\[(.+)\\\]$/.exec(line.trim());
+      if (single) {
+        i++;
+        out.push(math(single[1]!.trim(), true, key++));
+      } else {
+        const src: string[] = [];
+        for (i++; i < lines.length && !/^\\\]\s*$/.test(lines[i]!.trim()); i++) src.push(lines[i]!);
+        i++;
+        out.push(math(src.join('\n'), true, key++));
+      }
+    } else if (line.includes('|') && i + 1 < lines.length && lines[i + 1]!.includes('|') && /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/.test(lines[i + 1]!)) {
       // cells are split at every | that has no backslash in front of it
       const split = (row: string) => {
         const body = row.trim().replace(/^\|/, '').replace(/\|$/, '');
@@ -322,7 +390,7 @@ export function RichText({ text, members, onToken, active }: { text: string } & 
       const head = split(line);
       const align = split(lines[i + 1]!).map((c) => (/^:-+:$/.test(c) ? 'center' : /-:$/.test(c) ? 'right' : 'left') as 'left' | 'center' | 'right');
       const rows: string[][] = [];
-      for (i += 2; i < lines.length && /^\s*\|/.test(lines[i]!); i++) rows.push(split(lines[i]!));
+      for (i += 2; i < lines.length && lines[i]!.trim() !== '' && lines[i]!.includes('|'); i++) rows.push(split(lines[i]!));
       out.push(
         <div key={key++} className="comment-table-wrap">
           <table className="comment-table">
@@ -354,8 +422,14 @@ export function RichText({ text, members, onToken, active }: { text: string } & 
       const quote: string[] = [];
       for (; i < lines.length && /^>\s?/.test(lines[i]!); i++) quote.push(lines[i]!.replace(/^>\s?/, ''));
       out.push(<blockquote key={key++} className="comment-quote">{inline(quote.join('\n'), ctx)}</blockquote>);
-    } else if (/^#{1,3}\s+\S/.test(line)) {
-      out.push(<div key={key++} className="comment-heading">{inline(line.replace(/^#{1,3}\s+/, ''), ctx)}</div>);
+    } else if (/^#{1,6}\s+\S/.test(line)) {
+      const hm = /^(#{1,6})\s+(.+)$/.exec(line)!;
+      const lvl = hm[1]!.length;
+      out.push(
+        <div key={key++} className="comment-heading" style={lvl === 1 ? { fontSize: '1.25em' } : lvl === 2 ? { fontSize: '1.12em' } : lvl >= 4 ? { fontSize: '0.96em' } : undefined}>
+          {inline(hm[2]!, ctx)}
+        </div>
+      );
       i++;
     } else if (!line.trim()) {
       i++;

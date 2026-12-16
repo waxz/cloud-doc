@@ -29,11 +29,13 @@ import {
   unhideManagerKeys,
   upsertPdfSession,
 } from './api.js';
+import { localizeHtmlMedia } from './clipper.js';
 import {
   applyHtmlMark,
   clearHtmlMarks,
   describeHtmlElement,
   extractHtmlHeadingOutline,
+  fixHtmlBaseAndUrls,
   isHtmlComment,
   measureInspectBox,
   rangeToHtmlOffsets,
@@ -103,6 +105,8 @@ const htmlZoomLabel = document.getElementById('html-zoom-label');
 const htmlZoomInBtn = document.getElementById('html-zoom-in-btn');
 const htmlZoomResetBtn = document.getElementById('html-zoom-reset-btn');
 const htmlInspectBtn = document.getElementById('html-inspect-btn');
+const htmlFixUrlsBtn = document.getElementById('html-fix-urls-btn');
+const htmlSaveMediaBtn = document.getElementById('html-save-media-btn');
 const htmlSourceLink = document.getElementById('html-source-link');
 const htmlViewer = document.getElementById('html-viewer');
 const htmlInspectorBar = document.getElementById('html-inspector-bar');
@@ -568,6 +572,19 @@ function updatePdfControls() {
         htmlSourceLink.removeAttribute('href');
         htmlSourceLink.classList.add('hidden');
       }
+    }
+    const canSaveCloud = Boolean(session?.token && extractCloudDocFileId(currentHtmlUrl));
+    if (htmlFixUrlsBtn) {
+      htmlFixUrlsBtn.disabled = !canSaveCloud || htmlAssetBusy;
+      htmlFixUrlsBtn.title = canSaveCloud
+        ? 'Resolve relative/lazy image & media URLs and strip <base>'
+        : 'Only saved Cloud Doc HTML files can be updated on server';
+    }
+    if (htmlSaveMediaBtn) {
+      htmlSaveMediaBtn.disabled = !canSaveCloud || !pageSelect?.value || htmlAssetBusy;
+      htmlSaveMediaBtn.title = canSaveCloud && pageSelect?.value
+        ? 'Download attached images/audio/video to Cloud Doc & replace links'
+        : 'Select a Cloud Doc page holding this HTML to localize its media';
     }
     if (htmlInspectBtn) {
       htmlInspectBtn.classList.toggle('is-active', htmlInspecting);
@@ -1678,12 +1695,14 @@ async function resolvePdfPageBinding() {
       });
     }
     await persistReadingStateNow({ allowSuppressed: true }).catch(() => undefined);
+    updatePdfControls();
     return;
   }
 
   if (!session?.token) {
     currentPdfBoundConfirmed = false;
     await persistReadingStateNow({ allowSuppressed: true }).catch(() => undefined);
+    updatePdfControls();
     return;
   }
 
@@ -1695,6 +1714,7 @@ async function resolvePdfPageBinding() {
       pageId: existing.pageId,
     });
     await persistReadingStateNow({ allowSuppressed: true }).catch(() => undefined);
+    updatePdfControls();
     return;
   }
 
@@ -1704,6 +1724,7 @@ async function resolvePdfPageBinding() {
   updateCloudPageLink();
   updateAttachBar();
   updateNoteEditorPopupTitle();
+  updatePdfControls();
   await Promise.all([refreshComments(), loadPageBody()]);
   openBindNoteModal();
 }
@@ -1917,6 +1938,112 @@ async function saveHtmlInspectChanges() {
   }
 }
 
+let htmlAssetBusy = false;
+const htmlMediaBlobCache = new Map();
+
+async function resolveBlobUrlForCloudPath(cloudPathOrUrl) {
+  if (!session?.token || !session?.serverUrl) return '';
+  let normalized = '';
+  try {
+    const u = new URL(cloudPathOrUrl, session.serverUrl);
+    if (u.origin !== session.serverUrl || !u.pathname.startsWith('/api/files/')) return '';
+    normalized = u.pathname + u.search;
+  } catch {
+    return '';
+  }
+  if (htmlMediaBlobCache.has(normalized)) return htmlMediaBlobCache.get(normalized);
+  try {
+    const bytes = await api.fetchFileBytes(normalized);
+    const blobUrl = URL.createObjectURL(new Blob([bytes]));
+    htmlMediaBlobCache.set(normalized, blobUrl);
+    return blobUrl;
+  } catch {
+    return '';
+  }
+}
+
+async function hydrateCloudMediaInHtmlFrame() {
+  const doc = htmlFrame?.contentDocument;
+  if (!doc || !session?.token || !session?.serverUrl) return;
+  for (const el of doc.querySelectorAll('img, audio, video, source')) {
+    const rawSrc = (el.getAttribute('src') || '').trim();
+    if (rawSrc && rawSrc.includes('/api/files/')) {
+      const blobUrl = await resolveBlobUrlForCloudPath(rawSrc);
+      if (blobUrl && htmlFrame.contentDocument === doc) {
+        el.setAttribute('data-cloud-src', rawSrc);
+        el.setAttribute('src', blobUrl);
+      }
+    }
+    const rawPoster = (el.getAttribute('poster') || '').trim();
+    if (rawPoster && rawPoster.includes('/api/files/')) {
+      const blobUrl = await resolveBlobUrlForCloudPath(rawPoster);
+      if (blobUrl && htmlFrame.contentDocument === doc) {
+        el.setAttribute('data-cloud-poster', rawPoster);
+        el.setAttribute('poster', blobUrl);
+      }
+    }
+  }
+}
+
+async function fixHtmlUrlsFromViewer() {
+  const fid = extractCloudDocFileId(currentHtmlUrl);
+  if (!fid || !currentHtmlRaw || htmlAssetBusy) return;
+  htmlAssetBusy = true;
+  if (htmlFixUrlsBtn) htmlFixUrlsBtn.textContent = 'Fixing…';
+  updatePdfControls();
+  try {
+    const { html: fixedHtml, fixedCount } = fixHtmlBaseAndUrls(currentHtmlRaw, currentHtmlSourceUrl);
+    await api.updateFileHtml(fid, fixedHtml);
+    currentHtmlRaw = fixedHtml;
+    currentHtmlFingerprint = await computeSha256Text(fixedHtml);
+    htmlUndoStack = [];
+    htmlFrame.srcdoc = sanitizeHtmlForViewer(fixedHtml, currentHtmlSourceUrl);
+    setSyncState('ok', fixedCount > 0 ? `Fixed ${fixedCount} link(s)` : 'URLs resolved');
+  } catch (err) {
+    setSyncState('error', err?.message || 'Could not fix URLs');
+  } finally {
+    htmlAssetBusy = false;
+    if (htmlFixUrlsBtn) htmlFixUrlsBtn.textContent = 'Fix URLs';
+    updatePdfControls();
+  }
+}
+
+async function downloadMediaFromViewer() {
+  const fid = extractCloudDocFileId(currentHtmlUrl);
+  const pid = pageSelect?.value;
+  if (!fid || !pid || !currentHtmlRaw || htmlAssetBusy) return;
+  htmlAssetBusy = true;
+  if (htmlSaveMediaBtn) htmlSaveMediaBtn.textContent = 'Saving…';
+  updatePdfControls();
+  try {
+    const stats = await localizeHtmlMedia(pid, currentHtmlRaw, currentHtmlSourceUrl, (done, total) => {
+      if (htmlSaveMediaBtn) htmlSaveMediaBtn.textContent = `${done}/${total}`;
+      setSyncState('syncing', `Media ${done}/${total}…`);
+    });
+    if (!stats.total) {
+      setSyncState('ok', 'No external media found');
+      return;
+    }
+    if (!stats.savedCount) {
+      setSyncState('error', 'Could not download external media');
+      return;
+    }
+    await api.updateFileHtml(fid, stats.html);
+    currentHtmlRaw = stats.html;
+    currentHtmlFingerprint = await computeSha256Text(stats.html);
+    htmlUndoStack = [];
+    htmlFrame.srcdoc = sanitizeHtmlForViewer(stats.html, currentHtmlSourceUrl);
+    setSyncState('ok', `Saved ${stats.savedCount}/${stats.total} media (${stats.replacedCount} links)`);
+    if (activeTab === 'files') void loadCloudPdfs();
+  } catch (err) {
+    setSyncState('error', err?.message || 'Could not save media');
+  } finally {
+    htmlAssetBusy = false;
+    if (htmlSaveMediaBtn) htmlSaveMediaBtn.textContent = 'Save Media';
+    updatePdfControls();
+  }
+}
+
 function bindHtmlFrameEvents() {
   if (htmlDetachFrameListeners) {
     htmlDetachFrameListeners();
@@ -2056,6 +2183,7 @@ htmlFrame?.addEventListener('load', () => {
   renderOutline();
   bindHtmlFrameEvents();
   updateHtmlInspectorUi();
+  void hydrateCloudMediaInHtmlFrame();
 });
 
 async function openHtmlFromText(rawHtml, name, canonicalUrl, { cloudFile = false, sourceUrl = '' } = {}) {
@@ -2678,6 +2806,7 @@ async function populatePagesForProject(pid, preferredPageId, opts = {}) {
   updateCloudPageLink();
   updateAttachBar();
   updateNoteEditorPopupTitle();
+  updatePdfControls();
   if (currentPdfDoc && currentPdfBoundConfirmed && pageId && !isSwitchingManagerItem) {
     await persistReadingStateNow({ allowSuppressed: true }).catch(() => undefined);
   }
@@ -4551,6 +4680,8 @@ htmlZoomResetBtn?.addEventListener('click', () => {
 htmlInspectBtn?.addEventListener('click', () => {
   setHtmlInspectorOpen(!htmlInspecting);
 });
+htmlFixUrlsBtn?.addEventListener('click', () => void fixHtmlUrlsFromViewer());
+htmlSaveMediaBtn?.addEventListener('click', () => void downloadMediaFromViewer());
 
 htmlPickToggleBtn?.addEventListener('click', () => {
   htmlPickMode = !htmlPickMode;
@@ -4946,6 +5077,7 @@ pageSelect.addEventListener('change', () => {
   updateCloudPageLink();
   updateAttachBar();
   updateNoteEditorPopupTitle();
+  updatePdfControls();
   if (noteEditorPopup && !noteEditorPopup.classList.contains('hidden') && pageId) {
     noteEditorReadyPageId = '';
     postToNoteEditor({

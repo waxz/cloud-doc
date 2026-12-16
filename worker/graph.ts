@@ -34,6 +34,17 @@ export function normalizeCitationTitle(raw: string): string {
   return clean;
 }
 
+/** Formats comma/whitespace-separated keyword metadata into `#keyword` tokens. */
+export function formatHashtags(raw: unknown): string {
+  if (typeof raw !== 'string' || !raw.trim()) return '';
+  return raw
+    .split(/[,\s]+/)
+    .map((k) => k.replace(/^#+/, '').trim())
+    .filter(Boolean)
+    .map((k) => `#${k}`)
+    .join(' ');
+}
+
 /** Extracts normalized `#keyword` tags from text while skipping URL fragments and pure numbers. */
 export function extractTags(text: string): string[] {
   const seen = new Set<string>();
@@ -172,14 +183,18 @@ export function extractDocumentData(fragment: Y.XmlFragment, ftsMax: number): {
         if (typeof attrs.name === 'string' && attrs.name) metaParts.push(attrs.name);
         if (typeof attrs.sourceUrl === 'string' && attrs.sourceUrl) metaParts.push(attrs.sourceUrl);
         if (typeof attrs.caption === 'string' && attrs.caption) metaParts.push(attrs.caption);
-        if (typeof attrs.keywords === 'string' && attrs.keywords.trim()) {
-          const tags = attrs.keywords
-            .split(/[,\s]+/)
-            .map((k) => k.replace(/^#+/, '').trim())
-            .filter(Boolean)
-            .map((k) => `#${k}`);
-          if (tags.length) metaParts.push(tags.join(' '));
-        }
+        const tags = formatHashtags(attrs.keywords);
+        if (tags) metaParts.push(tags);
+        if (metaParts.length) parts.push(metaParts.join(' '));
+      } else if (node.nodeName === 'bookmark') {
+        const metaParts: string[] = [];
+        if (typeof attrs.title === 'string' && attrs.title) metaParts.push(attrs.title);
+        if (typeof attrs.url === 'string' && attrs.url) metaParts.push(attrs.url);
+        if (typeof attrs.host === 'string' && attrs.host) metaParts.push(attrs.host);
+        if (typeof attrs.savedAt === 'string' && attrs.savedAt) metaParts.push(attrs.savedAt);
+        const tags = formatHashtags(attrs.keywords);
+        if (tags) metaParts.push(tags);
+        if (typeof attrs.note === 'string' && attrs.note) metaParts.push(attrs.note);
         if (metaParts.length) parts.push(metaParts.join(' '));
       }
     }

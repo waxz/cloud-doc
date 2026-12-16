@@ -1272,6 +1272,60 @@ const errors = [];
     const copiedCode = await alice.evaluate(() => navigator.clipboard.readText());
     assert.ok(copiedCode.includes('#include <vector>'), `code copy button writes code to clipboard; got ${copiedCode}`);
 
+    // 4b. Google AI Mode Markdown + LaTeX paste & dedicated Markdown editor mode
+    await alice.locator('.bn-editor').getByText('Toolbar check line').first().click();
+    await alice.keyboard.press('End');
+    await alice.keyboard.press('Enter');
+    await alice.evaluate(() => {
+      const dt = new DataTransfer();
+      dt.setData(
+        'text/plain',
+        '### AI Summary\n\nRelativity says \\(E = mc^2\\).\n\n\\[\n\\int_0^1 x^2\\,dx = \\frac{1}{3}\n\\]'
+      );
+      document.querySelector('.page .bn-editor').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    });
+    await alice.locator('.bn-editor .latex-inline .katex').first().waitFor({ timeout: 5000 });
+    await alice.locator('.bn-editor .latex-block .katex').first().waitFor({ timeout: 5000 });
+    const pastedLatexSrc = await alice.locator('.bn-editor .latex-block textarea').first().inputValue();
+    assert.ok(pastedLatexSrc.includes('\\frac{1}{3}'), `display LaTeX block parsed from Google AI Mode \\[...\\]; got ${pastedLatexSrc}`);
+
+    // Also test KaTeX HTML clipboard paste extracts TeX cleanly
+    await alice.locator('.bn-editor .latex-block').first().click({ position: { x: 4, y: 4 } });
+    await alice.keyboard.press('Enter');
+    await alice.evaluate(() => {
+      const dt = new DataTransfer();
+      dt.setData(
+        'text/html',
+        '<p>Quadratic equation <span class="katex"><span class="katex-mathml"><math><semantics><annotation encoding="application/x-tex">ax^2+bx+c=0</annotation></semantics></math></span><span class="katex-html">gibberish</span></span> done.</p>'
+      );
+      document.querySelector('.page .bn-editor').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    });
+    await alice.waitForFunction(() => [...document.querySelectorAll('.bn-editor .latex-inline input')].some((i) => i.value === 'ax^2+bx+c=0'), null, { timeout: 5000 });
+
+    // Switch to first-class Markdown Mode -> verify split preview renders math -> edit table + divider + tasks + nested lists + quote -> switch back to Edit -> reopen Markdown to confirm table round-trips cleanly
+    await alice.locator('.page-bar').getByText('Markdown', { exact: true }).click();
+    const mdModeBox = alice.getByLabel('Markdown mode editor');
+    await mdModeBox.waitFor({ timeout: 5000 });
+    await alice.locator('.markdown-mode-preview .katex').first().waitFor({ timeout: 5000 });
+    const curMdText = await mdModeBox.inputValue();
+    await mdModeBox.fill(
+      `${curMdText}\n\n$$\n\\alpha + \\beta = \\gamma\n$$\n\n#### Section Four\n\n---\n\n> Quoted note\n\n- [x] Done task\n- Outer item\n  - Inner item\n\n| Metric | Formula |\n| --- | --- |\n| Energy | $E = mc^2$ |`
+    );
+    await alice.locator('.markdown-mode-preview table.comment-table').first().waitFor({ timeout: 5000 });
+    await alice.locator('.markdown-mode-preview hr.comment-hr').first().waitFor({ timeout: 5000 });
+    await alice.locator('.page-bar').getByText('Edit', { exact: true }).click();
+    await alice.waitForFunction(() => [...document.querySelectorAll('.bn-editor .latex-block textarea')].some((t) => t.value.includes('\\alpha + \\beta = \\gamma')), null, { timeout: 5000 });
+    await alice.locator('.bn-editor .bn-block-content[data-content-type="table"] .latex-inline .katex').first().waitFor({ timeout: 5000 });
+    await alice.locator('.bn-editor .bn-block-content[data-content-type="divider"]').first().waitFor({ timeout: 5000 });
+    await alice.locator('.page-bar').getByText('Markdown', { exact: true }).click();
+    const roundTrippedMd = await mdModeBox.inputValue();
+    assert.ok(roundTrippedMd.includes('| Metric | Formula |\n| --- | --- |\n| Energy | $E = mc^2$ |'), `table rows stay contiguous without blank lines; got:\n${roundTrippedMd}`);
+    assert.ok(roundTrippedMd.includes('---'), 'divider preserved in Markdown export');
+    assert.ok(roundTrippedMd.includes('> Quoted note'), 'blockquote preserved in Markdown export');
+    assert.ok(roundTrippedMd.includes('- [x] Done task'), 'checklist item preserved in Markdown export');
+    await alice.locator('.page-bar').getByText('Edit', { exact: true }).click();
+    await alice.locator('.bn-editor .bn-block-content[data-content-type="table"]').first().waitFor({ timeout: 5000 });
+
     // 5. Pasting HTML <table> containing <img> (e.g. GitHub README screenshot table) preserves images
     await alice.locator('.bn-editor').getByText('Toolbar check line').first().click();
     await alice.keyboard.press('End');
@@ -1310,12 +1364,14 @@ const errors = [];
     assert.equal(jumpCheck, true, 'comment jump targets exact anchored occurrence rather than first string match');
 
     // 6. Table cells support LaTeX, images, and lists (bullet, numbered, checklist)
+    const tableCountBefore = await alice.locator('.bn-block-content[data-content-type="table"]').count();
     await alice.locator('.bn-editor').getByText('repeat token second').first().click({ position: { x: 8, y: 10 } });
     await alice.keyboard.press('End');
     await alice.keyboard.press('Enter');
     await alice.keyboard.type('/table');
     await alice.locator('.bn-suggestion-menu').getByText('Table', { exact: true }).first().click();
-    const tableBlock = alice.locator('.bn-block-content[data-content-type="table"]').last();
+    await alice.waitForFunction((n) => document.querySelectorAll('.bn-block-content[data-content-type="table"]').length > n, tableCountBefore, { timeout: 5000 });
+    const tableBlock = alice.locator('.bn-block-content[data-content-type="table"]').filter({ hasNotText: 'Metric' }).last();
     await tableBlock.waitFor({ timeout: 5000 });
     const cells = tableBlock.locator('td');
     // Cell 0: LaTeX via /latex inside cell
