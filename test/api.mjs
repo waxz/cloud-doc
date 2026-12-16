@@ -2045,10 +2045,35 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
   assert.equal(bookmarked.data.inserted, true);
   assert.deepEqual(bookmarked.data.keywords, ['reading', 'ai']);
 
+  // Upload a normal unclipped .html file + post normal text/image notes -> verify neither leaks into Scraped HTML or pdf-notes?includeHtml=1
+  const normalHtmlAttach = await extCall('POST', `/api/pages/${extPage.data.id}/files`, new TextEncoder().encode('<!doctype html><html><body>Regular attachment</body></html>'), {
+    'content-type': 'text/html; charset=utf-8',
+    'x-filename': encodeURIComponent('normal-attachment.html'),
+  });
+  assert.equal(normalHtmlAttach.status, 201);
+  await extCall('POST', `/api/pages/${extPage.data.id}/comments`, {
+    body: 'Normal text note',
+    quote: 'hello',
+    quoteStart: 0,
+    quoteEnd: 5,
+  });
+  await extCall('POST', `/api/pages/${extPage.data.id}/comments`, {
+    body: 'Normal image note',
+    quote: 'diagram',
+    quotePdfUrl: '/api/files/00000000-0000-0000-0000-000000000001/diagram.png',
+    quoteStart: 0,
+    quoteEnd: 0,
+  });
+
   const clipsAll = await extCall('GET', `/api/workspaces/${ws.id}/clips`);
   assert.equal(clipsAll.status, 200);
   assert.equal(clipsAll.data.clips.length, 2);
+  assert.ok(!clipsAll.data.clips.some((c) => c.file_name === 'normal-attachment.html'), 'unclipped HTML file does not appear in scraped HTML clips');
   assert.ok(clipsAll.data.keywords.some((k) => k.keyword === 'ai' && k.count === 2));
+
+  const pdfNotesWithHtml = await extCall('GET', `/api/workspaces/${ws.id}/pdf-notes?includeHtml=1`);
+  assert.equal(pdfNotesWithHtml.status, 200);
+  assert.ok(!pdfNotesWithHtml.data.some((g) => g.kind === 'html' && (g.preview_body === 'Normal text note' || g.preview_body === 'Normal image note')), 'normal text and image notes are never listed as HTML notes');
 
   const clipsFiltered = await extCall('GET', `/api/workspaces/${ws.id}/clips?kind=bookmark&keyword=reading&q=Example`);
   assert.equal(clipsFiltered.status, 200);

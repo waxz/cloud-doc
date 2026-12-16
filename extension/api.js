@@ -52,6 +52,7 @@ export async function getPrefs() {
     bookmarkPageTitle: 'Bookmarks',
     scrapeWorkspaceId: '',
     scrapeProjectId: '',
+    scrapeFolderTitle: 'Scraped HTML',
     scrapeFixUrls: true,
     scrapeDownloadMedia: false,
     dark: false,

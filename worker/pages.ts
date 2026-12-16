@@ -1969,7 +1969,10 @@ export async function listWorkspacePdfNotes(env: Env, u: User | null, wid: strin
     ? '(c.quote_page IS NOT NULL OR (c.quote_page IS NULL AND c.quote_start IS NOT NULL AND c.quote_end IS NOT NULL))'
     : 'c.quote_page IS NOT NULL';
 
-  const [{ results: rows }, { results: wsFiles }] = await Promise.all([
+  const extractFileId = (raw: string | null) =>
+    raw ? (/\/api\/files\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/|$)/i.exec(raw)?.[1]?.toLowerCase() ?? null) : null;
+
+  const [{ results: rows }, { results: wsFiles }, { results: scrapedClips }] = await Promise.all([
     env.DB.prepare(
       `SELECT c.page_id, p.title AS page_title, p.project_id, c.quote_pdf_url, c.quote_pdf_fingerprint,
               c.quote_page, c.quote, c.body, c.resolved_at, c.created_at, COALESCE(c.edited_at, c.created_at) AS activity_at
@@ -1999,21 +2002,40 @@ export async function listWorkspacePdfNotes(env: Env, u: User | null, wid: strin
       }>(),
     env.DB.prepare(
       includeHtml
-        ? "SELECT id, name FROM files WHERE workspace_id = ? AND (mime = ? OR mime LIKE 'text/html%' OR lower(name) LIKE ? OR lower(name) LIKE '%.html' OR lower(name) LIKE '%.htm')"
-        : 'SELECT id, name FROM files WHERE workspace_id = ? AND (mime = ? OR lower(name) LIKE ?)'
+        ? "SELECT id, name, mime FROM files WHERE workspace_id = ? AND (mime = ? OR mime LIKE 'text/html%' OR lower(name) LIKE ? OR lower(name) LIKE '%.html' OR lower(name) LIKE '%.htm')"
+        : 'SELECT id, name, mime FROM files WHERE workspace_id = ? AND (mime = ? OR lower(name) LIKE ?)'
     )
       .bind(wid, 'application/pdf', '%.pdf')
-      .all<{ id: string; name: string }>(),
+      .all<{ id: string; name: string; mime: string }>(),
+    includeHtml
+      ? env.DB.prepare("SELECT page_id, file_url, url FROM web_clips WHERE workspace_id = ? AND kind = 'html'")
+          .bind(wid)
+          .all<{ page_id: string; file_url: string; url: string }>()
+      : Promise.resolve({ results: [] as { page_id: string; file_url: string; url: string }[] }),
   ]);
 
   const fileNames = new Map(wsFiles.map((f) => [f.id.toLowerCase(), f.name]));
-  const extractFileId = (raw: string | null) =>
-    raw ? (/\/api\/files\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/|$)/i.exec(raw)?.[1]?.toLowerCase() ?? null) : null;
+  const htmlFileIds = new Set(
+    wsFiles
+      .filter((f) => f.mime.toLowerCase().startsWith('text/html') || /\.html?$/i.test(f.name))
+      .map((f) => f.id.toLowerCase())
+  );
+  const scrapedFileIds = new Set<string>();
+  const scrapedUrls = new Set<string>();
+  for (const sc of scrapedClips) {
+    if (sc.file_url) {
+      scrapedUrls.add(sc.file_url);
+      const fid = extractFileId(sc.file_url);
+      if (fid) scrapedFileIds.add(fid);
+    }
+    if (sc.url) scrapedUrls.add(sc.url);
+  }
 
   const groups = new Map<
     string,
     {
       kind: 'pdf' | 'html';
+      is_scraped: boolean;
       page_id: string;
       page_title: string;
       project_id: string;
@@ -2033,12 +2055,24 @@ export async function listWorkspacePdfNotes(env: Env, u: User | null, wid: strin
   for (const r of rows) {
     const fileId = extractFileId(r.quote_pdf_url);
     const kind: 'pdf' | 'html' = r.quote_page ? 'pdf' : 'html';
+    const isScraped = kind === 'html' && Boolean(
+      (fileId && scrapedFileIds.has(fileId)) ||
+      (r.quote_pdf_url && scrapedUrls.has(r.quote_pdf_url))
+    );
+    // Ignore non-HTML page/image comments so normal notes never show up as HTML notes
+    if (kind === 'html') {
+      if (!r.quote_pdf_url) continue;
+      if (fileId && !htmlFileIds.has(fileId) && !scrapedFileIds.has(fileId)) continue;
+      const pointsToHtml = isScraped || (!!fileId && htmlFileIds.has(fileId)) || /\.html?(?:$|\?)/i.test(r.quote_pdf_url);
+      if (!pointsToHtml) continue;
+    }
     const identity = r.quote_pdf_fingerprint || (fileId ? `file:${fileId}` : r.quote_pdf_url || '');
     const key = `${kind}\0${r.page_id}\0${identity}`;
     const existing = groups.get(key);
     if (!existing) {
       groups.set(key, {
         kind,
+        is_scraped: isScraped,
         page_id: r.page_id,
         page_title: r.page_title || 'Untitled',
         project_id: r.project_id,
@@ -2089,7 +2123,7 @@ export async function listWorkspaceClips(env: Env, u: User | null, wid: string, 
   const projectMap = new Map(projects.map((p) => [p.id, p]));
   const projectIdsJson = JSON.stringify(projects.map((p) => p.id));
 
-  const [{ results: rows }, { results: htmlFiles }, { results: existingFiles }] = await Promise.all([
+  const [{ results: rows }, { results: existingFiles }] = await Promise.all([
     env.DB.prepare(
       `SELECT c.id, c.workspace_id, c.project_id, c.page_id, c.kind, c.title, c.url, c.file_url, c.file_name,
               c.keywords_json, c.note, c.created_by, c.created_at, p.title AS page_title
@@ -2117,29 +2151,6 @@ export async function listWorkspaceClips(env: Env, u: User | null, wid: string, 
         created_at: number;
         page_title: string;
       }>(),
-    env.DB.prepare(
-      `SELECT f.id, f.name, f.created_at, f.owner_id,
-              fr.page_id AS ref_page_id,
-              p.title AS page_title, p.project_id
-       FROM files f
-       JOIN file_refs fr ON fr.file_id = f.id
-       JOIN pages p ON p.id = fr.page_id
-       WHERE f.workspace_id = ?1
-         AND (f.mime = 'text/html' OR f.mime = 'application/xhtml+xml' OR lower(f.name) LIKE '%.html' OR lower(f.name) LIKE '%.htm')
-         AND p.project_id IN (SELECT value FROM json_each(?2))
-       ORDER BY f.created_at DESC
-       LIMIT 300`
-    )
-      .bind(wid, projectIdsJson)
-      .all<{
-        id: string;
-        name: string;
-        created_at: number;
-        owner_id: string | null;
-        ref_page_id: string;
-        page_title: string;
-        project_id: string;
-      }>(),
     env.DB.prepare('SELECT id FROM files WHERE workspace_id = ?1')
       .bind(wid)
       .all<{ id: string }>(),
@@ -2164,7 +2175,6 @@ export async function listWorkspaceClips(env: Env, u: User | null, wid: string, 
       .catch(() => undefined);
   }
 
-  const seenFileUrls = new Set(validRows.map((r) => r.file_url).filter(Boolean));
   const allClips = validRows.map((r) => {
     const proj = projectMap.get(r.project_id);
     const canDelete = isWsAdmin || r.created_by === user.id || (!!proj && atLeast(proj.role, 'editor'));
@@ -2187,32 +2197,6 @@ export async function listWorkspaceClips(env: Env, u: User | null, wid: string, 
       can_delete: canDelete,
     };
   });
-
-  // Also include standalone uploaded .html files not tracked in web_clips
-  for (const f of htmlFiles) {
-    const fUrl = `/api/files/${f.id}/${encodeURIComponent(f.name)}`;
-    if (seenFileUrls.has(fUrl)) continue;
-    seenFileUrls.add(fUrl);
-    const proj = projectMap.get(f.project_id);
-    allClips.push({
-      id: `file:${f.id}`,
-      workspace_id: wid,
-      project_id: f.project_id,
-      project_name: proj?.name ?? '',
-      page_id: f.ref_page_id,
-      page_title: f.page_title || 'Untitled',
-      kind: 'html',
-      title: f.name.replace(/\.html?$/i, '') || f.name,
-      url: fUrl,
-      file_url: fUrl,
-      file_name: f.name,
-      keywords: [],
-      note: '',
-      created_by: f.owner_id,
-      created_at: f.created_at,
-      can_delete: false,
-    });
-  }
 
   const kwCounts = new Map<string, number>();
   for (const c of allClips) {

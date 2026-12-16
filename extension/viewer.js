@@ -230,6 +230,7 @@ const vSettingBookmarkProject = document.getElementById('v-setting-bookmark-proj
 const vSettingBookmarkPage = document.getElementById('v-setting-bookmark-page');
 const vSettingScrapeWorkspace = document.getElementById('v-setting-scrape-workspace');
 const vSettingScrapeProject = document.getElementById('v-setting-scrape-project');
+const vSettingScrapeFolder = document.getElementById('v-setting-scrape-folder');
 const vSettingsStatus = document.getElementById('v-settings-status');
 const highlightPopover = document.getElementById('highlight-popover');
 const noteEditorPopup = document.getElementById('note-editor-popup');
@@ -3919,13 +3920,24 @@ function managerKeyFor({ fingerprint, fileId, url, pageId }) {
 
 async function gatherManagerItems() {
   const wid = workspaceSelect.value;
-  const [remoteNotes, filesRes, treeRes, rawLocalSessions, hiddenKeys] = await Promise.all([
+  const [remoteNotes, filesRes, treeRes, htmlClipsRes, rawLocalSessions, hiddenKeys] = await Promise.all([
     session?.token && wid ? api.workspacePdfNotes(wid, { includeHtml: true }).catch(() => []) : Promise.resolve([]),
     session?.token && wid ? api.workspaceFiles(wid).catch(() => null) : Promise.resolve(null),
     session?.token && wid ? api.tree(wid).catch(() => null) : Promise.resolve(null),
+    session?.token && wid ? api.workspaceClips(wid, { kind: 'html' }).catch(() => ({ clips: [] })) : Promise.resolve({ clips: [] }),
     listPdfSessions().catch(() => []),
     listHiddenManagerKeys().catch(() => []),
   ]);
+  const scrapedHtmlFileIds = new Set();
+  const scrapedHtmlUrls = new Set();
+  for (const c of (htmlClipsRes?.clips || [])) {
+    if (c.file_url) {
+      scrapedHtmlUrls.add(c.file_url);
+      const fid = extractCloudDocFileId(c.file_url);
+      if (fid) scrapedHtmlFileIds.add(fid.toLowerCase());
+    }
+    if (c.url) scrapedHtmlUrls.add(c.url);
+  }
   const filesListData = filesRes?.files || [];
   const serverFileIds = filesRes ? new Set(filesListData.map((f) => f.id.toLowerCase())) : null;
   const serverPageIds = treeRes ? new Set(Object.values(treeRes.pages || {}).flat().map((p) => p.id)) : null;
@@ -3968,7 +3980,10 @@ async function gatherManagerItems() {
 
   for (const r of remoteNotes) {
     const kind = r.kind === 'html' ? 'html' : 'pdf';
-    const rawFileId = r.file_id || extractCloudDocFileId(r.quote_pdf_url);
+    const rawFileId = (r.file_id || extractCloudDocFileId(r.quote_pdf_url) || '').toLowerCase();
+    if (kind === 'html' && !r.is_scraped && !(rawFileId && scrapedHtmlFileIds.has(rawFileId)) && !(r.quote_pdf_url && scrapedHtmlUrls.has(r.quote_pdf_url))) {
+      continue;
+    }
     const fallbackName = r.file_name || (r.quote_pdf_url ? safeDecodeURIComponent(r.quote_pdf_url.split('?')[0].split('/').pop() || '') : '') || (kind === 'html' ? 'HTML' : 'PDF');
     const matchedCloud = kind === 'pdf' && !rawFileId && (r.quote_pdf_url || '').startsWith('local:')
       ? matchCloudPdfFile(filesListData, { name: fallbackName, pageId: r.page_id })
@@ -4130,7 +4145,8 @@ async function gatherManagerItems() {
 
   const docs = filesListData.filter((f) => {
     const n = (f.name || '').toLowerCase();
-    return f.mime === 'application/pdf' || n.endsWith('.pdf') || f.mime === 'text/html' || n.endsWith('.html') || n.endsWith('.htm');
+    if (f.mime === 'application/pdf' || n.endsWith('.pdf')) return true;
+    return scrapedHtmlFileIds.has(f.id.toLowerCase());
   });
   for (const f of docs) {
     const fKind = (f.mime === 'text/html' || /\.html?$/i.test(f.name || '')) ? 'html' : 'pdf';
@@ -4349,6 +4365,7 @@ async function openViewerSettingsModal() {
   fillWorkspaceSelect(vSettingScrapeWorkspace, workspaces, '— Follow bookmark / default —');
   const scWid = workspaces.some((w) => w.id === prefs.scrapeWorkspaceId) ? prefs.scrapeWorkspaceId : '';
   vSettingScrapeWorkspace.value = scWid;
+  if (vSettingScrapeFolder) vSettingScrapeFolder.value = prefs.scrapeFolderTitle ?? 'Scraped HTML';
 
   await Promise.all([
     fillProjectSelect(vSettingPdfProject, pdfWid, prefs.pdfProjectId),
@@ -5381,6 +5398,13 @@ vSettingScrapeWorkspace?.addEventListener('change', async () => {
 
 vSettingScrapeProject?.addEventListener('change', async () => {
   await savePrefs({ scrapeProjectId: vSettingScrapeProject.value });
+  flashViewerSettingsSaved();
+});
+
+vSettingScrapeFolder?.addEventListener('change', async () => {
+  const val = vSettingScrapeFolder.value.trim();
+  vSettingScrapeFolder.value = val;
+  await savePrefs({ scrapeFolderTitle: val });
   flashViewerSettingsSaved();
 });
 

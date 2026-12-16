@@ -67,6 +67,7 @@ const settingBookmarkProject = document.getElementById('setting-bookmark-project
 const settingBookmarkPage = document.getElementById('setting-bookmark-page');
 const settingScrapeWorkspace = document.getElementById('setting-scrape-workspace');
 const settingScrapeProject = document.getElementById('setting-scrape-project');
+const settingScrapeFolder = document.getElementById('setting-scrape-folder');
 const settingsStatus = document.getElementById('settings-status');
 
 const workspaceSelect = document.getElementById('workspace-select');
@@ -281,13 +282,15 @@ async function refreshClipTargetHint() {
     describe(bmWid, bmWid === prefs.bookmarkWorkspaceId ? prefs.bookmarkProjectId : (bmWid === prefs.pdfWorkspaceId ? prefs.pdfProjectId : '')),
     describe(scWid, scWid === prefs.scrapeWorkspaceId ? prefs.scrapeProjectId : (scWid === prefs.bookmarkWorkspaceId ? prefs.bookmarkProjectId : (scWid === prefs.pdfWorkspaceId ? prefs.pdfProjectId : ''))),
   ]);
-  const targetSummary = bmDest === scDest
+  const scrapeFolder = prefs.scrapeFolderTitle === undefined ? 'Scraped HTML' : String(prefs.scrapeFolderTitle).trim();
+  const scFullDest = scrapeFolder ? `${scDest} / ${scrapeFolder}` : scDest;
+  const targetSummary = bmDest === scFullDest
     ? `→ ${bmDest}`
-    : `BM → ${bmDest} · HTML → ${scDest}`;
+    : `BM → ${bmDest} · HTML → ${scFullDest}`;
   clipTargetHint.textContent = targetSummary;
-  clipTargetHint.title = bmDest === scDest
+  clipTargetHint.title = bmDest === scFullDest
     ? `Saving bookmarks & HTML to: ${bmDest}`
-    : `Bookmarks → ${bmDest} · HTML → ${scDest}`;
+    : `Bookmarks → ${bmDest} · HTML → ${scFullDest}`;
 }
 
 async function openSettingsPanel() {
@@ -309,6 +312,7 @@ async function openSettingsPanel() {
   populateWorkspaceOptions(settingScrapeWorkspace, workspaces, '— Follow bookmark / default —');
   const scWid = workspaces.some((w) => w.id === prefs.scrapeWorkspaceId) ? prefs.scrapeWorkspaceId : '';
   settingScrapeWorkspace.value = scWid;
+  if (settingScrapeFolder) settingScrapeFolder.value = prefs.scrapeFolderTitle ?? 'Scraped HTML';
 
   await Promise.all([
     populateProjectOptions(settingPdfProject, pdfWid, prefs.pdfProjectId, '— First project —'),
@@ -501,13 +505,24 @@ async function loadWorkspacePdfs(workspaceId) {
   }
   filesList.innerHTML = '<div class="empty-note">Loading PDF &amp; HTML notes…</div>';
   try {
-    const [remoteNotes, filesRes, treeRes, rawLocalSessions, hiddenKeys] = await Promise.all([
+    const [remoteNotes, filesRes, treeRes, htmlClipsRes, rawLocalSessions, hiddenKeys] = await Promise.all([
       api.workspacePdfNotes(workspaceId, { includeHtml: true }).catch(() => []),
       api.workspaceFiles(workspaceId).catch(() => null),
       api.tree(workspaceId).catch(() => null),
+      api.workspaceClips(workspaceId, { kind: 'html' }).catch(() => ({ clips: [] })),
       listPdfSessions().catch(() => []),
       listHiddenManagerKeys().catch(() => []),
     ]);
+    const scrapedHtmlFileIds = new Set();
+    const scrapedHtmlUrls = new Set();
+    for (const c of (htmlClipsRes?.clips || [])) {
+      if (c.file_url) {
+        scrapedHtmlUrls.add(c.file_url);
+        const fid = extractCloudDocFileId(c.file_url);
+        if (fid) scrapedHtmlFileIds.add(fid.toLowerCase());
+      }
+      if (c.url) scrapedHtmlUrls.add(c.url);
+    }
     const filesListData = filesRes?.files || [];
     const serverFileIds = filesRes ? new Set(filesListData.map((f) => f.id.toLowerCase())) : null;
     const serverPageIds = treeRes
@@ -524,10 +539,13 @@ async function loadWorkspacePdfs(workspaceId) {
     const hiddenSet = new Set(hiddenKeys);
     const items = [];
 
-    // 1. Remote PDF & HTML notes sessions from Cloud Doc
+    // 1. Remote PDF & Scraped HTML notes sessions from Cloud Doc
     for (const r of remoteNotes) {
       const kind = r.kind === 'html' ? 'html' : 'pdf';
-      const rawFileId = r.file_id || extractCloudDocFileId(r.quote_pdf_url);
+      const rawFileId = (r.file_id || extractCloudDocFileId(r.quote_pdf_url) || '').toLowerCase();
+      if (kind === 'html' && !r.is_scraped && !(rawFileId && scrapedHtmlFileIds.has(rawFileId)) && !(r.quote_pdf_url && scrapedHtmlUrls.has(r.quote_pdf_url))) {
+        continue;
+      }
       const fallbackName = r.file_name || (r.quote_pdf_url ? safeDecodeURIComponent(r.quote_pdf_url.split('?')[0].split('/').pop() || '') : '') || (kind === 'html' ? 'HTML' : 'PDF');
       const matchedCloud = kind === 'pdf' && !rawFileId && (r.quote_pdf_url || '').startsWith('local:')
         ? matchCloudPdfFile(filesListData, { name: fallbackName, pageId: r.page_id })
@@ -611,10 +629,11 @@ async function loadWorkspacePdfs(workspaceId) {
       });
     }
 
-    // 3. Other PDF and HTML files in workspace without notes yet
+    // 3. Other PDF and genuinely scraped HTML files in workspace without notes yet
     const docs = filesListData.filter((f) => {
       const n = (f.name || '').toLowerCase();
-      return f.mime === 'application/pdf' || n.endsWith('.pdf') || f.mime === 'text/html' || n.endsWith('.html') || n.endsWith('.htm');
+      if (f.mime === 'application/pdf' || n.endsWith('.pdf')) return true;
+      return scrapedHtmlFileIds.has(f.id.toLowerCase());
     });
     for (const f of docs) {
       const fKind = (f.mime === 'text/html' || /\.html?$/i.test(f.name || '')) ? 'html' : 'pdf';
@@ -920,6 +939,13 @@ settingScrapeWorkspace.addEventListener('change', async () => {
 
 settingScrapeProject.addEventListener('change', async () => {
   await savePrefs({ scrapeProjectId: settingScrapeProject.value });
+  flashSettingsSaved();
+});
+
+settingScrapeFolder?.addEventListener('change', async () => {
+  const val = settingScrapeFolder.value.trim();
+  settingScrapeFolder.value = val;
+  await savePrefs({ scrapeFolderTitle: val });
   flashSettingsSaved();
 });
 

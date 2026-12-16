@@ -98,6 +98,16 @@ export function cloudPageUrl(serverUrl, workspaceId, pageId) {
   return `${serverUrl}/w/${encodeURIComponent(workspaceId)}/p/${encodeURIComponent(pageId)}`;
 }
 
+async function resolveOrCreateRootPage(tree, projectId, folderTitle) {
+  const cleanTitle = String(folderTitle || '').trim();
+  if (!cleanTitle) return null;
+  const pages = tree?.pages?.[projectId] || [];
+  const lower = cleanTitle.toLowerCase();
+  const rootMatch = pages.find((p) => !p.parent_id && String(p.title || '').trim().toLowerCase() === lower);
+  const existing = rootMatch || pages.find((p) => String(p.title || '').trim().toLowerCase() === lower);
+  return existing || (await api.createPage(projectId, cleanTitle, null));
+}
+
 /**
  * Saves a URL as a clickable bookmark inside the configured workspace-project's Bookmarks page
  * (creating the Bookmarks page automatically if absent).
@@ -106,9 +116,7 @@ export async function saveUrlAsBookmark({ url, title = '', note = '', keywords =
   if (!isHttpUrl(url)) throw new Error('Only http(s) pages can be bookmarked.');
   const { session, prefs, workspaceId, projectId, tree } = await resolveStorageTarget('bookmark');
   const bookmarkTitle = String(prefs.bookmarkPageTitle || 'Bookmarks').trim() || 'Bookmarks';
-  const pages = tree?.pages?.[projectId] || [];
-  const existing = pages.find((p) => String(p.title || '').trim().toLowerCase() === bookmarkTitle.toLowerCase());
-  const targetPage = existing || (await api.createPage(projectId, bookmarkTitle));
+  const targetPage = await resolveOrCreateRootPage(tree, projectId, bookmarkTitle);
   const cleanTitle = String(title || '').trim() || url;
   const kwList = normalizeKeywords(keywords);
   await api.insertBookmark(targetPage.id, { url, title: cleanTitle, note, keywords: kwList });
@@ -116,7 +124,7 @@ export async function saveUrlAsBookmark({ url, title = '', note = '', keywords =
     workspaceId,
     projectId,
     pageId: targetPage.id,
-    pageTitle: existing ? existing.title : bookmarkTitle,
+    pageTitle: targetPage.title || bookmarkTitle,
     keywords: kwList,
     cloudUrl: cloudPageUrl(session.serverUrl, workspaceId, targetPage.id),
   };
@@ -224,6 +232,16 @@ function captureActiveDocumentHtml(options) {
   const charset = document.createElement('meta');
   charset.setAttribute('charset', 'utf-8');
   head.insertBefore(charset, head.firstChild);
+
+  const clipMeta = document.createElement('meta');
+  clipMeta.setAttribute('name', 'cloud-doc-clip');
+  clipMeta.setAttribute('content', 'scraped-html');
+  head.insertBefore(clipMeta, charset.nextSibling);
+
+  const sourceMeta = document.createElement('meta');
+  sourceMeta.setAttribute('name', 'cloud-doc-source');
+  sourceMeta.setAttribute('content', pageUrl);
+  head.insertBefore(sourceMeta, clipMeta.nextSibling);
 
   if (!fixUrls) {
     const base = document.createElement('base');
@@ -356,11 +374,13 @@ export async function scrapeAndSaveTab({ tabId, url = '', title = '', keywords =
   }
   if (!scraped?.html) throw new Error('Captured HTML was empty.');
 
-  const { session, workspaceId, projectId } = await resolveStorageTarget('scrape');
+  const { session, prefs: storagePrefs, workspaceId, projectId, tree } = await resolveStorageTarget('scrape');
   const pageTitle = String(scraped.title || title || scraped.url || 'Web Clip').trim().slice(0, 200);
   const sourceUrl = isHttpUrl(scraped.url) ? scraped.url : url;
   const kwList = normalizeKeywords(keywords);
-  const created = await api.createPage(projectId, pageTitle);
+  const scrapeFolderTitle = storagePrefs.scrapeFolderTitle === undefined ? 'Scraped HTML' : String(storagePrefs.scrapeFolderTitle).trim();
+  const folderPage = scrapeFolderTitle ? await resolveOrCreateRootPage(tree, projectId, scrapeFolderTitle) : null;
+  const created = await api.createPage(projectId, pageTitle, folderPage?.id ?? null);
   let finalHtml = scraped.html;
   let mediaStats = null;
   if (useDownloadMedia) {
@@ -374,6 +394,8 @@ export async function scrapeAndSaveTab({ tabId, url = '', title = '', keywords =
     workspaceId,
     projectId,
     pageId: created.id,
+    folderId: folderPage?.id ?? null,
+    folderTitle: scrapeFolderTitle,
     pageTitle,
     keywords: kwList,
     file: uploaded,
