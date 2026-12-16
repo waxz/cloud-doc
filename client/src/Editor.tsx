@@ -46,6 +46,7 @@ import {
   IconMoodSmile,
   IconPhoto,
   IconPilcrow,
+  IconWorld,
 } from '@tabler/icons-react';
 import { useMediaQuery } from '@mantine/hooks';
 import { forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
@@ -57,7 +58,7 @@ import { readCachedPage, writeCachedPage } from './cache';
 import { attachLiveMode } from './liveMode';
 import { href, navigate } from './route';
 import { IconArticle, IconEyeOff, IconKeyboardHide, IconLayoutColumns, IconLink, IconMessageCircle, IconTextSize } from '@tabler/icons-react';
-import { COMMENT_COLORS, HIGHLIGHT_SHAPES, PageContext, type HighlightShape, schema, type Schema } from './blocks';
+import { COMMENT_COLORS, getHtmlHighlightViewportRect, HIGHLIGHT_SHAPES, isHtmlComment, PageContext, type HighlightShape, schema, type Schema } from './blocks';
 import { createCodeHighlighter } from './codeHighlight';
 import { startBackgroundTask } from './tasks';
 import { errorText, formatBytes, highlightPositions, pollWhenVisible, takeCreatedPageForEdit, takeFind, timeAgo } from './util';
@@ -128,6 +129,45 @@ function citedTargetFromText(text: string, offset: number): string | null {
     if (offset >= start && offset <= end) return citationKey(m[1] ?? m[2] ?? '');
   }
   return null;
+}
+
+const KEYWORD_TAG_RE = /(^|[^\p{L}\p{N}_:/&=#])#([\p{L}\p{N}_-]{1,48})(?![\p{L}\p{N}_-])/gu;
+
+function keywordAtTextOffset(text: string, offset: number): string | null {
+  KEYWORD_TAG_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = KEYWORD_TAG_RE.exec(text)) !== null) {
+    const hashStart = (m.index ?? 0) + (m[1]?.length ?? 0);
+    const end = hashStart + 1 + m[2]!.length;
+    if (offset >= hashStart && offset <= end) {
+      return m[2]!.toLocaleLowerCase();
+    }
+  }
+  return null;
+}
+
+function inlineTextOffsetAtPoint(inline: Element, clientX: number, clientY: number): number | null {
+  const doc = inline.ownerDocument;
+  let container: Node | null = null;
+  let nodeOffset = 0;
+  if (typeof doc.caretRangeFromPoint === 'function') {
+    const range = doc.caretRangeFromPoint(clientX, clientY);
+    if (range && inline.contains(range.startContainer)) {
+      container = range.startContainer;
+      nodeOffset = range.startOffset;
+    }
+  } else if (typeof (doc as Document & { caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null }).caretPositionFromPoint === 'function') {
+    const pos = (doc as Document & { caretPositionFromPoint: (x: number, y: number) => { offsetNode: Node; offset: number } | null }).caretPositionFromPoint(clientX, clientY);
+    if (pos && inline.contains(pos.offsetNode)) {
+      container = pos.offsetNode;
+      nodeOffset = pos.offset;
+    }
+  }
+  if (!container) return null;
+  const pre = doc.createRange();
+  pre.selectNodeContents(inline);
+  pre.setEnd(container, nodeOffset);
+  return pre.toString().length;
 }
 
 interface WorkspaceArticle {
@@ -820,6 +860,7 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
         if (notice.type === 'oversize') return setOversize(notice.over ? { limit: notice.limit ?? 0 } : null);
         // The tab that made a change already has it.
         if (notice.from && notice.from === TAB_ID) return;
+        if (notice.type === 'files') window.dispatchEvent(new CustomEvent('cloud-doc-files-changed'));
         onMessage?.(notice.type);
       } catch {
         // Not one of ours.
@@ -1303,6 +1344,7 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
       const lower = fullText.toLocaleLowerCase();
       for (const comment of highlightComments) {
         if (comment.quote_pdf_url && !comment.quote_page) {
+          if (isHtmlComment(comment)) continue;
           const img = findImageInEditor(editorEl, comment.quote_pdf_url);
           if (!img) continue;
           placed.push({
@@ -1408,9 +1450,16 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
         seen.add(comment.thread_id);
         entries.push({ thread: comment.thread_id, commentId: comment.id, top: first.top, height: first.height });
       }
-      // highlights on PDFs: beside the mark inside the viewer, while it is in view
+      // highlights on PDFs or HTML viewers: beside the mark inside the viewer, while it is in view
       for (const c of highlightComments) {
         if (!c.quote_pdf_url || c.id !== c.thread_id || seen.has(c.thread_id)) continue;
+        if (isHtmlComment(c)) {
+          const rect = getHtmlHighlightViewportRect(c.thread_id);
+          if (!rect || rect.bottom < 0 || rect.top > viewport) continue;
+          seen.add(c.thread_id);
+          entries.push({ thread: c.thread_id, commentId: c.id, top: rect.top, height: rect.height });
+          continue;
+        }
         const mark = document.querySelector<HTMLElement>(`.pdf-highlight[data-thread-id="${CSS.escape(c.thread_id)}"]`);
         const rect = mark?.getBoundingClientRect();
         const clip = mark?.closest('.pdf-pages')?.getBoundingClientRect();
@@ -1522,6 +1571,11 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
       }
       for (const c of highlightComments) {
         if (!c.quote_pdf_url || c.id !== c.thread_id) continue;
+        if (isHtmlComment(c)) {
+          const rect = getHtmlHighlightViewportRect(c.thread_id);
+          if (rect) map[c.thread_id] = Math.round(rect.top - base);
+          continue;
+        }
         const mark = document.querySelector<HTMLElement>(`.pdf-highlight[data-thread-id="${CSS.escape(c.thread_id)}"]`);
         if (mark) map[c.thread_id] = Math.round(mark.getBoundingClientRect().top - base);
       }
@@ -1653,6 +1707,31 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
   }, [synced, pageId]);
 
   useEffect(() => {
+    const saveOrOpen = (
+      text: string,
+      anchor: { page?: number; rects?: number[][]; pdfUrl: string; pdfFingerprint?: string; start?: number; end?: number },
+      color?: string,
+      shape?: string,
+      instant?: boolean
+    ) => {
+      if (instant) {
+        api.addComment(pageId, '', {
+          quote: text,
+          ...(anchor.page !== undefined ? { quotePage: anchor.page } : {}),
+          ...(anchor.rects !== undefined ? { quoteRects: anchor.rects } : {}),
+          quotePdfUrl: anchor.pdfUrl,
+          ...(anchor.pdfFingerprint ? { quotePdfFingerprint: anchor.pdfFingerprint } : {}),
+          ...(anchor.start !== undefined ? { quoteStart: anchor.start } : {}),
+          ...(anchor.end !== undefined ? { quoteEnd: anchor.end } : {}),
+          quoteColor: color,
+          quoteShape: shape,
+        }).then(() => {
+          window.dispatchEvent(new CustomEvent('cloud-doc-comments-changed'));
+        }).catch((err) => onError(errorText(err)));
+      } else {
+        onComment?.(text, anchor, color, shape);
+      }
+    };
     const onPdfComment = (event: Event) => {
       const detail = (event as CustomEvent<{
         text: string;
@@ -1665,24 +1744,40 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
         instant?: boolean;
       }>).detail;
       if (!detail?.text) return;
-      if (detail.instant) {
-        api.addComment(pageId, '', {
-          quote: detail.text,
-          quotePage: detail.page,
-          quoteRects: detail.rects,
-          quotePdfUrl: detail.pdfUrl,
-          ...(detail.pdfFingerprint ? { quotePdfFingerprint: detail.pdfFingerprint } : {}),
-          quoteColor: detail.color,
-          quoteShape: detail.shape,
-        }).then(() => {
-          window.dispatchEvent(new CustomEvent('cloud-doc-comments-changed'));
-        }).catch((err) => onError(errorText(err)));
-      } else {
-        onComment?.(detail.text, { page: detail.page, rects: detail.rects, pdfUrl: detail.pdfUrl, ...(detail.pdfFingerprint ? { pdfFingerprint: detail.pdfFingerprint } : {}) }, detail.color, detail.shape);
-      }
+      saveOrOpen(
+        detail.text,
+        { page: detail.page, rects: detail.rects, pdfUrl: detail.pdfUrl, ...(detail.pdfFingerprint ? { pdfFingerprint: detail.pdfFingerprint } : {}) },
+        detail.color,
+        detail.shape,
+        detail.instant
+      );
+    };
+    const onHtmlComment = (event: Event) => {
+      const detail = (event as CustomEvent<{
+        text: string;
+        start: number;
+        end: number;
+        pdfUrl: string;
+        pdfFingerprint?: string;
+        color?: string;
+        shape?: string;
+        instant?: boolean;
+      }>).detail;
+      if (!detail?.text) return;
+      saveOrOpen(
+        detail.text,
+        { start: detail.start, end: detail.end, pdfUrl: detail.pdfUrl, ...(detail.pdfFingerprint ? { pdfFingerprint: detail.pdfFingerprint } : {}) },
+        detail.color,
+        detail.shape,
+        detail.instant
+      );
     };
     window.addEventListener('cloud-doc-pdf-comment', onPdfComment);
-    return () => window.removeEventListener('cloud-doc-pdf-comment', onPdfComment);
+    window.addEventListener('cloud-doc-html-comment', onHtmlComment);
+    return () => {
+      window.removeEventListener('cloud-doc-pdf-comment', onPdfComment);
+      window.removeEventListener('cloud-doc-html-comment', onHtmlComment);
+    };
   }, [onComment, pageId, onError]);
 
   useEffect(() => {
@@ -1693,6 +1788,17 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
       const editorEl = document.querySelector<HTMLElement>(`.page .bn-editor`);
       if (!editorEl) return;
       const comment = detail.id ? highlightComments.find((c) => c.id === detail.id || c.thread_id === detail.id) : undefined;
+      if (comment && isHtmlComment(comment)) {
+        window.dispatchEvent(new CustomEvent('cloud-doc-show-html-annotation', {
+          detail: {
+            id: comment.thread_id,
+            pdfUrl: comment.quote_pdf_url ?? undefined,
+            pdfFingerprint: comment.quote_pdf_fingerprint ?? undefined,
+            ack: detail.ack,
+          },
+        }));
+        return;
+      }
       const imgUrl = comment?.quote_pdf_url || detail.imageUrl;
       if (imgUrl && !comment?.quote_page) {
         const img = findImageInEditor(editorEl, imgUrl);
@@ -1799,21 +1905,33 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
           }
         }
       }
-      if (!follow || !workspaceId || !workspaceArticles?.length) return;
+      if (!follow) return;
       const inline = target.closest('.bn-inline-content');
       if (!inline) return;
       const sel = window.getSelection();
+      if (sel && !sel.isCollapsed) return;
       const text = inline.textContent ?? '';
-      let matchedKey: string | null = null;
-      if (sel && sel.rangeCount > 0 && inline.contains(sel.anchorNode)) {
+      const pointOffset = inlineTextOffsetAtPoint(inline, event.clientX, event.clientY);
+      let offset = pointOffset;
+      if (offset === null && sel && sel.rangeCount > 0 && inline.contains(sel.anchorNode)) {
         const range = sel.getRangeAt(0);
         const pre = document.createRange();
         pre.selectNodeContents(inline);
         pre.setEnd(range.startContainer, range.startOffset);
-        matchedKey = citedTargetFromText(text, pre.toString().length);
-      } else {
-        matchedKey = citedTargetFromText(text, 0);
+        offset = pre.toString().length;
       }
+
+      if (!anchor && offset !== null) {
+        const clickedKw = keywordAtTextOffset(text, offset);
+        if (clickedKw) {
+          event.preventDefault();
+          window.dispatchEvent(new CustomEvent('cloud-doc-filter-keyword', { detail: { keyword: clickedKw } }));
+          return;
+        }
+      }
+
+      if (!workspaceId || !workspaceArticles?.length) return;
+      const matchedKey = citedTargetFromText(text, offset ?? 0);
       if (!matchedKey) return;
       const article = workspaceArticles.find((a) => citationKey(a.title) === matchedKey);
       if (article) {
@@ -1822,6 +1940,82 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
       }
     },
     [editable, workspaceId, workspaceArticles]
+  );
+
+  // Highlight #keyword tokens cleanly using CSS Custom Highlight API when supported
+  useEffect(() => {
+    const HighlightCtor = (globalThis as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
+    const cssHighlights = (globalThis.CSS as { highlights?: Map<string, unknown> } | undefined)?.highlights;
+    if (!synced || typeof HighlightCtor !== 'function' || !cssHighlights) return;
+    const editorEl = document.querySelector<HTMLElement>('.page .bn-editor');
+    if (!editorEl) return;
+
+    let frame = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const updateHighlights = () => {
+      const targetEl = document.querySelector<HTMLElement>('.page .bn-editor');
+      if (!targetEl) return;
+      const ranges: Range[] = [];
+      const walker = document.createTreeWalker(targetEl, NodeFilter.SHOW_TEXT);
+      let node: Node | null;
+      while ((node = walker.nextNode())) {
+        const parentEl = node.parentElement;
+        if (!parentEl || parentEl.closest('a, code, pre, .pdf-reader, .html-reader')) continue;
+        const val = node.nodeValue ?? '';
+        KEYWORD_TAG_RE.lastIndex = 0;
+        let m: RegExpExecArray | null;
+        while ((m = KEYWORD_TAG_RE.exec(val)) !== null) {
+          const start = (m.index ?? 0) + (m[1]?.length ?? 0);
+          const end = start + 1 + m[2]!.length;
+          const r = document.createRange();
+          r.setStart(node, start);
+          r.setEnd(node, end);
+          ranges.push(r);
+        }
+      }
+      if (ranges.length) cssHighlights.set('cloud-doc-keyword', new HighlightCtor(...ranges));
+      else cssHighlights.delete('cloud-doc-keyword');
+    };
+    const schedule = () => {
+      if (frame) cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        updateHighlights();
+      });
+    };
+
+    schedule();
+    timer = setTimeout(updateHighlights, 80);
+    const observer = new MutationObserver(schedule);
+    observer.observe(editorEl, { childList: true, subtree: true, characterData: true });
+    const unsub = editor.onChange(schedule);
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      clearTimeout(timer);
+      observer.disconnect();
+      unsub();
+      cssHighlights.delete('cloud-doc-keyword');
+    };
+  }, [editor, synced, pageId, editable]);
+
+  const handleKeywordHover = useCallback(
+    (event: React.MouseEvent<HTMLDivElement>) => {
+      const el = event.currentTarget;
+      if (editable && !event.metaKey && !event.ctrlKey) {
+        if (el.style.cursor) el.style.cursor = '';
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      const inline = target?.closest('.bn-inline-content');
+      if (!inline || target?.closest('a')) {
+        if (el.style.cursor) el.style.cursor = '';
+        return;
+      }
+      const offset = inlineTextOffsetAtPoint(inline, event.clientX, event.clientY);
+      const hit = offset !== null ? keywordAtTextOffset(inline.textContent ?? '', offset) : null;
+      el.style.cursor = hit ? 'pointer' : '';
+    },
+    [editable]
   );
 
   const phoneFloatingUIOptions = useMemo(
@@ -1834,6 +2028,8 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
       className={`${synced || cacheReady ? 'page' : 'page is-loading'}${layout === 'article' ? ' is-article' : ''}${!editable && synced ? ' is-reading' : ''}${fontOverrideClass}`}
       aria-busy={!synced && !cacheReady}
       onClick={handleCitationClick}
+      onMouseMove={handleKeywordHover}
+      onMouseLeave={(e) => { e.currentTarget.style.cursor = ''; }}
       onPasteCapture={(event) => {
         if (!editable) return;
         let current: { id: string; type: string; content?: unknown } | undefined;
@@ -2289,7 +2485,7 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
           </div>
         );
       })()}
-      <PageContext.Provider value={{ pageId, canComment: canComment && !!onComment }}>
+      <PageContext.Provider value={{ pageId, canComment: canComment && !!onComment, canEdit }}>
       <BlockNoteView editor={editor} theme={dark ? 'dark' : 'light'} editable={editable} formattingToolbar={false} slashMenu={false}>
         {editable && (
           <FormattingToolbarController
@@ -2340,6 +2536,14 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
                   group: 'Media',
                   icon: <IconFileTypePdf size={18} />,
                   onItemClick: () => insertOrUpdateBlockForSlashMenu(editor, { type: 'pdf', props: { pageId, commentable: canComment } }),
+                },
+                {
+                  title: 'HTML',
+                  subtext: 'Embed an HTML page snapshot',
+                  aliases: ['html', 'webpage', 'web', 'embed'],
+                  group: 'Media',
+                  icon: <IconWorld size={18} />,
+                  onItemClick: () => insertOrUpdateBlockForSlashMenu(editor, { type: 'html', props: { pageId } }),
                 },
                 {
                   title: 'LaTeX',
@@ -3545,7 +3749,7 @@ function SaveRemoteFileButton({ pageId, onError }: { pageId: string; onError: (m
   const blocks = useSelectedBlocks(editor);
   const [busy, setBusy] = useState(false);
   const block = blocks.length === 1 ? blocks[0] : undefined;
-  if (!block || !editor.isEditable || !['image', 'video', 'audio', 'pdf', 'file'].includes(block.type)) return null;
+  if (!block || !editor.isEditable || !['image', 'video', 'audio', 'pdf', 'html', 'file'].includes(block.type)) return null;
   const props = block.props as { url?: string; name?: string };
   const url = String(props.url ?? '').trim();
   const isRemote = /^https?:\/\//i.test(url) && !url.startsWith(`${window.location.origin}/api/files/`);

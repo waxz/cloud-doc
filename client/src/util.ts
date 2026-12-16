@@ -235,11 +235,34 @@ export function takeCreatedPageForEdit(pageId: string): boolean {
   return true;
 }
 
-/** The block type for an uploaded file: images and PDFs render inline; all other files use a download link block. */
-export function blockTypeFor(mime: string): 'image' | 'pdf' | 'file' {
-  if (mime.startsWith('image/')) return 'image';
-  if (mime === 'application/pdf') return 'pdf';
+/** The block type for an uploaded file: images, PDFs, and HTML render inline; all other files use a download link block. */
+export function blockTypeFor(mime: string): 'image' | 'pdf' | 'html' | 'file' {
+  const clean = mime.split(';')[0]!.trim().toLowerCase();
+  if (clean.startsWith('image/')) return 'image';
+  if (clean === 'application/pdf') return 'pdf';
+  if (clean === 'text/html' || clean === 'application/xhtml+xml') return 'html';
   return 'file';
+}
+
+const DEFAULT_WORKSPACE_KEY = 'cloud-doc-default-workspace';
+
+/** Returns the browser-local default workspace ID, or empty string if unset. */
+export function getBrowserDefaultWorkspace(): string {
+  try {
+    return localStorage.getItem(DEFAULT_WORKSPACE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+/** Saves or clears the browser-local default workspace ID. */
+export function setBrowserDefaultWorkspace(workspaceId: string): void {
+  try {
+    if (workspaceId) localStorage.setItem(DEFAULT_WORKSPACE_KEY, workspaceId);
+    else localStorage.removeItem(DEFAULT_WORKSPACE_KEY);
+  } catch {
+    /* localStorage may be unavailable */
+  }
 }
 
 /**

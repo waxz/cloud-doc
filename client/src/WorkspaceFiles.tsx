@@ -1,12 +1,12 @@
 import { ActionIcon, Anchor, Badge, Button, Group, Loader, Modal, SegmentedControl, Stack, Text, TextInput, Tooltip } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { IconCopy, IconDownload, IconFile, IconFileTypePdf, IconMovie, IconMusic, IconPhoto, IconRowInsertBottom, IconSearch, IconTrash } from '@tabler/icons-react';
+import { IconCopy, IconDownload, IconFile, IconFileTypePdf, IconMovie, IconMusic, IconPhoto, IconRowInsertBottom, IconSearch, IconTrash, IconWorld } from '@tabler/icons-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, type User, type WorkspaceFile } from './api';
 import { downloadHrefFor } from './blocks';
 import { blockTypeFor, deleteFileAsking, errorText, formatBytes, timeAgo } from './util';
 
-const ICON = { image: IconPhoto, video: IconMovie, audio: IconMusic, pdf: IconFileTypePdf, file: IconFile };
+const ICON = { image: IconPhoto, video: IconMovie, audio: IconMusic, pdf: IconFileTypePdf, html: IconWorld, file: IconFile };
 
 /**
  * Everything uploaded to a workspace. A file is not tied to one page: several pages can show it, it survives

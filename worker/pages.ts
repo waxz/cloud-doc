@@ -15,7 +15,7 @@ import { parseWorkspaceStyle } from './workspaces.js';
 import { avatarUrl, requireUser, type User } from './auth.js';
 import { checkCommentLimit, checkPageLimit, deletePageHistory, pastCommentLimit, pastPageLimit, storageById, storageClient, workspaceLimits, workspaceOfPage, workspaceUsage } from './storage.js';
 import { syncPageCommentsToStorage, syncWorkspaceManifest } from './sync-storage.js';
-import { cloneFilesToWorkspace, deleteTreeFiles, detachMovedFiles } from './files.js';
+import { cloneFilesToWorkspace, deleteTreeFiles, detachMovedFiles, removeUnsharedFile } from './files.js';
 import { extractTags, normalizeCitationTitle, parseStoredGraph } from './graph.js';
 import type { Env } from './env.js';
 import { fileIdsInText } from './rewrite.js';
@@ -634,6 +634,111 @@ export async function insertPdfBlock(req: Request, env: Env, u: User | null, id:
     throw new HttpError(response.status, result.error ?? 'could not insert PDF block');
   }
   return json(await response.json(), 201);
+}
+
+/** Normalizes user-supplied keywords (comma/space separated or string array) into clean lowercase tags. */
+function normalizeKeywords(raw: unknown): string[] {
+  const tokens: string[] = [];
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item === 'string') tokens.push(...item.split(','));
+    }
+  } else if (typeof raw === 'string') {
+    tokens.push(...(raw.includes(',') ? raw.split(',') : raw.split(/\s+/)));
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of tokens) {
+    const clean = part
+      .trim()
+      .replace(/^#+/, '')
+      .replace(/\s+/g, '-')
+      .replace(/[^\p{L}\p{N}_-]+/gu, '')
+      .slice(0, 48)
+      .toLocaleLowerCase();
+    if (!clean || !/\p{L}|\p{N}/u.test(clean) || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+/** Inserts an embedded HTML viewer block into a page (mirrors `insertPdfBlock`). */
+export async function insertHtmlBlock(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
+  const user = requireUser(u);
+  const access = await requirePage(req, env, user, id, 'editor');
+  if (access.viaShare) throw new HttpError(403, 'share links cannot insert HTML blocks');
+  await requireProject(env, user, access.page.project_id, 'editor');
+  const body = await readJson<{ url?: unknown; name?: unknown; caption?: unknown; sourceUrl?: unknown; keywords?: unknown; title?: unknown }>(req);
+  const url = str(body.url, 'url', 2000);
+  if (!url.startsWith('/api/files/') && !/^https?:\/\//i.test(url)) {
+    throw new HttpError(400, 'url must be a Cloud Doc file path or http(s) URL');
+  }
+  const name = str(body.name, 'name', 240);
+  const caption = typeof body.caption === 'string' ? body.caption.slice(0, 1000) : '';
+  const sourceUrl = typeof body.sourceUrl === 'string' ? body.sourceUrl.trim().slice(0, 2000) : '';
+  if (sourceUrl && !/^https?:\/\//i.test(sourceUrl)) {
+    throw new HttpError(400, 'sourceUrl must be an http(s) URL');
+  }
+  const keywords = normalizeKeywords(body.keywords);
+  const response = await (await room(env, id)).fetch(new Request('http://room/insert-html', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ url, name, caption, sourceUrl, keywords }),
+  }));
+  if (!response.ok) {
+    const result = await response.json() as { error?: string };
+    throw new HttpError(response.status, result.error ?? 'could not insert HTML block');
+  }
+  const roomData = await response.json() as Record<string, unknown>;
+  const wid = await workspaceOfPage(env, id);
+  const clipId = newId();
+  const clipTitle = (typeof body.title === 'string' && body.title.trim() ? body.title.trim() : (access.page.title || name.replace(/\.html?$/i, '') || name)).slice(0, 300);
+  const now = Date.now();
+  await env.DB.prepare(
+    `INSERT INTO web_clips (id, workspace_id, project_id, page_id, kind, title, url, file_url, file_name, keywords_json, note, created_by, created_at)
+     VALUES (?, ?, ?, ?, 'html', ?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(clipId, wid, access.page.project_id, id, clipTitle, sourceUrl || url, url, name, JSON.stringify(keywords), caption, user.id, now)
+    .run();
+  return json({ ...roomData, clipId, keywords }, 201);
+}
+
+/** Appends a clickable URL bookmark item to a page. */
+export async function insertBookmark(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
+  const user = requireUser(u);
+  const access = await requirePage(req, env, user, id, 'editor');
+  if (access.viaShare) throw new HttpError(403, 'share links cannot add bookmarks');
+  await requireProject(env, user, access.page.project_id, 'editor');
+  const body = await readJson<{ url?: unknown; title?: unknown; note?: unknown; keywords?: unknown }>(req);
+  const url = str(body.url, 'url', 2000);
+  if (!/^https?:\/\//i.test(url)) {
+    throw new HttpError(400, 'bookmark url must start with http:// or https://');
+  }
+  const title = typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 300) : url;
+  const note = typeof body.note === 'string' ? body.note.trim().slice(0, 1000) : '';
+  const keywords = normalizeKeywords(body.keywords);
+  const response = await (await room(env, id)).fetch(new Request('http://room/insert-bookmark', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ url, title, note, keywords }),
+  }));
+  if (!response.ok) {
+    const result = await response.json() as { error?: string };
+    throw new HttpError(response.status, result.error ?? 'could not insert bookmark');
+  }
+  const roomData = await response.json() as Record<string, unknown>;
+  const wid = await workspaceOfPage(env, id);
+  const clipId = newId();
+  const now = Date.now();
+  await env.DB.prepare(
+    `INSERT INTO web_clips (id, workspace_id, project_id, page_id, kind, title, url, file_url, file_name, keywords_json, note, created_by, created_at)
+     VALUES (?, ?, ?, ?, 'bookmark', ?, ?, '', '', ?, ?, ?, ?)`
+  )
+    .bind(clipId, wid, access.page.project_id, id, title, url, JSON.stringify(keywords), note, user.id, now)
+    .run();
+  return json({ ...roomData, clipId, keywords }, 201);
 }
 
 /**
@@ -1851,24 +1956,28 @@ export async function openShare(env: Env, u: User | null, token: string): Promis
   );
 }
 
-/** Lists PDF note groups across a workspace's visible pages so readers can resume any PDF-notes session. */
-export async function listWorkspacePdfNotes(env: Env, u: User | null, wid: string): Promise<Response> {
+/** Lists PDF (and optionally HTML) note groups across a workspace's visible pages so readers can resume sessions. */
+export async function listWorkspacePdfNotes(env: Env, u: User | null, wid: string, reqUrl?: URL): Promise<Response> {
   const user = requireUser(u);
   await requireWorkspace(env, user, wid);
   const projects = await visibleProjects(env, user, wid);
   if (!projects.length) return json([]);
+  const includeHtml = reqUrl?.searchParams.get('includeHtml') === '1';
   const projectMap = new Map(projects.map((p) => [p.id, p.name]));
   const projectIdsJson = JSON.stringify(projects.map((p) => p.id));
+  const anchorWhere = includeHtml
+    ? '(c.quote_page IS NOT NULL OR (c.quote_page IS NULL AND c.quote_start IS NOT NULL AND c.quote_end IS NOT NULL))'
+    : 'c.quote_page IS NOT NULL';
 
   const [{ results: rows }, { results: wsFiles }] = await Promise.all([
     env.DB.prepare(
       `SELECT c.page_id, p.title AS page_title, p.project_id, c.quote_pdf_url, c.quote_pdf_fingerprint,
-              c.quote, c.body, c.resolved_at, c.created_at, COALESCE(c.edited_at, c.created_at) AS activity_at
+              c.quote_page, c.quote, c.body, c.resolved_at, c.created_at, COALESCE(c.edited_at, c.created_at) AS activity_at
        FROM comments c
        JOIN pages p ON p.id = c.page_id
        WHERE c.id = c.thread_id
          AND p.project_id IN (SELECT value FROM json_each(?1))
-         AND c.quote_page IS NOT NULL
+         AND ${anchorWhere}
          AND (c.quote_pdf_url IS NOT NULL OR c.quote_pdf_fingerprint IS NOT NULL)
          AND (c.visibility = 'public' OR c.author_id = ?2 OR (c.visibility = 'mentioned' AND instr(c.visible_to_json, '"' || ?2 || '"') > 0))
        ORDER BY activity_at DESC
@@ -1881,13 +1990,18 @@ export async function listWorkspacePdfNotes(env: Env, u: User | null, wid: strin
         project_id: string;
         quote_pdf_url: string | null;
         quote_pdf_fingerprint: string | null;
+        quote_page: number | null;
         quote: string | null;
         body: string;
         resolved_at: number | null;
         created_at: number;
         activity_at: number;
       }>(),
-    env.DB.prepare('SELECT id, name FROM files WHERE workspace_id = ? AND (mime = ? OR lower(name) LIKE ?)')
+    env.DB.prepare(
+      includeHtml
+        ? "SELECT id, name FROM files WHERE workspace_id = ? AND (mime = ? OR mime LIKE 'text/html%' OR lower(name) LIKE ? OR lower(name) LIKE '%.html' OR lower(name) LIKE '%.htm')"
+        : 'SELECT id, name FROM files WHERE workspace_id = ? AND (mime = ? OR lower(name) LIKE ?)'
+    )
       .bind(wid, 'application/pdf', '%.pdf')
       .all<{ id: string; name: string }>(),
   ]);
@@ -1899,6 +2013,7 @@ export async function listWorkspacePdfNotes(env: Env, u: User | null, wid: strin
   const groups = new Map<
     string,
     {
+      kind: 'pdf' | 'html';
       page_id: string;
       page_title: string;
       project_id: string;
@@ -1917,11 +2032,13 @@ export async function listWorkspacePdfNotes(env: Env, u: User | null, wid: strin
 
   for (const r of rows) {
     const fileId = extractFileId(r.quote_pdf_url);
-    const pdfIdentity = r.quote_pdf_fingerprint || (fileId ? `file:${fileId}` : r.quote_pdf_url || '');
-    const key = `${r.page_id}\0${pdfIdentity}`;
+    const kind: 'pdf' | 'html' = r.quote_page ? 'pdf' : 'html';
+    const identity = r.quote_pdf_fingerprint || (fileId ? `file:${fileId}` : r.quote_pdf_url || '');
+    const key = `${kind}\0${r.page_id}\0${identity}`;
     const existing = groups.get(key);
     if (!existing) {
       groups.set(key, {
+        kind,
         page_id: r.page_id,
         page_title: r.page_title || 'Untitled',
         project_id: r.project_id,
@@ -1950,4 +2067,198 @@ export async function listWorkspacePdfNotes(env: Env, u: User | null, wid: strin
   }
 
   return json([...groups.values()].sort((a, b) => b.latest_at - a.latest_at).slice(0, 100));
+}
+
+function parseKeywordsJson(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === 'string' && !!x) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Lists and searches saved bookmarks and scraped HTML clips across visible projects in a workspace. */
+export async function listWorkspaceClips(env: Env, u: User | null, wid: string, reqUrl: URL): Promise<Response> {
+  const user = requireUser(u);
+  const wsRole = await requireWorkspace(env, user, wid);
+  const isWsAdmin = wsRole === 'owner' || wsRole === 'admin';
+  const projects = await visibleProjects(env, user, wid);
+  if (!projects.length) return json({ clips: [], keywords: [] });
+  const projectMap = new Map(projects.map((p) => [p.id, p]));
+  const projectIdsJson = JSON.stringify(projects.map((p) => p.id));
+
+  const [{ results: rows }, { results: htmlFiles }, { results: existingFiles }] = await Promise.all([
+    env.DB.prepare(
+      `SELECT c.id, c.workspace_id, c.project_id, c.page_id, c.kind, c.title, c.url, c.file_url, c.file_name,
+              c.keywords_json, c.note, c.created_by, c.created_at, p.title AS page_title
+       FROM web_clips c
+       JOIN pages p ON p.id = c.page_id
+       WHERE c.workspace_id = ?1
+         AND c.project_id IN (SELECT value FROM json_each(?2))
+       ORDER BY c.created_at DESC
+       LIMIT 500`
+    )
+      .bind(wid, projectIdsJson)
+      .all<{
+        id: string;
+        workspace_id: string;
+        project_id: string;
+        page_id: string;
+        kind: 'bookmark' | 'html';
+        title: string;
+        url: string;
+        file_url: string;
+        file_name: string;
+        keywords_json: string;
+        note: string;
+        created_by: string | null;
+        created_at: number;
+        page_title: string;
+      }>(),
+    env.DB.prepare(
+      `SELECT f.id, f.name, f.created_at, f.owner_id,
+              fr.page_id AS ref_page_id,
+              p.title AS page_title, p.project_id
+       FROM files f
+       JOIN file_refs fr ON fr.file_id = f.id
+       JOIN pages p ON p.id = fr.page_id
+       WHERE f.workspace_id = ?1
+         AND (f.mime = 'text/html' OR f.mime = 'application/xhtml+xml' OR lower(f.name) LIKE '%.html' OR lower(f.name) LIKE '%.htm')
+         AND p.project_id IN (SELECT value FROM json_each(?2))
+       ORDER BY f.created_at DESC
+       LIMIT 300`
+    )
+      .bind(wid, projectIdsJson)
+      .all<{
+        id: string;
+        name: string;
+        created_at: number;
+        owner_id: string | null;
+        ref_page_id: string;
+        page_title: string;
+        project_id: string;
+      }>(),
+    env.DB.prepare('SELECT id FROM files WHERE workspace_id = ?1')
+      .bind(wid)
+      .all<{ id: string }>(),
+  ]);
+
+  const existingFileIds = new Set(existingFiles.map((f) => f.id.toLowerCase()));
+  const clipFileId = (raw: string) => /\/api\/files\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/|$)/i.exec(raw)?.[1]?.toLowerCase() ?? '';
+  const staleClipIds: string[] = [];
+  const validRows = rows.filter((r) => {
+    if (r.kind !== 'html' || !r.file_url) return true;
+    const fid = clipFileId(r.file_url);
+    if (fid && !existingFileIds.has(fid)) {
+      staleClipIds.push(r.id);
+      return false;
+    }
+    return true;
+  });
+  if (staleClipIds.length) {
+    await env.DB.prepare('DELETE FROM web_clips WHERE id IN (SELECT value FROM json_each(?))')
+      .bind(JSON.stringify(staleClipIds))
+      .run()
+      .catch(() => undefined);
+  }
+
+  const seenFileUrls = new Set(validRows.map((r) => r.file_url).filter(Boolean));
+  const allClips = validRows.map((r) => {
+    const proj = projectMap.get(r.project_id);
+    const canDelete = isWsAdmin || r.created_by === user.id || (!!proj && atLeast(proj.role, 'editor'));
+    return {
+      id: r.id,
+      workspace_id: r.workspace_id,
+      project_id: r.project_id,
+      project_name: proj?.name ?? '',
+      page_id: r.page_id,
+      page_title: r.page_title || 'Untitled',
+      kind: r.kind,
+      title: r.title,
+      url: r.url,
+      file_url: r.file_url,
+      file_name: r.file_name,
+      keywords: parseKeywordsJson(r.keywords_json),
+      note: r.note,
+      created_by: r.created_by,
+      created_at: r.created_at,
+      can_delete: canDelete,
+    };
+  });
+
+  // Also include standalone uploaded .html files not tracked in web_clips
+  for (const f of htmlFiles) {
+    const fUrl = `/api/files/${f.id}/${encodeURIComponent(f.name)}`;
+    if (seenFileUrls.has(fUrl)) continue;
+    seenFileUrls.add(fUrl);
+    const proj = projectMap.get(f.project_id);
+    allClips.push({
+      id: `file:${f.id}`,
+      workspace_id: wid,
+      project_id: f.project_id,
+      project_name: proj?.name ?? '',
+      page_id: f.ref_page_id,
+      page_title: f.page_title || 'Untitled',
+      kind: 'html',
+      title: f.name.replace(/\.html?$/i, '') || f.name,
+      url: fUrl,
+      file_url: fUrl,
+      file_name: f.name,
+      keywords: [],
+      note: '',
+      created_by: f.owner_id,
+      created_at: f.created_at,
+      can_delete: false,
+    });
+  }
+
+  const kwCounts = new Map<string, number>();
+  for (const c of allClips) {
+    for (const kw of c.keywords) {
+      kwCounts.set(kw, (kwCounts.get(kw) ?? 0) + 1);
+    }
+  }
+  const keywords = [...kwCounts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([keyword, count]) => ({ keyword, count }));
+
+  const kindFilter = reqUrl.searchParams.get('kind') || 'all';
+  const kwFilter = (reqUrl.searchParams.get('keyword') || '').trim().replace(/^#+/, '').toLocaleLowerCase();
+  const rawQuery = (reqUrl.searchParams.get('q') || '').trim().toLocaleLowerCase();
+  const terms = rawQuery.split(/\s+/).map((t) => t.replace(/^#+/, '')).filter(Boolean).slice(0, 8);
+
+  const filtered = allClips.filter((c) => {
+    if (kindFilter === 'bookmark' && c.kind !== 'bookmark') return false;
+    if (kindFilter === 'html' && c.kind !== 'html') return false;
+    if (kwFilter && !c.keywords.includes(kwFilter)) return false;
+    if (terms.length) {
+      const haystack = `${c.title}\n${c.url}\n${c.note}\n${c.page_title}\n${c.project_name}\n${c.file_name}\n${c.keywords.join(' ')}`.toLocaleLowerCase();
+      if (!terms.every((t) => haystack.includes(t))) return false;
+    }
+    return true;
+  });
+
+  filtered.sort((a, b) => b.created_at - a.created_at);
+  return json({ clips: filtered.slice(0, 300), keywords });
+}
+
+/** Deletes a saved bookmark/HTML clip record (editors on the page or workspace admins). */
+export async function deleteWebClip(req: Request, env: Env, u: User | null, clipId: string): Promise<Response> {
+  const user = requireUser(u);
+  const row = await env.DB.prepare('SELECT id, workspace_id, page_id, kind, file_url, created_by FROM web_clips WHERE id = ?')
+    .bind(clipId)
+    .first<{ id: string; workspace_id: string; page_id: string; kind: 'bookmark' | 'html'; file_url: string; created_by: string | null }>();
+  if (!row) throw new HttpError(404, 'no such clip');
+  const access = await requirePage(req, env, user, row.page_id, 'viewer');
+  const wsRole = await requireWorkspace(env, user, row.workspace_id);
+  const canDelete = wsRole === 'owner' || wsRole === 'admin' || row.created_by === user.id || (!access.viaShare && atLeast(access.role, 'editor'));
+  if (!canDelete) throw new HttpError(403, 'you may not delete this clip');
+  await env.DB.prepare('DELETE FROM web_clips WHERE id = ?').bind(clipId).run();
+  if (row.kind === 'html' && row.file_url) {
+    const fid = /\/api\/files\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/|$)/i.exec(row.file_url)?.[1];
+    if (fid) await removeUnsharedFile(env, user, fid, row.page_id).catch(() => undefined);
+  }
+  return noContent();
 }

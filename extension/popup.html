@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Cloud Doc PDF Notes</title>
+  <title>Cloud Doc Notes &amp; Clipper</title>
   <link rel="stylesheet" href="popup.css" />
 </head>
 <body>
@@ -12,10 +12,14 @@
       <img src="icons/icon48.png" alt="" class="brand-icon" />
       <div>
         <div class="brand-title">Cloud Doc</div>
-        <div class="brand-sub">PDF Reader &amp; Synced Notes</div>
+        <div class="brand-sub">PDF, HTML &amp; Web Clipper</div>
       </div>
     </div>
-    <button id="open-viewer-btn" class="btn btn-ghost btn-sm" type="button" title="Open PDF Annotator">Open Viewer</button>
+    <div class="topbar-actions">
+      <button id="open-overview-btn" class="btn btn-ghost btn-sm" type="button" title="Jump to Overview">Overview</button>
+      <button id="open-settings-btn" class="btn btn-ghost btn-sm hidden" type="button" title="Extension Settings">Settings</button>
+      <button id="open-viewer-btn" class="btn btn-ghost btn-sm" type="button" title="Open Viewer">Viewer</button>
+    </div>
   </header>
 
   <main id="login-view" class="panel hidden">
@@ -54,9 +58,26 @@
       <button id="open-tab-pdf-btn" class="btn btn-primary" type="button">Open &amp; Take Notes</button>
     </section>
 
+    <section id="tab-web-card" class="web-card hidden">
+      <div class="web-card-head">
+        <span class="card-label">Current Web Page</span>
+        <button id="clip-configure-btn" class="link-btn" type="button">Storage settings</button>
+      </div>
+      <div class="tab-pdf-name" id="tab-web-title">Page title</div>
+      <div class="tab-web-url" id="tab-web-url">https://…</div>
+      <input id="clip-keywords-input" type="text" placeholder="Keywords (e.g. ai, docs, research)…" maxlength="300" />
+      <input id="bookmark-note-input" type="text" placeholder="Optional bookmark note…" maxlength="500" />
+      <div class="web-actions-row">
+        <button id="save-bookmark-btn" class="btn btn-primary btn-sm" type="button">Save Bookmark</button>
+        <button id="scrape-html-btn" class="btn btn-secondary btn-sm" type="button">Scrape HTML</button>
+      </div>
+      <div id="clip-target-hint" class="clip-hint"></div>
+      <div id="clip-status" class="clip-status hidden"></div>
+    </section>
+
     <section class="stack">
       <div class="actions-row">
-        <button id="open-empty-viewer-btn" class="btn btn-secondary btn-sm" type="button">Open PDF</button>
+        <button id="open-empty-viewer-btn" class="btn btn-secondary btn-sm" type="button">Overview</button>
         <button id="open-note-editor-btn" class="btn btn-secondary btn-sm" type="button">Note Editor</button>
         <button id="open-server-btn" class="btn btn-ghost btn-sm" type="button">Cloud Doc</button>
       </div>
@@ -66,12 +87,87 @@
         <select id="workspace-select"></select>
       </label>
 
-      <div class="section-head">
-        <span>Continue PDF Notes</span>
-        <button id="refresh-files-btn" class="link-btn" type="button">Refresh</button>
+      <div class="popup-tabs" role="tablist">
+        <button id="popup-tab-pdf" class="popup-tab is-active" type="button" role="tab" aria-selected="true">Notes</button>
+        <button id="popup-tab-clips" class="popup-tab" type="button" role="tab" aria-selected="false">Bookmarks &amp; HTML</button>
       </div>
-      <div id="files-list" class="files-list"></div>
+
+      <div id="popup-pdf-panel" class="stack">
+        <div class="section-head">
+          <span>Continue PDF &amp; HTML Notes</span>
+          <button id="refresh-files-btn" class="link-btn" type="button">Refresh</button>
+        </div>
+        <div id="files-list" class="files-list"></div>
+      </div>
+
+      <div id="popup-clips-panel" class="stack hidden">
+        <div class="clips-filter-row">
+          <input id="clips-search" type="search" placeholder="Search bookmarks, HTML, #keywords…" />
+          <select id="clips-kind" aria-label="Filter type">
+            <option value="all">All</option>
+            <option value="bookmark">Bookmarks</option>
+            <option value="html">HTML</option>
+          </select>
+          <button id="refresh-clips-btn" class="link-btn" type="button">Refresh</button>
+        </div>
+        <div id="clips-keywords" class="clips-keywords hidden"></div>
+        <div id="clips-list" class="files-list"></div>
+      </div>
     </section>
+  </main>
+
+  <main id="settings-view" class="panel hidden">
+    <div class="settings-head">
+      <div>
+        <div class="settings-title">Browser Settings</div>
+        <div class="settings-sub">Stored locally in this browser</div>
+      </div>
+      <button id="close-settings-btn" class="btn btn-ghost btn-sm" type="button">Back</button>
+    </div>
+
+    <div class="stack">
+      <section class="settings-group">
+        <div class="settings-group-title">PDF Notes Default (Workspace / Project)</div>
+        <label class="field">
+          <span>Workspace</span>
+          <select id="setting-pdf-workspace"></select>
+        </label>
+        <label class="field">
+          <span>Project</span>
+          <select id="setting-pdf-project"></select>
+        </label>
+      </section>
+
+      <section class="settings-group">
+        <div class="settings-group-title">Bookmark Storage (Workspace / Project)</div>
+        <label class="field">
+          <span>Workspace</span>
+          <select id="setting-bookmark-workspace"></select>
+        </label>
+        <label class="field">
+          <span>Project</span>
+          <select id="setting-bookmark-project"></select>
+        </label>
+        <label class="field">
+          <span>Bookmarks page title</span>
+          <input id="setting-bookmark-page" type="text" placeholder="Bookmarks" maxlength="120" />
+        </label>
+      </section>
+
+      <section class="settings-group">
+        <div class="settings-group-title">Scraped HTML Storage (Workspace / Project)</div>
+        <label class="field">
+          <span>Workspace</span>
+          <select id="setting-scrape-workspace"></select>
+        </label>
+        <label class="field">
+          <span>Project</span>
+          <select id="setting-scrape-project"></select>
+        </label>
+      </section>
+
+      <div id="settings-status" class="settings-status hidden">Saved in browser</div>
+    </div>
   </main>
 
   <script type="module" src="popup.js"></script>

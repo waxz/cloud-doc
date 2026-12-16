@@ -1,5 +1,5 @@
 import { ActionIcon, Anchor, Button, FileButton, Group, Stack, Text, TextInput, Tooltip } from '@mantine/core';
-import { IconCloudDownload, IconDownload, IconFile, IconFiles, IconFileTypePdf, IconMovie, IconMusic, IconPhoto, IconRowInsertBottom, IconTrash, IconUpload, IconX } from '@tabler/icons-react';
+import { IconCloudDownload, IconDownload, IconFile, IconFiles, IconFileTypePdf, IconMovie, IconMusic, IconPhoto, IconRowInsertBottom, IconTrash, IconUpload, IconWorld, IconX } from '@tabler/icons-react';
 import { useCallback, useEffect, useState } from 'react';
 import { api, atLeast, type FileInfo, type Role, type User } from './api';
 import { downloadHrefFor } from './blocks';
@@ -17,7 +17,7 @@ interface Props {
   onError: (message: string) => void;
 }
 
-const ICON = { image: IconPhoto, video: IconMovie, audio: IconMusic, pdf: IconFileTypePdf, file: IconFile };
+const ICON = { image: IconPhoto, video: IconMovie, audio: IconMusic, pdf: IconFileTypePdf, html: IconWorld, file: IconFile };
 
 /** Adds a block showing the file at the end of the page. */
 export function insertFile(editor: Editor, f: FileInfo, pageId: string, commentable = false): void {

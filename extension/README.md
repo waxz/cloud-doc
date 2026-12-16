@@ -1,6 +1,6 @@
-# Cloud Doc PDF Notes — Chrome Extension
+# Cloud Doc Notes & Clipper — Chrome Extension
 
-A Manifest V3 Chrome extension that connects to any Cloud Doc server, lets you open PDFs in the browser (web URLs, local PDF files, or PDFs stored in Cloud Doc), navigate outlines and table-of-contents links, highlight passages in 7 colors and 4 shapes, edit full Cloud Doc notes in a floating pop-up BlockNote editor, and sync everything with your Cloud Doc pages.
+A Manifest V3 Chrome extension that connects to any Cloud Doc server, lets you open and annotate both PDFs and clipped HTML pages, clean HTML elements, save bookmarks and web clips, edit full Cloud Doc notes in a floating pop-up BlockNote editor, and keep everything synced bi-directionally with your Cloud Doc pages.
 
 ## Load in Chrome
 
@@ -14,20 +14,24 @@ A Manifest V3 Chrome extension that connects to any Cloud Doc server, lets you o
 
 - **Server Login**: Sign in to any Cloud Doc instance (`http://localhost:8787` or `https://your-instance.workers.dev`) using `POST /api/auth/token` bearer session tokens with on-demand host permissions.
 - **Full-Featured PDF Viewer**:
-  - Open from the active PDF tab, context menu (**Open PDF in Cloud Doc Annotator**), drag-and-drop / **Open File**, pasted URLs, or Cloud Doc workspace files.
+  - Open from the active tab, context menu (**Open PDF / HTML in Cloud Doc Viewer**, **Save page/link as bookmark**, **Scrape & save HTML to Cloud Doc**), drag-and-drop / **Open File**, pasted URLs, or Cloud Doc **Clips** / **Notes Manager**.
   - Bundled PDF.js WASM decoders (`openjpeg`, `jbig2`, `qcms`), CMaps, standard fonts, and ICC profiles for complete image and font rendering.
   - Clickable internal Table of Contents / cross-reference links and external hyperlinks rendered in `.pdf-link-layer`.
-  - **Outline** tab with collapsible chapter hierarchy, search filter, and lazy page-number resolution.
-- **Highlight & Comment Sync**:
-  - Select text anywhere on a PDF to highlight in 7 colors × 4 shapes (`Highlight`, `Underline`, `Strikethrough`, `Box`) or write a synced comment.
-  - Click any highlight in the PDF to open its floating detail card, or click any comment in the **Highlights** tab to jump straight to its exact highlight position.
-  - Full nested replies, editing, restyling, resolving/reopening, and deletion synced with Cloud Doc.
-- **Reading Progress, Local Cache & Fingerprinting**:
-  - Preserves page, scroll offset, and zoom level per PDF across reloads, matched by SHA-256 content fingerprint, Cloud Doc file UUID, or canonical URL.
-  - Caches local PDFs as Blobs in IndexedDB (`cloudDocPdfCache` with `unlimitedStorage`) so reopened local PDFs resume directly without re-picking, and automatically resolves already-uploaded Cloud Doc copies.
+  - **Outline** tab with collapsible chapter hierarchy (`h1`–`h6` headings for HTML, embedded outlines for PDFs) and search filter.
+- **Overview Navigation Bar & Workspace Dashboard**:
+  - Switch seamlessly between **Overview** (`Continue PDF & HTML Notes` + `Recent Bookmarks & Scraped HTML`), **PDF / HTML Viewer**, **Bookmarks & HTML**, **Notes Manager**, and the **Note Editor**.
+- **Web Clipper, Bookmarks & Per-Feature Storage Settings**:
+  - Save current pages or links as bookmarks with optional notes and `#keyword` tags, or scrape self-contained static HTML snapshots straight into configured workspace/project targets.
+  - Configure independent default Workspace / Project settings in the browser for **PDF Notes**, **Bookmarks**, and **Scraped HTML**, and search/filter saved clips by text or clickable `#keywords`.
+- **HTML Viewer, Element Inspector & Highlight/Note Sync**:
+  - Render scraped/local HTML safely in a script-free sandboxed viewer (`allow-same-origin` with `script-src 'none'` CSP), select text to highlight in 7 colours × 4 shapes or take synced notes, and click `<mark>` highlights to open thread popovers.
+  - Toggle **Inspect HTML** to hover/pick elements, walk ancestor breadcrumbs, **Remove** or **Keep only**, **Undo / Reset**, and **Save HTML** (`PUT /api/files/:f`) back to Cloud Doc.
+- **Bi-Directional Sync & Local Cache**:
+  - Syncs comments, page updates, workspace tree changes, HTML edits, and server-side deletions automatically (on Sync, window focus, tab visibility, and periodic polling) while pruning stale local session entries for deleted server files or pages.
+  - Preserves page, scroll offset, and zoom level per PDF across reloads, matched by SHA-256 content fingerprint, Cloud Doc file UUID, or canonical URL, and caches local PDFs in IndexedDB (`cloudDocPdfCache` with `unlimitedStorage`).
 - **Explicit Page Binding & Pop-up Note Editor**:
-  - Opening a new PDF without an existing server binding prompts for confirmation (**Create & Bind**, **Bind to Selected Page**, or **Keep Unbound**) instead of overwriting a prior page.
-  - Edit the bound Cloud Doc page body directly in a draggable, resizable floating **Pop-up Note Editor** (complete BlockNote editor) with one-click **Cite in Note** from PDF highlight threads.
+  - Prompts to **Create & Bind**, **Bind to Selected Page**, or **Keep Unbound** for new documents instead of overwriting a prior binding.
+  - Edit the bound Cloud Doc page body directly in a draggable, resizable floating **Pop-up Note Editor** (complete BlockNote editor) with one-click **Cite in Note** from highlight threads.
 - **Upload Detection & PDF-Notes Manager**:
   - **Check Upload**, **Attach Existing**, or **Upload PDF** to link local/external PDFs to Cloud Doc pages (`POST /api/pages/:id/blocks/pdf`).
   - Browse, search, resume, remove from recent, or delete PDF-note records across local sessions, remote PDF notes (`GET /api/workspaces/:id/pdf-notes`), and workspace files.

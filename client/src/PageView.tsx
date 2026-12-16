@@ -3,6 +3,7 @@ import { useMediaQuery } from '@mantine/hooks';
 import { IconArrowsHorizontal, IconArrowsMinimize, IconChevronRight, IconDots, IconDownload, IconEye, IconEyeOff, IconFolder, IconHistory, IconHome, IconListDetails, IconHighlight, IconMessages, IconPaperclip, IconShare, IconStar, IconStarFilled } from '@tabler/icons-react';
 import { useCallback, useEffect, useState, useRef, useMemo } from 'react';
 import { api, ApiError, atLeast, type FileInfo, type PageInfo, type User, type WorkspaceStyle } from './api';
+import { isHtmlComment } from './blocks';
 import { readCachedPage, writeCachedPage } from './cache';
 import { CommentsPanel } from './CommentsPanel';
 import { type Editor, PageEditor, type Person } from './Editor';
@@ -134,17 +135,20 @@ export function PageView({ workspaceId, workspaceName, workspaceHref, workspaceS
     const show = () => {
       if (!root.quote && !root.quote_pdf_url) return;
       const pdf = !!(root.quote_page && root.quote_pdf_url);
+      const html = isHtmlComment(root);
       const detail = pdf
         ? { id: root.thread_id, page: root.quote_page, pdfUrl: root.quote_pdf_url, pdfFingerprint: root.quote_pdf_fingerprint ?? undefined, ack }
-        : {
-            id: root.thread_id,
-            text: root.quote ?? undefined,
-            start: root.quote_start ?? undefined,
-            end: root.quote_end ?? undefined,
-            imageUrl: root.quote_pdf_url ?? undefined,
-            ack,
-          };
-      window.dispatchEvent(new CustomEvent(pdf ? 'cloud-doc-show-pdf-annotation' : 'cloud-doc-show-editor-annotation', { detail }));
+        : html
+          ? { id: root.thread_id, pdfUrl: root.quote_pdf_url ?? undefined, pdfFingerprint: root.quote_pdf_fingerprint ?? undefined, ack }
+          : {
+              id: root.thread_id,
+              text: root.quote ?? undefined,
+              start: root.quote_start ?? undefined,
+              end: root.quote_end ?? undefined,
+              imageUrl: root.quote_pdf_url ?? undefined,
+              ack,
+            };
+      window.dispatchEvent(new CustomEvent(pdf ? 'cloud-doc-show-pdf-annotation' : html ? 'cloud-doc-show-html-annotation' : 'cloud-doc-show-editor-annotation', { detail }));
     };
     setTimeout(() => window.dispatchEvent(new CustomEvent('cloud-doc-focus-comment', { detail: root.id })), 150);
     let attempt = 0;

@@ -1,21 +1,22 @@
-import { Alert, Avatar, Button, Divider, Group, Loader, Modal, PasswordInput, Stack, Tabs, Text, TextInput } from '@mantine/core';
+import { Alert, Avatar, Button, Divider, Group, Loader, Modal, PasswordInput, Select, Stack, Tabs, Text, TextInput } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { IconDatabase, IconKey, IconTrash, IconUpload, IconUser } from '@tabler/icons-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, type Settings } from './api';
+import { api, type Settings, type Workspace } from './api';
 import { StoragePanel } from './StoragePanel';
-import { colorFor, errorText } from './util';
+import { colorFor, errorText, getBrowserDefaultWorkspace, setBrowserDefaultWorkspace } from './util';
 
 interface Props {
   opened: boolean;
   tab?: 'profile' | 'storage';
+  workspaces?: Workspace[];
   onClose: () => void;
   onChanged: () => void;
   onError: (message: string) => void;
 }
 
 /** The signed-in user's own settings: profile, password, storages. */
-export function UserSettings({ opened, tab = 'profile', onClose, onChanged, onError }: Props) {
+export function UserSettings({ opened, tab = 'profile', workspaces = [], onClose, onChanged, onError }: Props) {
   const phone = useMediaQuery('(max-width: 48em)');
   const [settings, setSettings] = useState<Settings | null>(null);
   const [active, setActive] = useState<string | null>(tab);
@@ -44,7 +45,7 @@ export function UserSettings({ opened, tab = 'profile', onClose, onChanged, onEr
             </Tabs.Tab>
           </Tabs.List>
           <Tabs.Panel value="profile">
-            <Profile settings={settings} onSaved={() => (load(), onChanged())} onError={onError} />
+            <Profile settings={settings} workspaces={workspaces} onSaved={() => (load(), onChanged())} onError={onError} />
           </Tabs.Panel>
           <Tabs.Panel value="mcp">
             <McpAccess onError={onError} />
@@ -113,12 +114,13 @@ async function readAvatarDataUrl(file: File): Promise<string> {
   }
 }
 
-function Profile({ settings, onSaved, onError }: { settings: Settings; onSaved: () => void; onError: (m: string) => void }) {
+function Profile({ settings, workspaces, onSaved, onError }: { settings: Settings; workspaces: Workspace[]; onSaved: () => void; onError: (m: string) => void }) {
   const [name, setName] = useState(settings.user.name);
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const [done, setDone] = useState('');
   const [avatarBusy, setAvatarBusy] = useState(false);
+  const [defaultWid, setDefaultWid] = useState(() => getBrowserDefaultWorkspace());
   const fileRef = useRef<HTMLInputElement>(null);
   const save = async (patch: Parameters<typeof api.updateProfile>[0], message: string) => {
     try {
@@ -193,6 +195,23 @@ function Profile({ settings, onSaved, onError }: { settings: Settings; onSaved: 
           Save
         </Button>
       </Group>
+      {workspaces.length > 0 && (
+        <Select
+          label="Default workspace (this browser)"
+          description="Opened automatically when visiting Cloud Doc in this browser."
+          data={[
+            { value: '', label: 'First workspace (auto)' },
+            ...workspaces.map((w) => ({ value: w.id, label: w.displayName || w.name })),
+          ]}
+          value={workspaces.some((w) => w.id === defaultWid) ? defaultWid : ''}
+          onChange={(val) => {
+            const nextWid = val ?? '';
+            setDefaultWid(nextWid);
+            setBrowserDefaultWorkspace(nextWid);
+            setDone('Default workspace saved in this browser');
+          }}
+        />
+      )}
       <Divider label="Change password" labelPosition="left" />
       <form
         onSubmit={(e) => {

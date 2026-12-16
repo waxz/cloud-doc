@@ -83,7 +83,7 @@ export function blocksToMarkdown(blocks: Block[]): string {
       else if (block.type === 'image') {
         const url = String(block.props?.url ?? '');
         if (url) lines.push(`![${String(block.props?.caption || block.props?.name || '').replace(/[\]\n]/g, ' ')}](${url})`);
-      } else if (['video', 'audio', 'file', 'pdf'].includes(block.type)) {
+      } else if (['video', 'audio', 'file', 'pdf', 'html'].includes(block.type)) {
         const url = String(block.props?.url ?? '');
         if (url) lines.push(`[${String(block.props?.name || block.props?.caption || url).replace(/[\]\n]/g, ' ')}](${url})`);
       }

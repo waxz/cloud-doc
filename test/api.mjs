@@ -2017,6 +2017,73 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
   assert.equal(foundNoteGroup.note_count, 1);
   assert.equal(foundNoteGroup.file_name, 'paper.pdf');
 
+  // Upload & embed scraped HTML page block + bookmark item with keywords
+  const htmlClip = await extCall('POST', `/api/pages/${extPage.data.id}/files`, new TextEncoder().encode('<!doctype html><html><body><h1>Clipped</h1></body></html>'), {
+    'content-type': 'text/html; charset=utf-8',
+    'x-filename': encodeURIComponent('clipped-page.html'),
+  });
+  assert.equal(htmlClip.status, 201);
+  assert.equal(htmlClip.data.mime, 'text/html');
+
+  const embeddedHtml = await extCall('POST', `/api/pages/${extPage.data.id}/blocks/html`, {
+    url: htmlClip.data.url,
+    name: htmlClip.data.name,
+    sourceUrl: 'https://example.com/article',
+    keywords: ['research', '#ai'],
+  });
+  assert.equal(embeddedHtml.status, 201);
+  assert.equal(embeddedHtml.data.inserted, true);
+  assert.deepEqual(embeddedHtml.data.keywords, ['research', 'ai']);
+
+  const bookmarked = await extCall('POST', `/api/pages/${extPage.data.id}/blocks/bookmark`, {
+    url: 'https://example.com/bookmark-target',
+    title: 'Example Bookmark',
+    note: 'Important reference',
+    keywords: 'reading, ai',
+  });
+  assert.equal(bookmarked.status, 201);
+  assert.equal(bookmarked.data.inserted, true);
+  assert.deepEqual(bookmarked.data.keywords, ['reading', 'ai']);
+
+  const clipsAll = await extCall('GET', `/api/workspaces/${ws.id}/clips`);
+  assert.equal(clipsAll.status, 200);
+  assert.equal(clipsAll.data.clips.length, 2);
+  assert.ok(clipsAll.data.keywords.some((k) => k.keyword === 'ai' && k.count === 2));
+
+  const clipsFiltered = await extCall('GET', `/api/workspaces/${ws.id}/clips?kind=bookmark&keyword=reading&q=Example`);
+  assert.equal(clipsFiltered.status, 200);
+  assert.equal(clipsFiltered.data.clips.length, 1);
+  assert.equal(clipsFiltered.data.clips[0].title, 'Example Bookmark');
+
+  const clipsHtmlFiltered = await extCall('GET', `/api/workspaces/${ws.id}/clips?kind=html&keyword=research`);
+  assert.equal(clipsHtmlFiltered.status, 200);
+  assert.equal(clipsHtmlFiltered.data.clips.length, 1);
+
+  const afterClipBody = await extCall('GET', `/api/pages/${extPage.data.id}/body`);
+  assert.equal(afterClipBody.status, 200);
+  assert.equal(afterClipBody.data.preservedMediaCount, 2, 'both PDF and HTML blocks are preserved');
+  assert.ok(afterClipBody.data.content.includes('Example Bookmark'), 'bookmark title is indexed in page content');
+  assert.ok(afterClipBody.data.content.includes('#reading'), 'bookmark keywords are indexed in page content');
+
+  // Verify bookmark link mark only covers the title and never leaks into #keywords
+  const bmSnap = await extCall('GET', `/api/pages/${extPage.data.id}/snapshot`);
+  assert.equal(bmSnap.status, 200);
+  const bmDoc = new Y.Doc();
+  Y.applyUpdate(bmDoc, bmSnap.data);
+  const bmDeltas = [];
+  const collectDeltas = (n) => {
+    for (const c of n.toArray()) {
+      if (c instanceof Y.XmlText) bmDeltas.push(...c.toDelta());
+      else if (c instanceof Y.XmlElement) collectDeltas(c);
+    }
+  };
+  collectDeltas(bmDoc.getXmlFragment('document-store'));
+  bmDoc.destroy();
+  const linkOp = bmDeltas.find((op) => op.attributes?.link?.href === 'https://example.com/bookmark-target');
+  assert.ok(linkOp, 'bookmark link op exists');
+  assert.equal(linkOp.insert, 'Example Bookmark', 'bookmark link caption must only be the title, not #keywords');
+  assert.ok(bmDeltas.some((op) => !op.attributes?.link && typeof op.insert === 'string' && op.insert.includes('#reading')), 'keywords sit outside the link mark');
+
   // Logout revokes the bearer token
   const out = await extCall('POST', '/api/auth/logout');
   assert.equal(out.status, 204);

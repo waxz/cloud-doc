@@ -158,6 +158,7 @@ export function extractDocumentData(fragment: Y.XmlFragment, ftsMax: number): {
       }
       return chunk;
     }
+    const parts: string[] = [];
     if (node instanceof Y.XmlElement) {
       const attrs = node.getAttributes();
       for (const v of Object.values(attrs)) {
@@ -166,8 +167,22 @@ export function extractDocumentData(fragment: Y.XmlFragment, ftsMax: number): {
           scanFileIds(v);
         }
       }
+      if (node.nodeName === 'html' || node.nodeName === 'pdf') {
+        const metaParts: string[] = [];
+        if (typeof attrs.name === 'string' && attrs.name) metaParts.push(attrs.name);
+        if (typeof attrs.sourceUrl === 'string' && attrs.sourceUrl) metaParts.push(attrs.sourceUrl);
+        if (typeof attrs.caption === 'string' && attrs.caption) metaParts.push(attrs.caption);
+        if (typeof attrs.keywords === 'string' && attrs.keywords.trim()) {
+          const tags = attrs.keywords
+            .split(/[,\s]+/)
+            .map((k) => k.replace(/^#+/, '').trim())
+            .filter(Boolean)
+            .map((k) => `#${k}`);
+          if (tags.length) metaParts.push(tags.join(' '));
+        }
+        if (metaParts.length) parts.push(metaParts.join(' '));
+      }
     }
-    const parts: string[] = [];
     for (const child of node.toArray()) {
       if (child instanceof Y.XmlText || child instanceof Y.XmlElement) {
         const t = walk(child);

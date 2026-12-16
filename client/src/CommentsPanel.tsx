@@ -6,7 +6,7 @@ import { BlockNoteView } from '@blocknote/mantine';
 import { IconAt, IconCheck, IconChevronDown, IconChevronRight, IconDots, IconLink, IconMessageCircle, IconRotate, IconPalette, IconSearch, IconTrash, IconX } from '@tabler/icons-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, atLeast, type Comment, type RegisteredMember, type Role, type User } from './api';
-import { COMMENT_COLORS, HIGHLIGHT_SHAPES, schema } from './blocks';
+import { COMMENT_COLORS, HIGHLIGHT_SHAPES, isHtmlComment, schema } from './blocks';
 import { EmojiButton, EmojiSuggestionMenu } from './EmojiPicker';
 import { blocksToMarkdown, findMentionedMemberIds, formatMention, matchesToken, RichText, type TokenFilter } from './richText';
 import { colorFor, errorText, highlightPositions, timeAgo } from './util';
@@ -371,7 +371,7 @@ export function CommentsPanel({ mode, pageId, role, me, dark = false, editor, re
     <Thread key={root.id} root={root} replies={replies} focused={focusedId === root.id} me={me} role={role} dark={dark} run={run} pageId={pageId} members={members} token={token} onToken={toggleToken} />
   );
   // Highlights are grouped by where they are: a heading each time the place changes (a PDF page, or the text).
-  const placeOf = (root: Comment) => (root.quote_page ? `PDF · page ${root.quote_page}` : root.quote_pdf_url ? 'Images' : 'In the text');
+  const placeOf = (root: Comment) => (root.quote_page ? `PDF · page ${root.quote_page}` : isHtmlComment(root) ? 'HTML' : root.quote_pdf_url ? 'Images' : 'In the text');
   const showComposer = canComment && (mode === 'discussion' || !!quote);
 
   return (
@@ -598,6 +598,8 @@ export function Thread({ root, replies, focused, me, role, dark = false, run, pa
         onClick={() => {
           if (root.quote_page && root.quote_pdf_url) {
             window.dispatchEvent(new CustomEvent('cloud-doc-show-pdf-annotation', { detail: { id: root.thread_id, page: root.quote_page, pdfUrl: root.quote_pdf_url, pdfFingerprint: root.quote_pdf_fingerprint ?? undefined } }));
+          } else if (isHtmlComment(root)) {
+            window.dispatchEvent(new CustomEvent('cloud-doc-show-html-annotation', { detail: { id: root.thread_id, pdfUrl: root.quote_pdf_url ?? undefined, pdfFingerprint: root.quote_pdf_fingerprint ?? undefined } }));
           } else if (root.quote_pdf_url) {
             window.dispatchEvent(new CustomEvent('cloud-doc-show-editor-annotation', { detail: { id: root.thread_id, imageUrl: root.quote_pdf_url } }));
           } else if (root.quote) {

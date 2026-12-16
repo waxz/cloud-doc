@@ -91,6 +91,7 @@ const errors = [];
   fs.writeFileSync(`${SHOTS}/diagram.png`, await scratch.screenshot());
   await scratch.setContent('<h1 style="font-family:system-ui">Beta checklist</h1><p>1. Docs<br>2. Pricing<br>3. Launch post</p>');
   fs.writeFileSync(`${SHOTS}/checklist.pdf`, await scratch.pdf({ format: 'A5' }));
+  fs.writeFileSync(`${SHOTS}/snapshot.html`, '<!doctype html><html><head><title>Clipped Snapshot</title></head><body><h1>Clipped HTML</h1><p>Rendered inline like PDF.</p><script>window.__xss=1;</script></body></html>');
   await scratch.context().close();
 
   // --- the first account is the admin ---
@@ -194,13 +195,20 @@ const errors = [];
   await alice.getByRole('button', { name: 'Actions for Roadmap' }).click();
   const chooser = alice.waitForEvent('filechooser');
   await alice.getByRole('menuitem', { name: 'Upload file…' }).click();
-  await (await chooser).setFiles([`${SHOTS}/diagram.png`, `${SHOTS}/checklist.pdf`]);
+  await (await chooser).setFiles([`${SHOTS}/diagram.png`, `${SHOTS}/checklist.pdf`, `${SHOTS}/snapshot.html`]);
   await alice.waitForFunction(() => [...document.querySelectorAll('.bn-editor img')].some((i) => i.complete && i.naturalWidth > 0), null, { timeout: 15000 });
   await alice.locator('.bn-editor .pdf-reader').waitFor({ timeout: 10000 });
+  await alice.locator('.bn-editor .html-reader iframe.html-frame').waitFor({ timeout: 10000 });
+  const htmlFrameAttrs = await alice.locator('.bn-editor .html-reader iframe.html-frame').evaluate((el) => ({
+    sandbox: el.getAttribute('sandbox') || '',
+    srcdoc: el.getAttribute('srcdoc') || '',
+  }));
+  assert.ok(!htmlFrameAttrs.sandbox.includes('allow-scripts') && !htmlFrameAttrs.sandbox.includes('allow-forms') && htmlFrameAttrs.srcdoc.includes("script-src 'none'"), 'html iframe blocks scripts and forms cleanly');
+  assert.ok(htmlFrameAttrs.srcdoc.includes('Clipped HTML') && !htmlFrameAttrs.srcdoc.includes('<script'), 'html viewer renders snapshot without scripts');
   assert.ok([...dav.files.keys()].some((k) => k.startsWith('/alice/cloud-doc/') && k.endsWith('diagram.png')), 'image stored in her WebDAV');
   await alice.waitForTimeout(800);
   await shot(alice, 'ui-page-media');
-  console.log('✓ emoji icon; image and PDF uploaded from the tree render in the page');
+  console.log('✓ emoji icon; image, PDF, and HTML uploaded from the tree render in the page');
 
   // --- Article reading controls are personal to this browser ---
   await btn(alice, 'Page layout').click();

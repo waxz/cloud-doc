@@ -1,7 +1,7 @@
 import { BlockNoteSchema, createCodeBlockSpec, defaultBlockSpecs, defaultInlineContentSpecs } from '@blocknote/core';
 import { CODE_LANGUAGES, resolveCodeLanguage } from './codeHighlight';
 import { createReactBlockSpec, createReactInlineContentSpec, ResizableFileBlockWrapper } from '@blocknote/react';
-import { IconArrowAutofitHeight, IconArrowAutofitWidth, IconChevronDown, IconChevronUp, IconCloudDownload, IconDownload, IconFile, IconFileTypePdf, IconPhoto, IconX, IconZoomIn, IconZoomOut } from '@tabler/icons-react';
+import { IconArrowAutofitHeight, IconArrowAutofitWidth, IconChevronDown, IconChevronUp, IconCloudDownload, IconDownload, IconExternalLink, IconFile, IconFileTypePdf, IconPhoto, IconScissors, IconTrash, IconWorld, IconX, IconZoomIn, IconZoomOut } from '@tabler/icons-react';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -46,7 +46,7 @@ export const pdfBlock = createReactBlockSpec(
  * written when it was inserted, so one added any other way (the /pdf menu, a paste, a copy from another page) had
  * neither: no highlight toolbar, and the page's highlights were never loaded. The open page is the source of truth.
  */
-export const PageContext = createContext<{ pageId: string; canComment: boolean }>({ pageId: '', canComment: false });
+export const PageContext = createContext<{ pageId: string; canComment: boolean; canEdit?: boolean }>({ pageId: '', canComment: false, canEdit: false });
 
 interface PdfSelection {
   text: string;
@@ -104,6 +104,134 @@ export function cleanRects(rects: number[][]): number[][] {
   return out;
 }
 
+function cloudFileId(raw: string | null | undefined): string {
+  const m = /\/api\/files\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/|$)/i.exec(raw ?? '');
+  return m?.[1] ?? '';
+}
+
+async function computeSha256(data: BufferSource): Promise<string> {
+  if (typeof crypto === 'undefined' || !crypto.subtle) return '';
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return 'sha256:' + [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function isHtmlComment(c: Pick<Comment, 'quote_page' | 'quote_pdf_url' | 'quote_start' | 'quote_end'>): boolean {
+  return Boolean(c.quote_pdf_url && !c.quote_page && c.quote_start !== null && c.quote_end !== null);
+}
+
+/** Synchronizes ProseMirror's cached selection state after an isolated viewer handles pointer/selection events. */
+function syncOuterEditorSelection(container: HTMLElement | null) {
+  if (!container) return;
+  type PmView = { domSelectionRange?: () => unknown; domObserver?: { currentSelection?: { set?: (range: unknown) => void } } };
+  const host = container.closest('.ProseMirror') as (HTMLElement & { editor?: { view?: PmView } }) | null;
+  const view = host?.editor?.view;
+  if (view?.domSelectionRange) view.domObserver?.currentSelection?.set?.(view.domSelectionRange());
+}
+
+/** Returns the outer viewport bounding box of an HTML highlight mark when visible inside its frame. */
+export function getHtmlHighlightViewportRect(threadId: string): { top: number; bottom: number; left: number; right: number; width: number; height: number } | null {
+  const selector = `mark.cloud-doc-html-mark[data-thread-id="${CSS.escape(threadId)}"]`;
+  for (const iframe of document.querySelectorAll<HTMLIFrameElement>('.html-reader iframe.html-frame')) {
+    const doc = iframe.contentDocument;
+    if (!doc) continue;
+    const mark = doc.querySelector<HTMLElement>(selector);
+    if (!mark) continue;
+    const iframeRect = iframe.getBoundingClientRect();
+    const wrap = iframe.closest<HTMLElement>('.html-frame-wrap');
+    const wrapRect = wrap?.getBoundingClientRect() ?? iframeRect;
+    const scaleX = iframe.offsetWidth > 0 ? iframeRect.width / iframe.offsetWidth : 1;
+    const scaleY = iframe.offsetHeight > 0 ? iframeRect.height / iframe.offsetHeight : 1;
+    const mr = mark.getBoundingClientRect();
+    const top = iframeRect.top + mr.top * scaleY;
+    const bottom = iframeRect.top + mr.bottom * scaleY;
+    const left = iframeRect.left + mr.left * scaleX;
+    const right = iframeRect.left + mr.right * scaleX;
+    const visTop = Math.max(wrapRect.top, iframeRect.top);
+    const visBottom = Math.min(wrapRect.bottom, iframeRect.bottom);
+    if (bottom < visTop || top > visBottom) return null;
+    return { top, bottom, left, right, width: right - left, height: bottom - top };
+  }
+  return null;
+}
+
+function SelectionHighlightToolbar({
+  x,
+  y,
+  bottom,
+  shape,
+  color,
+  onShapeChange,
+  onPickColor,
+  onTakeNote,
+}: {
+  x: number;
+  y: number;
+  bottom?: number;
+  shape: string;
+  color: string;
+  onShapeChange: (shape: string) => void;
+  onPickColor: (color: string) => void;
+  onTakeNote: () => void;
+}) {
+  const toolbarRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const el = toolbarRef.current;
+    if (!el) return;
+    const w = el.offsetWidth;
+    const h = el.offsetHeight;
+    const margin = 8;
+    const left = Math.min(Math.max(x, w / 2 + margin), window.innerWidth - w / 2 - margin);
+    el.style.left = `${left}px`;
+    const above = y - h - margin >= margin;
+    el.style.top = `${above ? y : (bottom ?? y) + h + 2 * margin}px`;
+  }, [x, y, bottom]);
+
+  return (
+    <div ref={toolbarRef} className="pdf-comment-button" style={{ left: x, top: y }}>
+      <div className="selection-shape-buttons" role="toolbar" aria-label="Highlight shape">
+        {HIGHLIGHT_SHAPES.map((s) => (
+          <button
+            key={s.value}
+            type="button"
+            className="selection-shape-btn"
+            aria-label={s.label}
+            title={s.label}
+            aria-pressed={shape === s.value}
+            style={{ '--highlight-color': COMMENT_COLORS.find((c) => c.value === color)?.color || '#facc15' } as React.CSSProperties}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => onShapeChange(s.value)}
+          >
+            <span className={`shape-icon shape-${s.value}`}>Ab</span>
+          </button>
+        ))}
+      </div>
+      <span className="selection-sep" />
+      <div className="selection-highlight-palette" role="toolbar" aria-label="Highlight color">
+        {COMMENT_COLORS.map((item) => (
+          <button
+            key={item.value}
+            type="button"
+            className={color === item.value ? 'selection-color is-selected' : 'selection-color'}
+            style={{ '--highlight-color': item.color } as React.CSSProperties}
+            aria-label={`${item.label} highlight`}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => onPickColor(item.value)}
+          />
+        ))}
+      </div>
+      <button
+        type="button"
+        className="selection-comment-action"
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={onTakeNote}
+      >
+        Take note
+      </button>
+    </div>
+  );
+}
+
 function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentable }: { url: string; name: string; pageId: string; commentable: boolean }) {
   const page = useContext(PageContext);
   const pageId = page.pageId || blockPageId;
@@ -112,7 +240,6 @@ function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentab
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [comments, setComments] = useState<Comment[]>([]);
-  const selectionToolbar = useRef<HTMLDivElement>(null);
   const [selection, setSelection] = useState<PdfSelection | null>(null);
   const [scale, setScale] = useState(1);
   const latest = useRef<(Omit<PdfSelection, 'color' | 'shape'> & { bottom?: number }) | null>(null);
@@ -138,11 +265,6 @@ function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentab
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
   const [pdfFingerprint, setPdfFingerprint] = useState('');
   const [width, setWidth] = useState(0);
-
-  const cloudFileId = (raw: string | null | undefined) => {
-    const m = /\/api\/files\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/|$)/i.exec(raw ?? '');
-    return m?.[1] ?? '';
-  };
 
   const commentMatchesPdf = (comment: Comment) => {
     if (!comment.quote_page || !comment.quote_rects) return false;
@@ -175,11 +297,7 @@ function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentab
           : 'Could not retrieve the PDF.');
       }
       const data = new Uint8Array(await response.arrayBuffer());
-      let fp = '';
-      if (typeof crypto !== 'undefined' && crypto.subtle) {
-        const digest = await crypto.subtle.digest('SHA-256', data);
-        fp = 'sha256:' + [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
-      }
+      let fp = await computeSha256(data);
       task = pdfjsLib.getDocument({ data, disableRange: true, disableStream: true });
       const pdf = await task.promise;
       if (!fp) {
@@ -301,12 +419,7 @@ function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentab
     // The editor also re-reads the browser's selection whenever anything in its DOM changes, and finding it in this
     // block turns it into "the block is selected". Telling it that the selection it last saw is the current one
     // makes it leave this one alone.
-    const syncEditorSelection = () => {
-      type PmView = { domSelectionRange?: () => unknown; domObserver?: { currentSelection?: { set?: (range: unknown) => void } } };
-      const host = container.closest('.ProseMirror') as (HTMLElement & { editor?: { view?: PmView } }) | null;
-      const view = host?.editor?.view;
-      if (view?.domSelectionRange) view.domObserver?.currentSelection?.set?.(view.domSelectionRange());
-    };
+    const syncEditorSelection = () => syncOuterEditorSelection(container);
     const guard = (event: Event) => {
       const selection = window.getSelection();
       if (selection && ((selection.anchorNode && container.contains(selection.anchorNode)) || (selection.focusNode && container.contains(selection.focusNode)))) {
@@ -588,18 +701,6 @@ function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentab
     };
   }, [selection]);
 
-  useLayoutEffect(() => {
-    const el = selectionToolbar.current;
-    if (!el || !selection) return;
-    const w = el.offsetWidth;
-    const h = el.offsetHeight;
-    const margin = 8;
-    const left = Math.min(Math.max(selection.x, w / 2 + margin), window.innerWidth - w / 2 - margin);
-    el.style.left = `${left}px`;
-    const above = selection.y - h - margin >= margin;
-    el.style.top = `${above ? selection.y : (selection.bottom ?? selection.y) + h + 2 * margin}px`;
-  }, [selection]);
-
   return (
     <div className="pdf-reader">
       <div className="pdf-reader-bar">
@@ -636,81 +737,1013 @@ function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentab
       {error && <div className="pdf-reader-state pdf-reader-error">{error}</div>}
       <div ref={root} className="pdf-pages" />
       {selection && (
-        <div ref={selectionToolbar} className="pdf-comment-button" style={{ left: selection.x, top: selection.y }}>
-          <div className="selection-shape-buttons" role="toolbar" aria-label="Highlight shape">
-            {HIGHLIGHT_SHAPES.map((s) => (
-              <button
-                key={s.value}
-                type="button"
-                className="selection-shape-btn"
-                aria-label={s.label}
-                title={s.label}
-                aria-pressed={selection.shape === s.value}
-                style={{ '--highlight-color': COMMENT_COLORS.find((c) => c.value === selection.color)?.color || '#facc15' } as React.CSSProperties}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => setSelection((current) => current ? { ...current, shape: s.value } : null)}
-              >
-                <span className={`shape-icon shape-${s.value}`}>Ab</span>
-              </button>
-            ))}
-          </div>
-          <span className="selection-sep" />
-          <div className="selection-highlight-palette" role="toolbar" aria-label="Highlight color">
-            {COMMENT_COLORS.map((item) => (
-              <button
-                key={item.value}
-                type="button"
-                className={selection.color === item.value ? 'selection-color is-selected' : 'selection-color'}
-                style={{ '--highlight-color': item.color } as React.CSSProperties}
-                aria-label={`${item.label} highlight`}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => {
-                  window.dispatchEvent(new CustomEvent('cloud-doc-pdf-comment', {
-                    detail: {
-                      text: selection.text,
-                      page: selection.page,
-                      rects: selection.rects,
-                      pdfUrl: url,
-                      pdfFingerprint,
-                      color: item.value,
-                      shape: selection.shape,
-                      instant: true,
-                    },
-                  }));
-                  window.getSelection()?.collapseToEnd(); // removeAllRanges() leaves ProseMirror swallowing the next mousedown, so nothing can be selected again
-                  setSelection(null);
-                }}
-              />
-            ))}
-          </div>
-          <button
-            type="button"
-            className="selection-comment-action"
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => {
-              window.dispatchEvent(new CustomEvent('cloud-doc-pdf-comment', {
-                detail: {
-                  text: selection.text,
-                  page: selection.page,
-                  rects: selection.rects,
-                  pdfUrl: url,
-                  pdfFingerprint,
-                  color: selection.color,
-                  shape: selection.shape,
-                  instant: false,
-                },
-              }));
-              window.getSelection()?.collapseToEnd(); // removeAllRanges() leaves ProseMirror swallowing the next mousedown, so nothing can be selected again
-              setSelection(null);
-            }}
-          >
-            Take note
-          </button>
-        </div>
+        <SelectionHighlightToolbar
+          x={selection.x}
+          y={selection.y}
+          bottom={selection.bottom}
+          shape={selection.shape}
+          color={selection.color}
+          onShapeChange={(shape) => setSelection((current) => current ? { ...current, shape } : null)}
+          onPickColor={(color) => {
+            window.dispatchEvent(new CustomEvent('cloud-doc-pdf-comment', {
+              detail: {
+                text: selection.text,
+                page: selection.page,
+                rects: selection.rects,
+                pdfUrl: url,
+                pdfFingerprint,
+                color,
+                shape: selection.shape,
+                instant: true,
+              },
+            }));
+            window.getSelection()?.collapseToEnd(); // removeAllRanges() leaves ProseMirror swallowing the next mousedown, so nothing can be selected again
+            setSelection(null);
+          }}
+          onTakeNote={() => {
+            window.dispatchEvent(new CustomEvent('cloud-doc-pdf-comment', {
+              detail: {
+                text: selection.text,
+                page: selection.page,
+                rects: selection.rects,
+                pdfUrl: url,
+                pdfFingerprint,
+                color: selection.color,
+                shape: selection.shape,
+                instant: false,
+              },
+            }));
+            window.getSelection()?.collapseToEnd(); // removeAllRanges() leaves ProseMirror swallowing the next mousedown, so nothing can be selected again
+            setSelection(null);
+          }}
+        />
       )}
     </div>
   );
 }
+
+interface HtmlSelection {
+  text: string;
+  start: number;
+  end: number;
+  x: number;
+  y: number;
+  bottom?: number;
+  color: string;
+  shape: string;
+}
+
+const HTML_MARK_STYLE = `
+mark.cloud-doc-html-mark {
+  color: inherit;
+  border-radius: 2px;
+  cursor: pointer;
+  padding: 0 1px;
+  transition: box-shadow .12s ease, background-color .12s ease;
+}
+mark.cloud-doc-html-mark.shape-highlight {
+  background: color-mix(in srgb, var(--highlight-color, #facc15) 42%, transparent);
+}
+mark.cloud-doc-html-mark.shape-highlight:hover {
+  background: color-mix(in srgb, var(--highlight-color, #facc15) 58%, transparent);
+}
+mark.cloud-doc-html-mark.shape-underline {
+  background: transparent;
+  text-decoration: none;
+  border-bottom: 2px solid var(--highlight-color, #facc15);
+  border-radius: 0;
+}
+mark.cloud-doc-html-mark.shape-strike {
+  background: transparent;
+  text-decoration: line-through 2px var(--highlight-color, #facc15);
+}
+mark.cloud-doc-html-mark.shape-box {
+  background: color-mix(in srgb, var(--highlight-color, #facc15) 12%, transparent);
+  outline: 1.5px solid var(--highlight-color, #facc15);
+}
+mark.cloud-doc-html-mark.is-active {
+  box-shadow: 0 0 0 2px var(--highlight-color, #facc15), 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+`;
+
+function walkHtmlTextNodes(body: HTMLElement): Text[] {
+  const doc = body.ownerDocument;
+  const out: Text[] = [];
+  const walker = doc.createTreeWalker(body, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const parent = node.parentElement;
+      if (!parent) return NodeFilter.FILTER_REJECT;
+      const tag = parent.tagName;
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') {
+        return NodeFilter.FILTER_REJECT;
+      }
+      return node.nodeValue ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+    },
+  });
+  let cur: Node | null;
+  while ((cur = walker.nextNode())) out.push(cur as Text);
+  return out;
+}
+
+function pointToHtmlOffset(body: HTMLElement, nodes: Text[], container: Node, offset: number): number {
+  if (container.nodeType === Node.TEXT_NODE) {
+    let pos = 0;
+    for (const node of nodes) {
+      if (node === container) return pos + Math.max(0, Math.min(node.nodeValue?.length ?? 0, offset));
+      pos += node.nodeValue?.length ?? 0;
+    }
+    return pos;
+  }
+  const pt = body.ownerDocument.createRange();
+  pt.setStart(container, offset);
+  pt.collapse(true);
+  let pos = 0;
+  for (const node of nodes) {
+    if (pt.comparePoint(node, 0) >= 0) return pos;
+    pos += node.nodeValue?.length ?? 0;
+  }
+  return pos;
+}
+
+function rangeToHtmlOffsets(body: HTMLElement, range: Range): { start: number; end: number } | null {
+  const nodes = walkHtmlTextNodes(body);
+  if (!nodes.length) return null;
+  const start = pointToHtmlOffset(body, nodes, range.startContainer, range.startOffset);
+  const end = pointToHtmlOffset(body, nodes, range.endContainer, range.endOffset);
+  return end > start ? { start, end } : null;
+}
+
+function clearHtmlMarks(body: HTMLElement) {
+  for (const mark of [...body.querySelectorAll('mark.cloud-doc-html-mark')]) {
+    const parent = mark.parentNode;
+    if (!parent) continue;
+    while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
+    parent.removeChild(mark);
+    parent.normalize();
+  }
+}
+
+function applyHtmlMark(body: HTMLElement, start: number, end: number, comment: Comment) {
+  const doc = body.ownerDocument;
+  const nodes = walkHtmlTextNodes(body);
+  const segments: { node: Text; from: number; to: number }[] = [];
+  let pos = 0;
+  for (const node of nodes) {
+    const len = node.nodeValue?.length ?? 0;
+    const segStart = Math.max(pos, start);
+    const segEnd = Math.min(pos + len, end);
+    if (segEnd > segStart) segments.push({ node, from: segStart - pos, to: segEnd - pos });
+    pos += len;
+  }
+  if (!segments.length) return;
+  const shape = comment.quote_shape || 'highlight';
+  const color = COMMENT_COLORS.find((item) => item.value === comment.quote_color)?.color ?? '#facc15';
+  for (const seg of segments) {
+    let target = seg.node;
+    if (seg.to < (target.nodeValue?.length ?? 0)) target.splitText(seg.to);
+    if (seg.from > 0) target = target.splitText(seg.from);
+    if (!target.nodeValue) continue;
+    const mark = doc.createElement('mark');
+    mark.className = `cloud-doc-html-mark shape-${shape}`;
+    mark.style.setProperty('--highlight-color', color);
+    if (shape === 'highlight') mark.style.background = `${color}66`;
+    mark.dataset.threadId = comment.thread_id;
+    mark.dataset.commentId = comment.id;
+    target.parentNode?.insertBefore(mark, target);
+    mark.appendChild(target);
+  }
+}
+
+/** Strips active script vectors from HTML so it can be rendered safely inside a sandboxed iframe. */
+function sanitizeHtmlForSandbox(rawHtml: string, sourceUrl?: string): string {
+  if (typeof DOMParser === 'undefined') {
+    return rawHtml.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
+  }
+  const parsed = new DOMParser().parseFromString(rawHtml, 'text/html');
+  for (const el of parsed.querySelectorAll('script, iframe, frame, frameset, object, embed, applet, meta[http-equiv="refresh" i], meta[http-equiv="content-security-policy" i]')) {
+    el.remove();
+  }
+  for (const el of parsed.querySelectorAll('*')) {
+    for (const attr of [...el.attributes]) {
+      const name = attr.name.toLowerCase();
+      const val = attr.value.trim();
+      if (name.startsWith('on') || name === 'srcdoc') {
+        el.removeAttribute(attr.name);
+      } else if ((name === 'href' || name === 'xlink:href' || name === 'src' || name === 'action' || name === 'formaction' || name === 'poster' || name === 'data') && /^(?:javascript|vbscript|data:\s*text\/html):/i.test(val)) {
+        el.removeAttribute(attr.name);
+      }
+    }
+  }
+  const head = parsed.head || parsed.documentElement.insertBefore(parsed.createElement('head'), parsed.documentElement.firstChild);
+  let base = head.querySelector('base');
+  if (!base) {
+    base = parsed.createElement('base');
+    if (sourceUrl && /^https?:\/\//i.test(sourceUrl)) base.setAttribute('href', sourceUrl);
+    base.setAttribute('target', '_blank');
+    head.insertBefore(base, head.firstChild);
+  } else if (!base.getAttribute('target')) {
+    base.setAttribute('target', '_blank');
+  }
+  const csp = parsed.createElement('meta');
+  csp.setAttribute('http-equiv', 'Content-Security-Policy');
+  csp.setAttribute('content', "script-src 'none'; object-src 'none'; frame-src 'none';");
+  head.insertBefore(csp, head.firstChild);
+  const referrer = parsed.createElement('meta');
+  referrer.setAttribute('name', 'referrer');
+  referrer.setAttribute('content', 'no-referrer');
+  head.insertBefore(referrer, csp.nextSibling);
+  const markStyle = parsed.createElement('style');
+  markStyle.setAttribute('data-cloud-doc-marks', 'true');
+  markStyle.textContent = HTML_MARK_STYLE;
+  head.appendChild(markStyle);
+  return `<!doctype html>\n${parsed.documentElement.outerHTML}`;
+}
+
+function serializeCleanedHtml(doc: Document): string {
+  const clone = doc.documentElement.cloneNode(true) as HTMLElement;
+  for (const mark of [...clone.querySelectorAll('mark.cloud-doc-html-mark')]) {
+    const parent = mark.parentNode;
+    if (!parent) continue;
+    while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
+    parent.removeChild(mark);
+    parent.normalize();
+  }
+  for (const el of [...clone.querySelectorAll('meta[http-equiv="Content-Security-Policy"], meta[name="referrer"][content="no-referrer"], style[data-cloud-doc-marks="true"]')]) {
+    el.remove();
+  }
+  return `<!doctype html>\n${clone.outerHTML}`;
+}
+
+function describeHtmlElement(el: Element): string {
+  const tag = el.tagName.toLowerCase();
+  const idPart = el.id ? `#${el.id}` : '';
+  const clsList = typeof el.className === 'string'
+    ? el.className.trim().split(/\s+/).filter((c) => c && !c.startsWith('cloud-doc-')).slice(0, 2)
+    : [];
+  const clsPart = clsList.length ? `.${clsList.join('.')}` : '';
+  return `${tag}${idPart}${clsPart}`;
+}
+
+interface InspectOverlayBox {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  label: string;
+}
+
+function measureInspectBox(wrap: HTMLElement, iframe: HTMLIFrameElement, el: Element | null): InspectOverlayBox | null {
+  if (!el || !el.isConnected) return null;
+  const wrapRect = wrap.getBoundingClientRect();
+  const iframeRect = iframe.getBoundingClientRect();
+  const scaleX = iframe.offsetWidth > 0 ? iframeRect.width / iframe.offsetWidth : 1;
+  const scaleY = iframe.offsetHeight > 0 ? iframeRect.height / iframe.offsetHeight : 1;
+  const mr = el.getBoundingClientRect();
+  if (!mr.width && !mr.height) return null;
+  return {
+    left: iframeRect.left - wrapRect.left + mr.left * scaleX,
+    top: iframeRect.top - wrapRect.top + mr.top * scaleY,
+    width: Math.max(4, mr.width * scaleX),
+    height: Math.max(4, mr.height * scaleY),
+    label: describeHtmlElement(el),
+  };
+}
+
+function HtmlReader({ url, name, sourceUrl, keywords }: { url: string; name: string; sourceUrl: string; keywords: string }) {
+  const page = useContext(PageContext);
+  const pageId = page.pageId;
+  const commentable = page.canComment;
+  const canEditHtml = Boolean(page.canEdit && cloudFileId(url));
+  const root = useRef<HTMLDivElement>(null);
+  const frameWrapRef = useRef<HTMLDivElement>(null);
+  const frameRef = useRef<HTMLIFrameElement>(null);
+  const rawHtmlRef = useRef('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [srcDoc, setSrcDoc] = useState('');
+  const [htmlFingerprint, setHtmlFingerprint] = useState('');
+  const [comments, setComments] = useState<Comment[]>([]);
+  const [selection, setSelection] = useState<HtmlSelection | null>(null);
+  const latest = useRef<Omit<HtmlSelection, 'color' | 'shape'> | null>(null);
+  const [frameReady, setFrameReady] = useState(0);
+  const [markSeq, setMarkSeq] = useState(0);
+  const [reloadSeq, setReloadSeq] = useState(0);
+  const [zoom, setZoom] = useState(1);
+  const [height, setHeight] = useState(680);
+  const [inspecting, setInspecting] = useState(false);
+  const [pickMode, setPickMode] = useState(true);
+  const [savingHtml, setSavingHtml] = useState(false);
+  const [inspectError, setInspectError] = useState('');
+  const [inspectStatus, setInspectStatus] = useState('');
+  const [undoCount, setUndoCount] = useState(0);
+  const undoStackRef = useRef<string[]>([]);
+  const selectedElRef = useRef<Element | null>(null);
+  const ancestorRefs = useRef<Element[]>([]);
+  const [selectedMeta, setSelectedMeta] = useState<{ label: string; preview: string; ancestors: string[] } | null>(null);
+  const [hoverBox, setHoverBox] = useState<InspectOverlayBox | null>(null);
+  const [selectedBox, setSelectedBox] = useState<InspectOverlayBox | null>(null);
+  const keywordList = keywords
+    ? keywords.split(/[,\s]+/).map((k) => k.replace(/^#+/, '').trim()).filter(Boolean)
+    : [];
+
+  const loadComments = () => {
+    if (!pageId) return;
+    api.comments(pageId).then(setComments, () => setComments([]));
+  };
+
+  useEffect(() => {
+    loadComments();
+    window.addEventListener('cloud-doc-comments-changed', loadComments);
+    return () => window.removeEventListener('cloud-doc-comments-changed', loadComments);
+  }, [pageId]);
+
+  useEffect(() => {
+    const onFilesChanged = () => setReloadSeq((n) => n + 1);
+    window.addEventListener('cloud-doc-files-changed', onFilesChanged);
+    return () => window.removeEventListener('cloud-doc-files-changed', onFilesChanged);
+  }, []);
+
+  useEffect(() => {
+    if (!url) {
+      setLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    setError('');
+    setSrcDoc('');
+    setHtmlFingerprint('');
+    undoStackRef.current = [];
+    setUndoCount(0);
+    selectedElRef.current = null;
+    setSelectedMeta(null);
+    setHoverBox(null);
+    setSelectedBox(null);
+    (async () => {
+      let response: Response | null = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        response = await fetch(url, { cache: 'no-cache' });
+        if (response.ok) break;
+        if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      if (!response?.ok) {
+        throw new Error(response?.status
+          ? `HTML server returned ${response.status}${response.status === 502 ? ' (file storage/service unavailable)' : ''}.`
+          : 'Could not retrieve the HTML page.');
+      }
+      const rawHtml = await response.text();
+      rawHtmlRef.current = rawHtml;
+      const fp = await computeSha256(new TextEncoder().encode(rawHtml));
+      if (!cancelled) {
+        setHtmlFingerprint(fp);
+        setSrcDoc(sanitizeHtmlForSandbox(rawHtml, sourceUrl));
+        setLoading(false);
+      }
+    })().catch((e: Error) => {
+      if (!cancelled) {
+        setLoading(false);
+        setError(e?.message || 'Could not open this HTML file.');
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [url, sourceUrl, reloadSeq]);
+
+  useEffect(() => {
+    const dom = root.current?.closest('.node-html') as (HTMLElement & { pmViewDesc?: { ignoreMutation?: unknown; stopEvent?: unknown; __htmlBlackBox?: boolean } }) | null | undefined;
+    const desc = dom?.pmViewDesc;
+    if (desc && !desc.__htmlBlackBox) {
+      desc.ignoreMutation = () => true;
+      desc.stopEvent = (event: Event) => !(event.type === 'drop' || event.type.startsWith('drag'));
+      desc.__htmlBlackBox = true;
+    }
+  });
+
+  // Keep clicks and selections inside the HTML block from letting ProseMirror mark `.node-html` as a selected node.
+  useEffect(() => {
+    const container = root.current;
+    if (!container) return;
+    const down = (event: MouseEvent) => {
+      event.stopPropagation();
+      if ((event.target as Element | null)?.closest?.('.pdf-comment-button')) return;
+      setSelection(null);
+      latest.current = null;
+      setTimeout(() => {
+        const active = document.activeElement;
+        if (active instanceof HTMLElement && active.closest('.bn-editor[contenteditable="true"]')) active.blur();
+      }, 0);
+    };
+    const up = () => syncOuterEditorSelection(container);
+    const guard = (event: Event) => {
+      const sel = window.getSelection();
+      if (sel && ((sel.anchorNode && container.contains(sel.anchorNode)) || (sel.focusNode && container.contains(sel.focusNode)))) {
+        event.stopImmediatePropagation();
+        syncOuterEditorSelection(container);
+      }
+    };
+    const outerDown = (event: MouseEvent) => {
+      const target = event.target as Element | null;
+      if (!target?.closest?.('.pdf-comment-button') && !container.contains(target)) setSelection(null);
+    };
+    container.addEventListener('mousedown', down);
+    document.addEventListener('mousedown', outerDown);
+    document.addEventListener('mouseup', up);
+    window.addEventListener('blur', up);
+    window.addEventListener('selectionchange', guard, true);
+    return () => {
+      container.removeEventListener('mousedown', down);
+      document.removeEventListener('mousedown', outerDown);
+      document.removeEventListener('mouseup', up);
+      window.removeEventListener('blur', up);
+      window.removeEventListener('selectionchange', guard, true);
+    };
+  }, [url]);
+
+  // Draw persistent HTML highlight marks whenever comments or iframe contents load.
+  useEffect(() => {
+    const iframe = frameRef.current;
+    const doc = iframe?.contentDocument;
+    const body = doc?.body;
+    if (!iframe || !doc || !body) return;
+    clearHtmlMarks(body);
+    const bodyText = walkHtmlTextNodes(body).map((n) => n.nodeValue ?? '').join('');
+    const seen = new Set<string>();
+    const targetId = cloudFileId(url);
+    for (const comment of comments) {
+      if (!isHtmlComment(comment) || comment.id !== comment.thread_id || seen.has(comment.thread_id)) continue;
+      const matchesUrl = comment.quote_pdf_url === url || (targetId && cloudFileId(comment.quote_pdf_url) === targetId);
+      const matchesFp = !!(htmlFingerprint && comment.quote_pdf_fingerprint === htmlFingerprint);
+      if (!matchesUrl && !matchesFp) continue;
+      seen.add(comment.thread_id);
+      let start = comment.quote_start ?? 0;
+      let end = comment.quote_end ?? 0;
+      const needle = (comment.quote ?? '').trim();
+      const slice = bodyText.slice(start, end);
+      if (end <= start || start >= bodyText.length || (needle && slice.trim() !== needle && !slice.includes(needle.slice(0, 24)))) {
+        const idx = needle ? bodyText.indexOf(needle) : -1;
+        if (idx >= 0) {
+          start = idx;
+          end = idx + needle.length;
+        }
+      }
+      if (end > start && start < bodyText.length) {
+        applyHtmlMark(body, Math.max(0, start), Math.min(bodyText.length, end), comment);
+      }
+    }
+    window.dispatchEvent(new CustomEvent('cloud-doc-marks-drawn'));
+  }, [comments, url, htmlFingerprint, frameReady, markSeq]);
+
+  const selectInspectElement = (el: Element | null) => {
+    const doc = frameRef.current?.contentDocument;
+    const body = doc?.body;
+    const wrap = frameWrapRef.current;
+    const iframe = frameRef.current;
+    if (!doc || !body || !wrap || !iframe || !el || !body.contains(el) || el === body) {
+      selectedElRef.current = null;
+      ancestorRefs.current = [];
+      setSelectedMeta(null);
+      setSelectedBox(null);
+      return;
+    }
+    selectedElRef.current = el;
+    const chain: Element[] = [];
+    let cur: Element | null = el;
+    while (cur && cur !== body && body.contains(cur)) {
+      chain.unshift(cur);
+      cur = cur.parentElement;
+    }
+    ancestorRefs.current = chain;
+    setSelectedMeta({
+      label: describeHtmlElement(el),
+      preview: (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 90),
+      ancestors: chain.map(describeHtmlElement),
+    });
+    setSelectedBox(measureInspectBox(wrap, iframe, el));
+  };
+
+  const removeSelectedInspectElement = () => {
+    const doc = frameRef.current?.contentDocument;
+    const body = doc?.body;
+    const el = selectedElRef.current;
+    if (!body || !el || el === body || !body.contains(el)) return;
+    undoStackRef.current.push(body.innerHTML);
+    setUndoCount(undoStackRef.current.length);
+    const nextTarget = el.nextElementSibling || el.previousElementSibling || (el.parentElement !== body ? el.parentElement : null);
+    el.remove();
+    setHoverBox(null);
+    selectInspectElement(nextTarget);
+    setMarkSeq((n) => n + 1);
+  };
+
+  const keepOnlySelectedInspectElement = () => {
+    const doc = frameRef.current?.contentDocument;
+    const body = doc?.body;
+    const el = selectedElRef.current;
+    if (!body || !el || el === body || !body.contains(el)) return;
+    undoStackRef.current.push(body.innerHTML);
+    setUndoCount(undoStackRef.current.length);
+    body.replaceChildren(el);
+    setHoverBox(null);
+    selectInspectElement(el);
+    setMarkSeq((n) => n + 1);
+  };
+
+  const undoInspectChange = () => {
+    const body = frameRef.current?.contentDocument?.body;
+    const prev = undoStackRef.current.pop();
+    if (!body || prev === undefined) return;
+    body.innerHTML = prev;
+    setUndoCount(undoStackRef.current.length);
+    setHoverBox(null);
+    selectInspectElement(null);
+    setMarkSeq((n) => n + 1);
+  };
+
+  const resetInspectChanges = () => {
+    if (!rawHtmlRef.current) return;
+    undoStackRef.current = [];
+    setUndoCount(0);
+    setInspectError('');
+    setInspectStatus('');
+    setHoverBox(null);
+    selectInspectElement(null);
+    setSrcDoc(sanitizeHtmlForSandbox(rawHtmlRef.current, sourceUrl));
+  };
+
+  const saveInspectedHtml = async () => {
+    const doc = frameRef.current?.contentDocument;
+    const fid = cloudFileId(url);
+    if (!doc || !fid || savingHtml) return;
+    setSavingHtml(true);
+    setInspectError('');
+    setInspectStatus('');
+    try {
+      const cleanedHtml = serializeCleanedHtml(doc);
+      await api.updateFileHtml(fid, cleanedHtml);
+      rawHtmlRef.current = cleanedHtml;
+      const fp = await computeSha256(new TextEncoder().encode(cleanedHtml));
+      setHtmlFingerprint(fp);
+      undoStackRef.current = [];
+      setUndoCount(0);
+      setHoverBox(null);
+      selectInspectElement(null);
+      setInspectStatus('Saved cleaned HTML');
+      setSrcDoc(sanitizeHtmlForSandbox(cleanedHtml, sourceUrl));
+      setInspecting(false);
+    } catch (err) {
+      setInspectError(err instanceof Error ? err.message : 'Failed to save HTML');
+    } finally {
+      setSavingHtml(false);
+    }
+  };
+
+  // Selection, highlight-click, inspector picker, and scroll tracking inside the sandboxed HTML iframe.
+  useEffect(() => {
+    const iframe = frameRef.current;
+    const iframeDoc = iframe?.contentDocument;
+    const iframeWin = iframe?.contentWindow;
+    if (!iframe || !iframeDoc || !iframeWin) return;
+
+    const readSelection = (): Omit<HtmlSelection, 'color' | 'shape'> | null => {
+      if (inspecting) return null;
+      const body = iframeDoc.body;
+      const sel = iframeWin.getSelection();
+      const text = sel?.toString().trim() ?? '';
+      if (!sel?.rangeCount || !text || !body) return null;
+      const range = sel.getRangeAt(0);
+      if (!body.contains(range.startContainer) || !body.contains(range.endContainer)) return null;
+      const offsets = rangeToHtmlOffsets(body, range);
+      if (!offsets) return null;
+      const mr = range.getBoundingClientRect();
+      if (!mr.width && !mr.height) return null;
+      const iframeRect = iframe.getBoundingClientRect();
+      const scaleX = iframe.offsetWidth > 0 ? iframeRect.width / iframe.offsetWidth : 1;
+      const scaleY = iframe.offsetHeight > 0 ? iframeRect.height / iframe.offsetHeight : 1;
+      return {
+        text: text.slice(0, 2000),
+        start: offsets.start,
+        end: offsets.end,
+        x: iframeRect.left + (mr.left + mr.width / 2) * scaleX,
+        y: iframeRect.top + mr.top * scaleY,
+        bottom: iframeRect.top + mr.bottom * scaleY,
+      };
+    };
+
+    const onDown = () => {
+      setSelection(null);
+      latest.current = null;
+      syncOuterEditorSelection(root.current);
+      setTimeout(() => {
+        const active = document.activeElement;
+        if (active instanceof HTMLElement && active.closest('.bn-editor[contenteditable="true"]')) active.blur();
+      }, 0);
+    };
+    const onSelChange = () => {
+      if (!commentable) return;
+      latest.current = readSelection();
+    };
+    const onMouseUp = (event: MouseEvent) => {
+      if (inspecting) return;
+      if ((event.target as Element | null)?.closest?.('.pdf-comment-button')) return;
+      const picked = commentable ? (readSelection() ?? latest.current) : null;
+      latest.current = null;
+      setSelection((previous) => (picked ? { ...picked, color: previous?.color || 'yellow', shape: previous?.shape || 'highlight' } : null));
+    };
+    const onMove = (event: MouseEvent) => {
+      if (!inspecting || !pickMode || !frameWrapRef.current) return;
+      const raw = event.target as Element | null;
+      const target = raw && raw.nodeType === Node.ELEMENT_NODE ? raw : null;
+      const body = iframeDoc.body;
+      if (!target || !body || target === body || !body.contains(target)) {
+        setHoverBox(null);
+        return;
+      }
+      setHoverBox(measureInspectBox(frameWrapRef.current, iframe, target));
+    };
+    const onLeave = () => {
+      if (inspecting) setHoverBox(null);
+    };
+    const onClick = (event: MouseEvent) => {
+      if (inspecting && pickMode) {
+        const raw = event.target as Element | null;
+        const target = raw && raw.nodeType === Node.ELEMENT_NODE ? raw : null;
+        const body = iframeDoc.body;
+        if (target && body && target !== body && body.contains(target)) {
+          event.preventDefault();
+          event.stopPropagation();
+          selectInspectElement(target);
+        }
+        return;
+      }
+      if (iframeWin.getSelection()?.toString().trim()) return;
+      const hit = (event.target as Element | null)?.closest?.('mark.cloud-doc-html-mark') as HTMLElement | null;
+      if (!hit?.dataset.commentId) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const mr = hit.getBoundingClientRect();
+      const iframeRect = iframe.getBoundingClientRect();
+      const scaleX = iframe.offsetWidth > 0 ? iframeRect.width / iframe.offsetWidth : 1;
+      const scaleY = iframe.offsetHeight > 0 ? iframeRect.height / iframe.offsetHeight : 1;
+      window.dispatchEvent(new CustomEvent('cloud-doc-peek-comment', {
+        detail: {
+          id: hit.dataset.commentId,
+          left: iframeRect.left + event.clientX * scaleX,
+          top: iframeRect.top + mr.top * scaleY,
+          right: iframeRect.left + mr.right * scaleX,
+          bottom: iframeRect.top + mr.bottom * scaleY,
+          below: true,
+        },
+      }));
+    };
+    let scrollFrame = 0;
+    const onScroll = () => {
+      if (scrollFrame) return;
+      scrollFrame = requestAnimationFrame(() => {
+        scrollFrame = 0;
+        if (inspecting && frameWrapRef.current && selectedElRef.current) {
+          setSelectedBox(measureInspectBox(frameWrapRef.current, iframe, selectedElRef.current));
+        }
+        window.dispatchEvent(new CustomEvent('cloud-doc-marks-drawn'));
+      });
+    };
+
+    iframeDoc.addEventListener('mousedown', onDown);
+    iframeDoc.addEventListener('mousemove', onMove);
+    iframeDoc.addEventListener('mouseleave', onLeave);
+    iframeDoc.addEventListener('selectionchange', onSelChange);
+    iframeDoc.addEventListener('mouseup', onMouseUp);
+    document.addEventListener('mouseup', onMouseUp);
+    iframeDoc.addEventListener('click', onClick, true);
+    iframeDoc.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      cancelAnimationFrame(scrollFrame);
+      iframeDoc.removeEventListener('mousedown', onDown);
+      iframeDoc.removeEventListener('mousemove', onMove);
+      iframeDoc.removeEventListener('mouseleave', onLeave);
+      iframeDoc.removeEventListener('selectionchange', onSelChange);
+      iframeDoc.removeEventListener('mouseup', onMouseUp);
+      document.removeEventListener('mouseup', onMouseUp);
+      iframeDoc.removeEventListener('click', onClick, true);
+      iframeDoc.removeEventListener('scroll', onScroll);
+    };
+  }, [frameReady, commentable, url, zoom, inspecting, pickMode]);
+
+  // Jump to and pulse an HTML annotation when requested from Highlights panel or margin cards.
+  useEffect(() => {
+    let activeTimer: ReturnType<typeof setTimeout> | undefined;
+    const showAnnotation = (event: Event) => {
+      const detail = (event as CustomEvent<{ id: string; pdfUrl?: string; pdfFingerprint?: string; ack?: { ok: boolean } }>).detail;
+      if (!detail || !root.current) return;
+      const targetId = cloudFileId(url);
+      const matchesUrl = !detail.pdfUrl || detail.pdfUrl === url || (targetId && cloudFileId(detail.pdfUrl) === targetId);
+      const matchesFp = !!(htmlFingerprint && detail.pdfFingerprint && detail.pdfFingerprint === htmlFingerprint);
+      if (!matchesUrl && !matchesFp) return;
+      const doc = frameRef.current?.contentDocument;
+      if (!doc) return;
+      doc.querySelectorAll('mark.cloud-doc-html-mark').forEach((m) => m.classList.remove('is-active'));
+      const marks = [...doc.querySelectorAll<HTMLElement>(`mark.cloud-doc-html-mark[data-thread-id="${CSS.escape(detail.id)}"]`)];
+      if (!marks.length) return;
+      marks.forEach((m) => m.classList.add('is-active'));
+      marks[0]!.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      root.current.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      window.dispatchEvent(new CustomEvent('cloud-doc-marks-drawn'));
+      clearTimeout(activeTimer);
+      activeTimer = setTimeout(() => marks.forEach((m) => m.classList.remove('is-active')), 2500);
+      if (detail.ack) detail.ack.ok = true;
+    };
+    window.addEventListener('cloud-doc-show-html-annotation', showAnnotation);
+    return () => {
+      clearTimeout(activeTimer);
+      window.removeEventListener('cloud-doc-show-html-annotation', showAnnotation);
+    };
+  }, [url, htmlFingerprint]);
+
+  const openPreview = () => {
+    if (!srcDoc) return;
+    const blobUrl = URL.createObjectURL(new Blob([srcDoc], { type: 'text/html;charset=utf-8' }));
+    window.open(blobUrl, '_blank', 'noopener,noreferrer');
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+  };
+
+  return (
+    <div ref={root} className="pdf-reader html-reader" contentEditable={false} data-file-url={url}>
+      <div className="pdf-reader-bar">
+        <div className="pdf-bar-head">
+          <IconWorld size={18} className="pdf-icon" />
+          <span className="pdf-name" title={name || 'HTML Page'}>{name || 'HTML Page'}</span>
+          {sourceUrl && /^https?:\/\//i.test(sourceUrl) && (
+            <a className="pdf-open-link" href={sourceUrl} target="_blank" rel="noopener noreferrer">
+              Source ↗
+            </a>
+          )}
+          {url && (
+            <a className="pdf-open-link" href={downloadHrefFor(url)} download={name || 'page.html'}>
+              Download
+            </a>
+          )}
+        </div>
+        {srcDoc && (
+          <div className="pdf-tools" role="toolbar" aria-label="HTML view">
+            <button type="button" className="pdf-tool" aria-label="Zoom out" title="Zoom out" onClick={() => setZoom((z) => Math.max(0.5, Math.round((z - 0.1) * 100) / 100))}><IconZoomOut size={16} /></button>
+            <span className="pdf-zoom" title="Current zoom">{Math.round(zoom * 100)}%</span>
+            <button type="button" className="pdf-tool" aria-label="Zoom in" title="Zoom in" onClick={() => setZoom((z) => Math.min(2, Math.round((z + 0.1) * 100) / 100))}><IconZoomIn size={16} /></button>
+            <button type="button" className="pdf-tool" aria-label="Reset zoom" title="Reset zoom" aria-pressed={zoom === 1} onClick={() => setZoom(1)}><IconArrowAutofitWidth size={16} /></button>
+            <span className="pdf-sep" />
+            <button type="button" className="pdf-tool" aria-label="Shorter frame" title="Shorter viewer" disabled={height <= 360} onClick={() => setHeight((h) => Math.max(360, h - 180))}><IconChevronUp size={16} /></button>
+            <button type="button" className="pdf-tool" aria-label="Taller frame" title="Taller viewer" disabled={height >= 1600} onClick={() => setHeight((h) => Math.min(1600, h + 180))}><IconChevronDown size={16} /></button>
+            <button type="button" className="pdf-tool" aria-label="Open preview tab" title="Open preview in new tab" onClick={openPreview}><IconExternalLink size={16} /></button>
+            {canEditHtml && (
+              <>
+                <span className="pdf-sep" />
+                <button
+                  type="button"
+                  className="pdf-tool"
+                  aria-label="Inspect & clean HTML"
+                  title="Inspect & remove unnecessary HTML elements"
+                  aria-pressed={inspecting}
+                  onClick={() => {
+                    setInspecting((on) => {
+                      const next = !on;
+                      if (!next) {
+                        setHoverBox(null);
+                        selectInspectElement(null);
+                      } else {
+                        setPickMode(true);
+                        setInspectStatus('');
+                        setInspectError('');
+                        setSelection(null);
+                      }
+                      return next;
+                    });
+                  }}
+                >
+                  <IconScissors size={16} />
+                </button>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+      {inspecting && canEditHtml && (
+        <div className="html-inspector-bar" role="region" aria-label="HTML Element Inspector">
+          <div className="html-inspector-row">
+            <button
+              type="button"
+              className="html-inspect-btn"
+              aria-pressed={pickMode}
+              onClick={() => setPickMode((v) => !v)}
+            >
+              {pickMode ? 'Picking elements' : 'Pick element'}
+            </button>
+            {selectedMeta ? (
+              <div className="html-inspector-sel" title={selectedMeta.preview}>
+                <code className="html-inspect-tag">{selectedMeta.label}</code>
+                {selectedMeta.preview && <span className="html-inspect-preview">{selectedMeta.preview}</span>}
+              </div>
+            ) : (
+              <span className="html-inspect-hint">Hover &amp; click any element below to inspect or remove it.</span>
+            )}
+            <div className="html-inspector-actions">
+              <button
+                type="button"
+                className="html-inspect-btn is-danger"
+                disabled={!selectedMeta}
+                onClick={removeSelectedInspectElement}
+                title="Remove selected element"
+              >
+                <IconTrash size={14} /> Remove
+              </button>
+              <button
+                type="button"
+                className="html-inspect-btn"
+                disabled={!selectedMeta}
+                onClick={keepOnlySelectedInspectElement}
+                title="Remove everything else and keep only this element"
+              >
+                Keep only
+              </button>
+              <button
+                type="button"
+                className="html-inspect-btn"
+                disabled={undoCount === 0}
+                onClick={undoInspectChange}
+              >
+                Undo{undoCount > 0 ? ` (${undoCount})` : ''}
+              </button>
+              <button
+                type="button"
+                className="html-inspect-btn"
+                disabled={undoCount === 0}
+                onClick={resetInspectChanges}
+              >
+                Reset
+              </button>
+              <button
+                type="button"
+                className="html-inspect-btn is-primary"
+                disabled={undoCount === 0 || savingHtml}
+                onClick={() => void saveInspectedHtml()}
+              >
+                {savingHtml ? 'Saving…' : 'Save HTML'}
+              </button>
+              <button
+                type="button"
+                className="html-inspect-btn"
+                aria-label="Close inspector"
+                onClick={() => { setInspecting(false); setHoverBox(null); selectInspectElement(null); }}
+              >
+                <IconX size={14} />
+              </button>
+            </div>
+          </div>
+          {selectedMeta && selectedMeta.ancestors.length > 1 && (
+            <div className="html-inspector-breadcrumbs">
+              {selectedMeta.ancestors.map((crumb, idx) => (
+                <button
+                  key={`${crumb}-${idx}`}
+                  type="button"
+                  className={`html-crumb-btn${idx === selectedMeta.ancestors.length - 1 ? ' is-current' : ''}`}
+                  onClick={() => selectInspectElement(ancestorRefs.current[idx] ?? null)}
+                >
+                  {crumb}
+                </button>
+              ))}
+            </div>
+          )}
+          {inspectError && <div className="html-inspect-msg is-error">{inspectError}</div>}
+          {inspectStatus && <div className="html-inspect-msg">{inspectStatus}</div>}
+        </div>
+      )}
+      {keywordList.length > 0 && (
+        <div className="html-keyword-bar">
+          {keywordList.map((kw) => (
+            <button
+              key={kw}
+              type="button"
+              className="html-keyword-chip"
+              title={`Filter by #${kw}`}
+              onClick={() => window.dispatchEvent(new CustomEvent('cloud-doc-filter-keyword', { detail: { keyword: kw.toLocaleLowerCase() } }))}
+            >
+              #{kw}
+            </button>
+          ))}
+        </div>
+      )}
+      {loading && <div className="pdf-reader-state">Loading HTML…</div>}
+      {error && <div className="pdf-reader-state pdf-reader-error">{error}</div>}
+      {!loading && !error && srcDoc && (
+        <div ref={frameWrapRef} className="html-frame-wrap" style={{ height: `${height}px` }}>
+          <iframe
+            ref={frameRef}
+            className="html-frame"
+            title={name || 'Saved HTML page'}
+            sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+            srcDoc={srcDoc}
+            onLoad={() => setFrameReady((n) => n + 1)}
+            style={zoom === 1 ? undefined : {
+              width: `${100 / zoom}%`,
+              height: `${100 / zoom}%`,
+              transform: `scale(${zoom})`,
+              transformOrigin: 'top left',
+            }}
+          />
+          {inspecting && hoverBox && (
+            <div
+              className="html-inspect-box is-hover"
+              style={{ left: hoverBox.left, top: hoverBox.top, width: hoverBox.width, height: hoverBox.height }}
+            >
+              <span className="html-inspect-badge">{hoverBox.label}</span>
+            </div>
+          )}
+          {inspecting && selectedBox && (
+            <div
+              className="html-inspect-box is-selected"
+              style={{ left: selectedBox.left, top: selectedBox.top, width: selectedBox.width, height: selectedBox.height }}
+            >
+              <span className="html-inspect-badge">{selectedBox.label}</span>
+            </div>
+          )}
+        </div>
+      )}
+      {selection && (
+        <SelectionHighlightToolbar
+          x={selection.x}
+          y={selection.y}
+          bottom={selection.bottom}
+          shape={selection.shape}
+          color={selection.color}
+          onShapeChange={(shape) => setSelection((current) => current ? { ...current, shape } : null)}
+          onPickColor={(color) => {
+            window.dispatchEvent(new CustomEvent('cloud-doc-html-comment', {
+              detail: {
+                text: selection.text,
+                start: selection.start,
+                end: selection.end,
+                pdfUrl: url,
+                pdfFingerprint: htmlFingerprint,
+                color,
+                shape: selection.shape,
+                instant: true,
+              },
+            }));
+            frameRef.current?.contentWindow?.getSelection()?.removeAllRanges();
+            setSelection(null);
+          }}
+          onTakeNote={() => {
+            window.dispatchEvent(new CustomEvent('cloud-doc-html-comment', {
+              detail: {
+                text: selection.text,
+                start: selection.start,
+                end: selection.end,
+                pdfUrl: url,
+                pdfFingerprint: htmlFingerprint,
+                color: selection.color,
+                shape: selection.shape,
+                instant: false,
+              },
+            }));
+            frameRef.current?.contentWindow?.getSelection()?.removeAllRanges();
+            setSelection(null);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+/**
+ * An HTML snapshot shown inline like a PDF block: fetches the stored `.html` file and renders it inside a sandboxed frame.
+ */
+export const htmlBlock = createReactBlockSpec(
+  {
+    type: 'html',
+    propSchema: {
+      name: { default: '' as const },
+      url: { default: '' as const },
+      caption: { default: '' as const },
+      sourceUrl: { default: '' as const },
+      keywords: { default: '' as const },
+      showPreview: { default: true },
+      previewWidth: { default: undefined, type: 'number' },
+      pageId: { default: '' as const },
+    },
+    content: 'none',
+    meta: { fileBlockAccept: ['text/html'] },
+  },
+  {
+    render: (props) => (
+      <ResizableFileBlockWrapper {...(props as any)} buttonIcon={<IconWorld size={24} />}>
+        <HtmlReader
+          url={props.block.props.url}
+          name={props.block.props.name}
+          sourceUrl={props.block.props.sourceUrl}
+          keywords={props.block.props.keywords}
+        />
+      </ResizableFileBlockWrapper>
+    ),
+  }
+);
 
 export const latexBlock = createReactBlockSpec(
   {
@@ -1164,6 +2197,7 @@ export const schema = BlockNoteSchema.create({
     file: downloadFileBlock(),
     codeBlock: editableCodeBlockSpec(),
     pdf: pdfBlock(),
+    html: htmlBlock(),
     latex: latexBlock(),
   },
   inlineContentSpecs: {

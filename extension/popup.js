@@ -6,19 +6,23 @@ import {
   getPrefs,
   getReadingProgress,
   getSession,
+  isHttpUrl,
   isPdfUrl,
   listHiddenManagerKeys,
   listPdfSessions,
   matchCloudPdfFile,
   openNoteEditorTab,
   openViewerTab,
+  removePdfSession,
   safeDecodeURIComponent,
   samePdfSessionTarget,
   savePrefs,
 } from './api.js';
+import { saveUrlAsBookmark, scrapeAndSaveTab } from './clipper.js';
 
 const loginView = document.getElementById('login-view');
 const appView = document.getElementById('app-view');
+const settingsView = document.getElementById('settings-view');
 const loginForm = document.getElementById('login-form');
 const serverInput = document.getElementById('server-url');
 const emailInput = document.getElementById('email');
@@ -30,6 +34,9 @@ const userAvatar = document.getElementById('user-avatar');
 const userName = document.getElementById('user-name');
 const userSub = document.getElementById('user-sub');
 const logoutBtn = document.getElementById('logout-btn');
+const openSettingsBtn = document.getElementById('open-settings-btn');
+const openOverviewBtn = document.getElementById('open-overview-btn');
+const closeSettingsBtn = document.getElementById('close-settings-btn');
 const openViewerBtn = document.getElementById('open-viewer-btn');
 const openEmptyViewerBtn = document.getElementById('open-empty-viewer-btn');
 const openNoteEditorBtn = document.getElementById('open-note-editor-btn');
@@ -40,13 +47,48 @@ const tabPdfName = document.getElementById('tab-pdf-name');
 const tabPdfBinding = document.getElementById('tab-pdf-binding');
 const openTabPdfBtn = document.getElementById('open-tab-pdf-btn');
 
+const tabWebCard = document.getElementById('tab-web-card');
+const tabWebTitle = document.getElementById('tab-web-title');
+const tabWebUrl = document.getElementById('tab-web-url');
+const clipKeywordsInput = document.getElementById('clip-keywords-input');
+const bookmarkNoteInput = document.getElementById('bookmark-note-input');
+const saveBookmarkBtn = document.getElementById('save-bookmark-btn');
+const scrapeHtmlBtn = document.getElementById('scrape-html-btn');
+const clipConfigureBtn = document.getElementById('clip-configure-btn');
+const clipTargetHint = document.getElementById('clip-target-hint');
+const clipStatus = document.getElementById('clip-status');
+
+const settingPdfWorkspace = document.getElementById('setting-pdf-workspace');
+const settingPdfProject = document.getElementById('setting-pdf-project');
+const settingBookmarkWorkspace = document.getElementById('setting-bookmark-workspace');
+const settingBookmarkProject = document.getElementById('setting-bookmark-project');
+const settingBookmarkPage = document.getElementById('setting-bookmark-page');
+const settingScrapeWorkspace = document.getElementById('setting-scrape-workspace');
+const settingScrapeProject = document.getElementById('setting-scrape-project');
+const settingsStatus = document.getElementById('settings-status');
+
 const workspaceSelect = document.getElementById('workspace-select');
+const popupTabPdf = document.getElementById('popup-tab-pdf');
+const popupTabClips = document.getElementById('popup-tab-clips');
+const popupPdfPanel = document.getElementById('popup-pdf-panel');
+const popupClipsPanel = document.getElementById('popup-clips-panel');
 const refreshFilesBtn = document.getElementById('refresh-files-btn');
 const filesList = document.getElementById('files-list');
+const clipsSearchInput = document.getElementById('clips-search');
+const clipsKindSelect = document.getElementById('clips-kind');
+const refreshClipsBtn = document.getElementById('refresh-clips-btn');
+const clipsKeywordsWrap = document.getElementById('clips-keywords');
+const clipsList = document.getElementById('clips-list');
 
 let activeTabPdfUrl = '';
+let activeTabInfo = null;
 let activeTabMatchedItem = null;
 let currentSession = null;
+let activePopupTab = 'pdf';
+let activeClipKeyword = '';
+let clipsSearchTimer = 0;
+const treeCache = new Map();
+let settingsStatusTimer = 0;
 
 function showError(msg) {
   loginError.textContent = msg;
@@ -77,6 +119,373 @@ async function detectActiveTabPdf() {
     activeTabPdfUrl = '';
     tabPdfCard.classList.add('hidden');
   }
+
+  if (tab?.id && isHttpUrl(rawUrl)) {
+    activeTabInfo = {
+      id: tab.id,
+      url: rawUrl,
+      title: String(tab.title || '').trim() || rawUrl,
+    };
+    tabWebTitle.textContent = activeTabInfo.title;
+    tabWebUrl.textContent = activeTabInfo.url;
+    tabWebCard.classList.remove('hidden');
+  } else {
+    activeTabInfo = null;
+    tabWebCard.classList.add('hidden');
+  }
+}
+
+async function getWorkspaceTreeCached(wid) {
+  if (!wid) return { projects: [], pages: {} };
+  if (treeCache.has(wid)) return treeCache.get(wid);
+  const data = await api.tree(wid).catch(() => ({ projects: [], pages: {} }));
+  treeCache.set(wid, data);
+  return data;
+}
+
+function populateWorkspaceOptions(selectEl, workspaces, includeAutoLabel = '') {
+  selectEl.innerHTML = '';
+  if (includeAutoLabel) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = includeAutoLabel;
+    selectEl.appendChild(opt);
+  }
+  for (const w of workspaces) {
+    const opt = document.createElement('option');
+    opt.value = w.id;
+    opt.textContent = w.displayName || w.name;
+    selectEl.appendChild(opt);
+  }
+}
+
+async function populateProjectOptions(selectEl, wid, selectedPid, autoLabel = '— First project —') {
+  selectEl.innerHTML = '';
+  if (!wid) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = autoLabel;
+    selectEl.appendChild(opt);
+    selectEl.disabled = true;
+    return '';
+  }
+  selectEl.disabled = false;
+  const tree = await getWorkspaceTreeCached(wid);
+  const projects = tree?.projects || [];
+  const autoOpt = document.createElement('option');
+  autoOpt.value = '';
+  autoOpt.textContent = projects.length ? `${autoLabel} (${projects[0].name})` : 'No projects';
+  selectEl.appendChild(autoOpt);
+  for (const p of projects) {
+    const opt = document.createElement('option');
+    opt.value = p.id;
+    opt.textContent = p.name;
+    selectEl.appendChild(opt);
+  }
+  const valid = selectedPid && projects.some((p) => p.id === selectedPid) ? selectedPid : '';
+  selectEl.value = valid;
+  return valid;
+}
+
+function flashSettingsSaved() {
+  if (!settingsStatus) return;
+  settingsStatus.classList.remove('hidden');
+  clearTimeout(settingsStatusTimer);
+  settingsStatusTimer = setTimeout(() => {
+    settingsStatus.classList.add('hidden');
+  }, 1800);
+}
+
+function showClipStatus(msg, { isError = false, linkUrl = '', linkLabel = 'Open ↗', viewerParams = null, keywords = [] } = {}) {
+  if (!clipStatus) return;
+  clipStatus.innerHTML = '';
+  clipStatus.classList.toggle('is-error', isError);
+  clipStatus.classList.remove('hidden');
+  const top = document.createElement('div');
+  top.className = 'clip-status-top';
+  const span = document.createElement('span');
+  span.textContent = msg;
+  top.appendChild(span);
+  if (viewerParams) {
+    const viewBtn = document.createElement('button');
+    viewBtn.type = 'button';
+    viewBtn.className = 'link-btn';
+    viewBtn.textContent = 'Viewer ↗';
+    viewBtn.addEventListener('click', () => {
+      void openViewerTab(viewerParams);
+      window.close();
+    });
+    top.appendChild(viewBtn);
+  }
+  if (linkUrl) {
+    const a = document.createElement('a');
+    a.href = linkUrl;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.textContent = linkLabel;
+    a.addEventListener('click', (e) => {
+      e.preventDefault();
+      void chrome.tabs.create({ url: linkUrl });
+      window.close();
+    });
+    top.appendChild(a);
+  }
+  clipStatus.appendChild(top);
+  if (Array.isArray(keywords) && keywords.length) {
+    const kwsRow = document.createElement('div');
+    kwsRow.className = 'clip-status-kws';
+    for (const kw of keywords) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'clip-item-kw';
+      btn.textContent = `#${kw}`;
+      btn.title = `Filter Bookmarks & HTML by #${kw}`;
+      btn.addEventListener('click', () => {
+        activeClipKeyword = kw;
+        switchPopupTab('clips');
+      });
+      kwsRow.appendChild(btn);
+    }
+    clipStatus.appendChild(kwsRow);
+  }
+}
+
+async function refreshClipTargetHint() {
+  if (!clipTargetHint || !currentSession) return;
+  const prefs = await getPrefs();
+  const workspaces = currentSession.workspaces || [];
+  const wsName = (id) => {
+    const w = workspaces.find((item) => item.id === id);
+    return w ? (w.displayName || w.name) : '';
+  };
+  const pdfWid = workspaces.some((w) => w.id === prefs.pdfWorkspaceId)
+    ? prefs.pdfWorkspaceId
+    : (workspaces.some((w) => w.id === prefs.defaultWorkspaceId) ? prefs.defaultWorkspaceId : (workspaceSelect.value || workspaces[0]?.id || ''));
+  const bmWid = workspaces.some((w) => w.id === prefs.bookmarkWorkspaceId)
+    ? prefs.bookmarkWorkspaceId
+    : pdfWid;
+  const scWid = workspaces.some((w) => w.id === prefs.scrapeWorkspaceId)
+    ? prefs.scrapeWorkspaceId
+    : (workspaces.some((w) => w.id === prefs.bookmarkWorkspaceId) ? prefs.bookmarkWorkspaceId : pdfWid);
+  const describe = async (wid, pid) => {
+    const wLabel = wsName(wid) || 'Workspace';
+    if (!wid) return wLabel;
+    const tree = await getWorkspaceTreeCached(wid);
+    const projects = tree?.projects || [];
+    const proj = (pid && projects.find((p) => p.id === pid)) || projects[0];
+    return proj ? `${wLabel} / ${proj.name}` : wLabel;
+  };
+  const [bmDest, scDest] = await Promise.all([
+    describe(bmWid, bmWid === prefs.bookmarkWorkspaceId ? prefs.bookmarkProjectId : (bmWid === prefs.pdfWorkspaceId ? prefs.pdfProjectId : '')),
+    describe(scWid, scWid === prefs.scrapeWorkspaceId ? prefs.scrapeProjectId : (scWid === prefs.bookmarkWorkspaceId ? prefs.bookmarkProjectId : (scWid === prefs.pdfWorkspaceId ? prefs.pdfProjectId : ''))),
+  ]);
+  clipTargetHint.textContent = bmDest === scDest
+    ? `Saving to: ${bmDest}`
+    : `Bookmarks → ${bmDest} · HTML → ${scDest}`;
+}
+
+async function openSettingsPanel() {
+  if (!currentSession) return;
+  const prefs = await getPrefs();
+  const workspaces = currentSession.workspaces || [];
+
+  populateWorkspaceOptions(settingPdfWorkspace, workspaces, '— Last used workspace —');
+  const pdfWid = workspaces.some((w) => w.id === (prefs.pdfWorkspaceId || prefs.defaultWorkspaceId))
+    ? (prefs.pdfWorkspaceId || prefs.defaultWorkspaceId)
+    : '';
+  settingPdfWorkspace.value = pdfWid;
+
+  populateWorkspaceOptions(settingBookmarkWorkspace, workspaces, '— Follow PDF / default —');
+  const bmWid = workspaces.some((w) => w.id === prefs.bookmarkWorkspaceId) ? prefs.bookmarkWorkspaceId : '';
+  settingBookmarkWorkspace.value = bmWid;
+  settingBookmarkPage.value = prefs.bookmarkPageTitle || 'Bookmarks';
+
+  populateWorkspaceOptions(settingScrapeWorkspace, workspaces, '— Follow bookmark / default —');
+  const scWid = workspaces.some((w) => w.id === prefs.scrapeWorkspaceId) ? prefs.scrapeWorkspaceId : '';
+  settingScrapeWorkspace.value = scWid;
+
+  await Promise.all([
+    populateProjectOptions(settingPdfProject, pdfWid, prefs.pdfProjectId, '— First project —'),
+    populateProjectOptions(settingBookmarkProject, bmWid, prefs.bookmarkProjectId, '— First project —'),
+    populateProjectOptions(settingScrapeProject, scWid, prefs.scrapeProjectId, '— First project —'),
+  ]);
+  appView.classList.add('hidden');
+  settingsView.classList.remove('hidden');
+}
+
+async function closeSettingsPanel() {
+  settingsView.classList.add('hidden');
+  appView.classList.remove('hidden');
+  const prefs = await getPrefs();
+  const workspaces = currentSession?.workspaces || [];
+  const defaultWid = prefs.pdfWorkspaceId || prefs.defaultWorkspaceId;
+  if (defaultWid && workspaces.some((w) => w.id === defaultWid) && workspaceSelect.value !== defaultWid) {
+    workspaceSelect.value = defaultWid;
+    await savePrefs({ workspaceId: defaultWid, projectId: prefs.pdfProjectId || '' });
+    await Promise.all([
+      loadWorkspacePdfs(defaultWid),
+      activePopupTab === 'clips' ? loadWorkspaceClips(defaultWid) : Promise.resolve(),
+    ]);
+  }
+  await refreshClipTargetHint();
+}
+
+function switchPopupTab(tab) {
+  activePopupTab = tab;
+  const isPdf = tab === 'pdf';
+  popupTabPdf.classList.toggle('is-active', isPdf);
+  popupTabPdf.setAttribute('aria-selected', String(isPdf));
+  popupTabClips.classList.toggle('is-active', !isPdf);
+  popupTabClips.setAttribute('aria-selected', String(!isPdf));
+  popupPdfPanel.classList.toggle('hidden', !isPdf);
+  popupClipsPanel.classList.toggle('hidden', isPdf);
+  if (!isPdf && workspaceSelect.value) {
+    void loadWorkspaceClips(workspaceSelect.value);
+  }
+}
+
+async function loadWorkspaceClips(workspaceId) {
+  if (!workspaceId) {
+    clipsList.innerHTML = '<div class="empty-note">Create or join a workspace in Cloud Doc first.</div>';
+    clipsKeywordsWrap.classList.add('hidden');
+    return;
+  }
+  clipsList.innerHTML = '<div class="empty-note">Loading bookmarks &amp; HTML…</div>';
+  try {
+    const q = clipsSearchInput.value.trim();
+    const kind = clipsKindSelect.value || 'all';
+    const res = await api.workspaceClips(workspaceId, { q, kind, keyword: activeClipKeyword });
+    const keywords = res.keywords || [];
+    const clips = res.clips || [];
+
+    clipsKeywordsWrap.innerHTML = '';
+    if (keywords.length) {
+      clipsKeywordsWrap.classList.remove('hidden');
+      if (activeClipKeyword) {
+        const clearBtn = document.createElement('button');
+        clearBtn.type = 'button';
+        clearBtn.className = 'kw-chip is-active';
+        clearBtn.textContent = `Clear #${activeClipKeyword} ×`;
+        clearBtn.addEventListener('click', () => {
+          activeClipKeyword = '';
+          void loadWorkspaceClips(workspaceSelect.value);
+        });
+        clipsKeywordsWrap.appendChild(clearBtn);
+      }
+      for (const kw of keywords.slice(0, 14)) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        const isActive = activeClipKeyword === kw.keyword;
+        chip.className = `kw-chip${isActive ? ' is-active' : ''}`;
+        chip.textContent = `#${kw.keyword} (${kw.count})`;
+        chip.addEventListener('click', () => {
+          activeClipKeyword = isActive ? '' : kw.keyword;
+          void loadWorkspaceClips(workspaceSelect.value);
+        });
+        clipsKeywordsWrap.appendChild(chip);
+      }
+    } else {
+      clipsKeywordsWrap.classList.add('hidden');
+    }
+
+    if (!clips.length) {
+      clipsList.innerHTML = `<div class="empty-note">${q || kind !== 'all' || activeClipKeyword ? 'No matching bookmarks or HTML.' : 'No bookmarks or scraped HTML in this workspace yet.'}</div>`;
+      return;
+    }
+
+    clipsList.innerHTML = '';
+    for (const c of clips.slice(0, 40)) {
+      const row = document.createElement('div');
+      row.className = 'clip-item';
+      const main = document.createElement('div');
+      main.className = 'clip-item-main';
+      main.title = 'Open in Cloud Doc';
+      main.addEventListener('click', () => {
+        if (currentSession?.serverUrl && c.page_id) {
+          const url = `${currentSession.serverUrl}/w/${encodeURIComponent(c.workspace_id)}/p/${encodeURIComponent(c.page_id)}`;
+          void chrome.tabs.create({ url });
+          window.close();
+        }
+      });
+
+      const head = document.createElement('div');
+      head.className = 'clip-item-head';
+      const badge = document.createElement('span');
+      badge.className = `clip-kind-badge${c.kind === 'html' ? ' is-html' : ''}`;
+      badge.textContent = c.kind === 'html' ? 'HTML' : 'Bookmark';
+      const titleEl = document.createElement('div');
+      titleEl.className = 'file-item-name';
+      titleEl.textContent = c.title || 'Untitled';
+      head.append(badge, titleEl);
+
+      const subEl = document.createElement('div');
+      subEl.className = 'file-item-sub';
+      subEl.textContent = `${c.project_name ? `${c.project_name} / ` : ''}${c.page_title || 'Page'}`;
+      main.append(head, subEl);
+
+      if (c.keywords?.length) {
+        const kwsEl = document.createElement('div');
+        kwsEl.className = 'clip-item-kws';
+        for (const kw of c.keywords.slice(0, 5)) {
+          const kwBtn = document.createElement('button');
+          kwBtn.type = 'button';
+          kwBtn.className = 'clip-item-kw';
+          kwBtn.textContent = `#${kw}`;
+          kwBtn.title = `Filter by #${kw}`;
+          kwBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            activeClipKeyword = activeClipKeyword === kw ? '' : kw;
+            void loadWorkspaceClips(workspaceSelect.value);
+          });
+          kwsEl.appendChild(kwBtn);
+        }
+        main.appendChild(kwsEl);
+      }
+
+      const actions = document.createElement('div');
+      actions.className = 'clip-item-actions';
+      if (c.kind === 'html' && c.file_url) {
+        const viewBtn = document.createElement('button');
+        viewBtn.type = 'button';
+        viewBtn.className = 'clip-ext-btn';
+        viewBtn.textContent = 'Viewer';
+        viewBtn.title = 'Open & annotate HTML in extension viewer';
+        viewBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          void openViewerTab({
+            kind: 'html',
+            url: c.file_url,
+            name: c.file_name || c.title || 'page.html',
+            workspaceId: c.workspace_id,
+            ...(c.project_id ? { projectId: c.project_id } : {}),
+            ...(c.page_id ? { pageId: c.page_id } : {}),
+            ...(c.url ? { sourceUrl: c.url } : {}),
+          });
+          window.close();
+        });
+        actions.appendChild(viewBtn);
+      }
+      if (/^https?:\/\//i.test(c.url)) {
+        const extLink = document.createElement('a');
+        extLink.className = 'clip-ext-link';
+        extLink.href = c.url;
+        extLink.target = '_blank';
+        extLink.rel = 'noopener noreferrer';
+        extLink.textContent = 'URL ↗';
+        extLink.title = c.url;
+        extLink.addEventListener('click', (e) => {
+          e.preventDefault();
+          void chrome.tabs.create({ url: c.url });
+          window.close();
+        });
+        actions.appendChild(extLink);
+      }
+      row.append(main, actions);
+      clipsList.appendChild(row);
+    }
+  } catch (err) {
+    clipsList.innerHTML = `<div class="empty-note">${err?.message || 'Could not load bookmarks & HTML'}</div>`;
+  }
 }
 
 async function loadWorkspacePdfs(workspaceId) {
@@ -84,45 +493,65 @@ async function loadWorkspacePdfs(workspaceId) {
     filesList.innerHTML = '<div class="empty-note">Create or join a workspace in Cloud Doc first.</div>';
     return;
   }
-  filesList.innerHTML = '<div class="empty-note">Loading PDF notes…</div>';
+  filesList.innerHTML = '<div class="empty-note">Loading PDF &amp; HTML notes…</div>';
   try {
-    const [remoteNotes, filesRes, localSessions, hiddenKeys] = await Promise.all([
-      api.workspacePdfNotes(workspaceId).catch(() => []),
-      api.workspaceFiles(workspaceId).catch(() => ({ files: [] })),
+    const [remoteNotes, filesRes, treeRes, rawLocalSessions, hiddenKeys] = await Promise.all([
+      api.workspacePdfNotes(workspaceId, { includeHtml: true }).catch(() => []),
+      api.workspaceFiles(workspaceId).catch(() => null),
+      api.tree(workspaceId).catch(() => null),
       listPdfSessions().catch(() => []),
       listHiddenManagerKeys().catch(() => []),
     ]);
+    const filesListData = filesRes?.files || [];
+    const serverFileIds = filesRes ? new Set(filesListData.map((f) => f.id.toLowerCase())) : null;
+    const serverPageIds = treeRes
+      ? new Set(Object.values(treeRes.pages || {}).flat().map((p) => p.id))
+      : null;
+    const localSessions = [];
+    for (const s of rawLocalSessions) {
+      if (s.workspaceId === workspaceId && ((s.fileId && serverFileIds && !serverFileIds.has(s.fileId.toLowerCase())) || (s.pageId && serverPageIds && !serverPageIds.has(s.pageId)))) {
+        void removePdfSession({ id: s.id }).catch(() => undefined);
+        continue;
+      }
+      localSessions.push(s);
+    }
     const hiddenSet = new Set(hiddenKeys);
     const items = [];
 
-    // 1. Remote PDF-notes sessions from Cloud Doc
+    // 1. Remote PDF & HTML notes sessions from Cloud Doc
     for (const r of remoteNotes) {
+      const kind = r.kind === 'html' ? 'html' : 'pdf';
       const rawFileId = r.file_id || extractCloudDocFileId(r.quote_pdf_url);
-      const fallbackName = r.file_name || (r.quote_pdf_url ? safeDecodeURIComponent(r.quote_pdf_url.split('?')[0].split('/').pop() || '') : '') || 'PDF';
-      const matchedCloud = !rawFileId && (r.quote_pdf_url || '').startsWith('local:')
-        ? matchCloudPdfFile(filesRes.files, { name: fallbackName, pageId: r.page_id })
+      const fallbackName = r.file_name || (r.quote_pdf_url ? safeDecodeURIComponent(r.quote_pdf_url.split('?')[0].split('/').pop() || '') : '') || (kind === 'html' ? 'HTML' : 'PDF');
+      const matchedCloud = kind === 'pdf' && !rawFileId && (r.quote_pdf_url || '').startsWith('local:')
+        ? matchCloudPdfFile(filesListData, { name: fallbackName, pageId: r.page_id })
         : null;
       const fileId = rawFileId || (matchedCloud?.id ? matchedCloud.id.toLowerCase() : '');
       const effectiveUrl = matchedCloud?.url || r.quote_pdf_url || '';
-      const localMatch = localSessions.find((s) =>
-        samePdfSessionTarget(s, {
-          fingerprint: r.quote_pdf_fingerprint,
-          fileId,
-          pdfUrl: effectiveUrl,
-          pageId: r.page_id,
-        }),
-      );
+      const localMatch = kind === 'pdf'
+        ? localSessions.find((s) =>
+            samePdfSessionTarget(s, {
+              fingerprint: r.quote_pdf_fingerprint,
+              fileId,
+              pdfUrl: effectiveUrl,
+              pageId: r.page_id,
+            }),
+          )
+        : null;
       const mKey = `${r.page_id || ''}::${r.quote_pdf_fingerprint || (rawFileId ? `fid:${rawFileId}` : r.quote_pdf_url || 'unknown')}`;
       if (hiddenSet.has(mKey)) continue;
       const fingerprint = r.quote_pdf_fingerprint || localMatch?.fingerprint || '';
-      const prog = await getReadingProgress({
-        fingerprint,
-        fileId,
-        pdfUrl: effectiveUrl || localMatch?.pdfUrl || '',
-        extraUrls: [r.quote_pdf_url, localMatch?.pdfUrl].filter(Boolean),
-      });
-      const displayName = r.file_name || matchedCloud?.name || fallbackName || localMatch?.name || 'PDF';
+      const prog = kind === 'pdf'
+        ? await getReadingProgress({
+            fingerprint,
+            fileId,
+            pdfUrl: effectiveUrl || localMatch?.pdfUrl || '',
+            extraUrls: [r.quote_pdf_url, localMatch?.pdfUrl].filter(Boolean),
+          })
+        : null;
+      const displayName = r.file_name || matchedCloud?.name || fallbackName || localMatch?.name || (kind === 'html' ? 'HTML' : 'PDF');
       items.push({
+        kind,
         name: displayName.replace(/^local:/, ''),
         url: effectiveUrl || localMatch?.pdfUrl || '',
         fingerprint,
@@ -142,7 +571,7 @@ async function loadWorkspacePdfs(workspaceId) {
     for (const s of localSessions) {
       if (s.workspaceId && s.workspaceId !== workspaceId) continue;
       const matchedCloud = !s.fileId && (s.pdfUrl || '').startsWith('local:')
-        ? matchCloudPdfFile(filesRes.files, { name: s.name, pageId: s.pageId })
+        ? matchCloudPdfFile(filesListData, { name: s.name, pageId: s.pageId })
         : null;
       const resolvedFileId = s.fileId || (matchedCloud?.id ? matchedCloud.id.toLowerCase() : '');
       const resolvedUrl = matchedCloud?.url || s.pdfUrl || '';
@@ -176,15 +605,20 @@ async function loadWorkspacePdfs(workspaceId) {
       });
     }
 
-    // 3. Other PDFs in workspace without notes yet
-    const pdfs = (filesRes.files || []).filter((f) => f.mime === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'));
-    for (const f of pdfs) {
+    // 3. Other PDF and HTML files in workspace without notes yet
+    const docs = filesListData.filter((f) => {
+      const n = (f.name || '').toLowerCase();
+      return f.mime === 'application/pdf' || n.endsWith('.pdf') || f.mime === 'text/html' || n.endsWith('.html') || n.endsWith('.htm');
+    });
+    for (const f of docs) {
+      const fKind = (f.mime === 'text/html' || /\.html?$/i.test(f.name || '')) ? 'html' : 'pdf';
       if (items.some((it) => it.fileId && it.fileId === f.id.toLowerCase())) continue;
       const pageId = f.used_in?.[0]?.id || '';
       const mKey = `${pageId}::fid:${f.id.toLowerCase()}`;
       if (hiddenSet.has(mKey)) continue;
-      const prog = await getReadingProgress({ fileId: f.id, pdfUrl: f.url });
+      const prog = fKind === 'pdf' ? await getReadingProgress({ fileId: f.id, pdfUrl: f.url }) : null;
       items.push({
+        kind: fKind,
         name: f.name,
         url: f.url,
         fingerprint: '',
@@ -204,7 +638,7 @@ async function loadWorkspacePdfs(workspaceId) {
     updateTabPdfBinding(items);
 
     if (!items.length) {
-      filesList.innerHTML = '<div class="empty-note">No PDF notes in this workspace yet. Open a PDF in the annotator to start.</div>';
+      filesList.innerHTML = '<div class="empty-note">No PDF or HTML notes in this workspace yet. Open a PDF or scraped HTML to start.</div>';
       return;
     }
 
@@ -215,9 +649,15 @@ async function loadWorkspacePdfs(workspaceId) {
       btn.className = 'file-item';
       const meta = document.createElement('div');
       meta.className = 'file-item-meta';
+      const nameRow = document.createElement('div');
+      nameRow.className = 'clip-item-head';
+      const kindBadge = document.createElement('span');
+      kindBadge.className = `clip-kind-badge${item.kind === 'html' ? ' is-html' : ''}`;
+      kindBadge.textContent = item.kind === 'html' ? 'HTML' : 'PDF';
       const nameEl = document.createElement('div');
       nameEl.className = 'file-item-name';
       nameEl.textContent = item.name;
+      nameRow.append(kindBadge, nameEl);
       const bindingEl = document.createElement('div');
       const hasBinding = !!item.pageId && !!item.pageTitle && item.pageTitle !== 'Unused';
       bindingEl.className = `file-item-binding${hasBinding ? '' : ' is-unbound'}`;
@@ -232,8 +672,8 @@ async function loadWorkspacePdfs(workspaceId) {
       }
       if (item.noteCount > 0) parts.push(`${item.noteCount} note${item.noteCount === 1 ? '' : 's'}`);
       if (item.isLocalOnly) parts.push('Local file');
-      subEl.textContent = parts.join(' · ') || 'PDF';
-      meta.append(nameEl, bindingEl, subEl);
+      subEl.textContent = parts.join(' · ') || (item.kind === 'html' ? 'HTML' : 'PDF');
+      meta.append(nameRow, bindingEl, subEl);
 
       const openSpan = document.createElement('span');
       openSpan.className = 'file-item-open';
@@ -242,6 +682,7 @@ async function loadWorkspacePdfs(workspaceId) {
       btn.addEventListener('click', () => {
         const targetUrl = item.url || (item.isLocalOnly && item.name ? `local:${item.name}` : '');
         void openViewerTab({
+          ...(item.kind === 'html' ? { kind: 'html' } : {}),
           ...(targetUrl ? { url: targetUrl } : {}),
           name: item.name,
           workspaceId: item.workspaceId,
@@ -281,8 +722,11 @@ function updateTabPdfBinding(items) {
 
 async function renderApp(session) {
   currentSession = session;
+  treeCache.clear();
   loginView.classList.add('hidden');
+  settingsView.classList.add('hidden');
   appView.classList.remove('hidden');
+  openSettingsBtn.classList.remove('hidden');
 
   userAvatar.textContent = (session.user?.name || session.user?.email || 'U').slice(0, 1).toUpperCase();
   userName.textContent = session.user?.name || session.user?.email || 'Signed in';
@@ -290,24 +734,30 @@ async function renderApp(session) {
 
   const prefs = await getPrefs();
   const workspaces = session.workspaces || [];
-  workspaceSelect.innerHTML = '';
-  for (const w of workspaces) {
-    const opt = document.createElement('option');
-    opt.value = w.id;
-    opt.textContent = w.displayName || w.name;
-    workspaceSelect.appendChild(opt);
-  }
-  const selectedWs = workspaces.some((w) => w.id === prefs.workspaceId) ? prefs.workspaceId : (workspaces[0]?.id || '');
+  populateWorkspaceOptions(workspaceSelect, workspaces);
+  const preferredWid = prefs.pdfWorkspaceId || prefs.defaultWorkspaceId;
+  const selectedWs = (preferredWid && workspaces.some((w) => w.id === preferredWid))
+    ? preferredWid
+    : (workspaces.some((w) => w.id === prefs.workspaceId) ? prefs.workspaceId : (workspaces[0]?.id || ''));
   if (selectedWs) {
     workspaceSelect.value = selectedWs;
-    await savePrefs({ workspaceId: selectedWs });
+    await savePrefs({
+      workspaceId: selectedWs,
+      ...(selectedWs === prefs.pdfWorkspaceId && prefs.pdfProjectId ? { projectId: prefs.pdfProjectId } : {}),
+    });
   }
   await Promise.all([detectActiveTabPdf(), loadWorkspacePdfs(selectedWs)]);
+  void refreshClipTargetHint();
+  if (new URLSearchParams(window.location.search).get('settings') === '1') {
+    await openSettingsPanel();
+  }
 }
 
 async function renderLogin() {
   currentSession = null;
   appView.classList.add('hidden');
+  settingsView.classList.add('hidden');
+  openSettingsBtn.classList.add('hidden');
   loginView.classList.remove('hidden');
   const prefs = await getPrefs();
   serverInput.value = prefs.lastServerUrl || 'http://localhost:8787';
@@ -336,13 +786,18 @@ logoutBtn.addEventListener('click', async () => {
   await renderLogin();
 });
 
+openOverviewBtn?.addEventListener('click', () => {
+  void openViewerTab({ view: 'overview', workspaceId: workspaceSelect.value || '' });
+  window.close();
+});
+
 openViewerBtn.addEventListener('click', () => {
-  void openViewerTab(activeTabPdfUrl ? { url: activeTabPdfUrl } : {});
+  void openViewerTab(activeTabPdfUrl ? { url: activeTabPdfUrl } : { view: 'overview', workspaceId: workspaceSelect.value || '' });
   window.close();
 });
 
 openEmptyViewerBtn.addEventListener('click', () => {
-  void openViewerTab({});
+  void openViewerTab({ view: 'overview', workspaceId: workspaceSelect.value || '' });
   window.close();
 });
 
@@ -373,12 +828,150 @@ openServerBtn.addEventListener('click', () => {
 
 workspaceSelect.addEventListener('change', async () => {
   const wid = workspaceSelect.value;
+  activeClipKeyword = '';
   await savePrefs({ workspaceId: wid, projectId: '', pageId: '' });
   await loadWorkspacePdfs(wid);
+  if (activePopupTab === 'clips') void loadWorkspaceClips(wid);
+  void refreshClipTargetHint();
 });
+
+popupTabPdf.addEventListener('click', () => switchPopupTab('pdf'));
+popupTabClips.addEventListener('click', () => switchPopupTab('clips'));
 
 refreshFilesBtn.addEventListener('click', () => {
   void loadWorkspacePdfs(workspaceSelect.value);
+});
+
+refreshClipsBtn.addEventListener('click', () => {
+  void loadWorkspaceClips(workspaceSelect.value);
+});
+
+clipsKindSelect.addEventListener('change', () => {
+  void loadWorkspaceClips(workspaceSelect.value);
+});
+
+clipsSearchInput.addEventListener('input', () => {
+  clearTimeout(clipsSearchTimer);
+  clipsSearchTimer = setTimeout(() => void loadWorkspaceClips(workspaceSelect.value), 160);
+});
+
+openSettingsBtn.addEventListener('click', () => {
+  void openSettingsPanel();
+});
+
+closeSettingsBtn.addEventListener('click', () => {
+  void closeSettingsPanel();
+});
+
+clipConfigureBtn.addEventListener('click', () => {
+  void openSettingsPanel();
+});
+
+settingPdfWorkspace.addEventListener('change', async () => {
+  const wid = settingPdfWorkspace.value;
+  await savePrefs({ pdfWorkspaceId: wid, pdfProjectId: '', defaultWorkspaceId: wid });
+  await populateProjectOptions(settingPdfProject, wid, '', '— First project —');
+  flashSettingsSaved();
+});
+
+settingPdfProject.addEventListener('change', async () => {
+  await savePrefs({ pdfProjectId: settingPdfProject.value });
+  flashSettingsSaved();
+});
+
+settingBookmarkWorkspace.addEventListener('change', async () => {
+  const wid = settingBookmarkWorkspace.value;
+  await savePrefs({ bookmarkWorkspaceId: wid, bookmarkProjectId: '' });
+  await populateProjectOptions(settingBookmarkProject, wid, '', '— First project —');
+  flashSettingsSaved();
+});
+
+settingBookmarkProject.addEventListener('change', async () => {
+  await savePrefs({ bookmarkProjectId: settingBookmarkProject.value });
+  flashSettingsSaved();
+});
+
+settingBookmarkPage.addEventListener('change', async () => {
+  const val = settingBookmarkPage.value.trim() || 'Bookmarks';
+  settingBookmarkPage.value = val;
+  await savePrefs({ bookmarkPageTitle: val });
+  flashSettingsSaved();
+});
+
+settingScrapeWorkspace.addEventListener('change', async () => {
+  const wid = settingScrapeWorkspace.value;
+  await savePrefs({ scrapeWorkspaceId: wid, scrapeProjectId: '' });
+  await populateProjectOptions(settingScrapeProject, wid, '', '— First project —');
+  flashSettingsSaved();
+});
+
+settingScrapeProject.addEventListener('change', async () => {
+  await savePrefs({ scrapeProjectId: settingScrapeProject.value });
+  flashSettingsSaved();
+});
+
+saveBookmarkBtn.addEventListener('click', async () => {
+  if (!activeTabInfo) return;
+  saveBookmarkBtn.disabled = true;
+  scrapeHtmlBtn.disabled = true;
+  saveBookmarkBtn.textContent = 'Saving…';
+  clipStatus.classList.add('hidden');
+  try {
+    const res = await saveUrlAsBookmark({
+      url: activeTabInfo.url,
+      title: activeTabInfo.title,
+      note: bookmarkNoteInput.value.trim(),
+      keywords: clipKeywordsInput.value.trim(),
+    });
+    bookmarkNoteInput.value = '';
+    clipKeywordsInput.value = '';
+    showClipStatus(`Bookmarked to "${res.pageTitle}"`, { linkUrl: res.cloudUrl, keywords: res.keywords });
+    if (activePopupTab === 'clips') void loadWorkspaceClips(workspaceSelect.value);
+  } catch (err) {
+    showClipStatus(err?.message || 'Could not save bookmark', { isError: true });
+  } finally {
+    saveBookmarkBtn.disabled = false;
+    scrapeHtmlBtn.disabled = false;
+    saveBookmarkBtn.textContent = 'Save Bookmark';
+  }
+});
+
+scrapeHtmlBtn.addEventListener('click', async () => {
+  if (!activeTabInfo) return;
+  saveBookmarkBtn.disabled = true;
+  scrapeHtmlBtn.disabled = true;
+  scrapeHtmlBtn.textContent = 'Scraping…';
+  clipStatus.classList.add('hidden');
+  try {
+    const res = await scrapeAndSaveTab({
+      tabId: activeTabInfo.id,
+      url: activeTabInfo.url,
+      title: activeTabInfo.title,
+      keywords: clipKeywordsInput.value.trim(),
+    });
+    clipKeywordsInput.value = '';
+    showClipStatus(`Saved HTML "${res.pageTitle}"`, {
+      linkUrl: res.cloudUrl,
+      viewerParams: res.file?.url ? {
+        kind: 'html',
+        url: res.file.url,
+        name: res.file.name || res.pageTitle,
+        workspaceId: res.workspaceId,
+        projectId: res.projectId,
+        pageId: res.pageId,
+        sourceUrl: activeTabInfo.url,
+      } : null,
+      keywords: res.keywords,
+    });
+    if (activePopupTab === 'clips') void loadWorkspaceClips(workspaceSelect.value);
+    void loadWorkspacePdfs(workspaceSelect.value);
+  } catch (err) {
+    showClipStatus(err?.message || 'Could not scrape HTML', { isError: true });
+  } finally {
+    saveBookmarkBtn.disabled = false;
+    scrapeHtmlBtn.disabled = false;
+    scrapeHtmlBtn.textContent = 'Scrape HTML';
+  }
 });
 
 (async () => {

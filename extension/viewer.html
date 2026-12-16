@@ -3,21 +3,21 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Cloud Doc PDF Annotator</title>
+  <title>Cloud Doc — Viewer, Notes &amp; Clipper</title>
   <link rel="stylesheet" href="viewer.css" />
 </head>
 <body>
   <header class="app-header">
     <div class="header-left">
       <img src="icons/icon48.png" alt="" class="logo" />
-      <span class="app-name">Cloud Doc PDF</span>
+      <span class="app-name">Cloud Doc</span>
       <span class="sep"></span>
       <label class="btn btn-secondary btn-sm file-picker-label">
         Open File
-        <input id="file-input" type="file" accept="application/pdf,.pdf" hidden />
+        <input id="file-input" type="file" accept="application/pdf,.pdf,text/html,.html,.htm" hidden />
       </label>
       <form id="url-form" class="url-form">
-        <input id="url-input" type="text" placeholder="Paste PDF URL (https://…)" aria-label="PDF URL" />
+        <input id="url-input" type="text" placeholder="Paste PDF or HTML URL (https://…)" aria-label="Document URL" />
         <button class="btn btn-secondary btn-sm" type="submit">Open</button>
       </form>
     </div>
@@ -35,34 +35,84 @@
       <button id="next-page-btn" class="icon-btn" type="button" title="Next page" aria-label="Next page">›</button>
     </div>
 
+    <div class="header-center hidden" id="html-controls">
+      <button id="html-zoom-out-btn" class="icon-btn" type="button" title="Zoom out" aria-label="Zoom out">−</button>
+      <span id="html-zoom-label" class="zoom-label">100%</span>
+      <button id="html-zoom-in-btn" class="icon-btn" type="button" title="Zoom in" aria-label="Zoom in">+</button>
+      <button id="html-zoom-reset-btn" class="btn btn-ghost btn-xs" type="button" title="Reset zoom">100%</button>
+      <span class="sep"></span>
+      <button id="html-inspect-btn" class="btn btn-secondary btn-xs" type="button" title="Inspect &amp; remove unnecessary HTML elements">Inspect HTML</button>
+      <a id="html-source-link" class="link-btn hidden" target="_blank" rel="noopener noreferrer">Source ↗</a>
+    </div>
+
     <div class="header-right">
       <span id="sync-status" class="sync-pill">Idle</span>
       <button id="sync-now-btn" class="btn btn-ghost btn-sm" type="button" title="Sync notes with server">Sync</button>
+      <button id="settings-btn" class="btn btn-ghost btn-sm hidden" type="button" title="Extension storage settings">Settings</button>
       <button id="theme-btn" class="btn btn-ghost btn-sm" type="button" title="Toggle dark theme">Theme</button>
       <button id="auth-btn" class="btn btn-secondary btn-sm" type="button">Sign in</button>
     </div>
   </header>
 
+  <nav id="ext-navbar" class="ext-navbar" aria-label="Primary navigation">
+    <div class="ext-nav-group">
+      <button id="nav-overview-btn" class="ext-nav-btn is-active" type="button">Overview</button>
+      <button id="nav-doc-btn" class="ext-nav-btn hidden" type="button">Document</button>
+      <button id="nav-clips-btn" class="ext-nav-btn" type="button">Bookmarks &amp; HTML</button>
+      <button id="nav-manager-btn" class="ext-nav-btn" type="button">Notes Manager</button>
+      <button id="nav-editor-btn" class="ext-nav-btn" type="button">Note Editor</button>
+    </div>
+    <div class="ext-nav-right">
+      <span id="nav-doc-pill" class="ext-nav-pill hidden"></span>
+      <a id="nav-server-link" class="ext-nav-link hidden" target="_blank" rel="noopener noreferrer">Open Cloud Doc ↗</a>
+    </div>
+  </nav>
+
   <div class="workspace-shell">
     <main id="pdf-pane" class="pdf-pane">
       <div id="pdf-welcome" class="welcome-card">
         <img src="icons/icon128.png" alt="" class="welcome-icon" />
-        <h1>Open a PDF to annotate &amp; sync</h1>
-        <p>Select text anywhere on a PDF to highlight in 7 colors / 4 shapes or write a note synced to your Cloud Doc page.</p>
+        <h1>Cloud Doc Overview</h1>
+        <p>Open any PDF or clipped HTML page, clean unwanted HTML elements, highlight in 7 colors / 4 shapes, and sync notes with your Cloud Doc server.</p>
         <div class="welcome-actions">
           <label class="btn btn-primary">
-            Choose Local PDF
-            <input id="welcome-file-input" type="file" accept="application/pdf,.pdf" hidden />
+            Choose Local PDF / HTML
+            <input id="welcome-file-input" type="file" accept="application/pdf,.pdf,text/html,.html,.htm" hidden />
           </label>
-          <button id="browse-cloud-btn" class="btn btn-secondary" type="button">PDF-Notes Manager</button>
+          <button id="browse-cloud-btn" class="btn btn-secondary" type="button">Notes Manager</button>
+          <button id="welcome-clips-btn" class="btn btn-secondary" type="button">Bookmarks &amp; HTML</button>
         </div>
         <div id="welcome-recent" class="welcome-recent hidden"></div>
-        <p class="welcome-hint">Tip: You can also drag and drop a PDF file anywhere on this window, or right-click any PDF link in Chrome.</p>
+        <div id="welcome-clips" class="welcome-recent hidden"></div>
+        <p class="welcome-hint">Tip: You can drag and drop a PDF or HTML file here, or switch anytime with the Overview bar above.</p>
       </div>
 
-      <div id="pdf-loading" class="state-banner hidden">Loading PDF…</div>
+      <div id="pdf-loading" class="state-banner hidden">Loading document…</div>
       <div id="pdf-error" class="state-banner state-error hidden"></div>
       <div id="pdf-pages" class="pdf-pages"></div>
+      <div id="html-viewer" class="html-viewer hidden">
+        <div id="html-inspector-bar" class="html-inspector-bar hidden" role="region" aria-label="HTML Element Inspector">
+          <div class="html-inspector-row">
+            <button id="html-pick-toggle-btn" class="btn btn-xs btn-primary" type="button">Picking elements</button>
+            <div id="html-inspect-selection" class="html-inspect-selection">Hover &amp; click any element below to inspect or remove it.</div>
+            <div class="html-inspector-actions">
+              <button id="html-remove-el-btn" class="btn btn-xs btn-danger" type="button" disabled>Remove</button>
+              <button id="html-keep-el-btn" class="btn btn-xs btn-secondary" type="button" disabled>Keep only</button>
+              <button id="html-undo-el-btn" class="btn btn-xs btn-secondary" type="button" disabled>Undo</button>
+              <button id="html-reset-el-btn" class="btn btn-xs btn-ghost" type="button" disabled>Reset</button>
+              <button id="html-save-el-btn" class="btn btn-xs btn-primary" type="button" disabled>Save HTML</button>
+              <button id="html-close-inspect-btn" class="icon-btn" type="button" aria-label="Close inspector">×</button>
+            </div>
+          </div>
+          <div id="html-inspect-breadcrumbs" class="html-inspect-breadcrumbs hidden"></div>
+          <div id="html-inspect-msg" class="html-inspect-msg hidden"></div>
+        </div>
+        <div id="html-frame-wrap" class="html-frame-wrap">
+          <iframe id="html-frame" class="html-frame" title="HTML Viewer" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"></iframe>
+          <div id="html-inspect-hover" class="html-inspect-box is-hover hidden"></div>
+          <div id="html-inspect-selected" class="html-inspect-box is-selected hidden"></div>
+        </div>
+      </div>
     </main>
 
     <aside class="notes-pane">
@@ -119,6 +169,7 @@
         <button class="tab" type="button" data-tab="outline" role="tab" aria-selected="false">Outline</button>
         <button class="tab" type="button" data-tab="notes" role="tab" aria-selected="false" title="Page Notes">Notes <span id="note-count" class="badge">0</span></button>
         <button class="tab" type="button" data-tab="files" role="tab" aria-selected="false" title="PDF Manager">Manager</button>
+        <button class="tab" type="button" data-tab="clips" role="tab" aria-selected="false" title="Bookmarks &amp; Scraped HTML">Clips</button>
       </nav>
 
       <div id="sidebar-error" class="inline-error hidden" role="alert"></div>
@@ -147,7 +198,7 @@
         <div class="filter-bar">
           <input id="hl-search" type="search" placeholder="Search highlights &amp; notes…" />
           <div class="filter-row">
-            <label class="check-label"><input id="hl-this-pdf-only" type="checkbox" checked /> This PDF only</label>
+            <label class="check-label"><input id="hl-this-pdf-only" type="checkbox" checked /> <span id="hl-this-doc-label">This file only</span></label>
             <label class="check-label"><input id="hl-show-resolved" type="checkbox" /> Resolved</label>
           </div>
         </div>
@@ -158,7 +209,7 @@
       <section id="tab-outline" class="tab-body hidden">
         <div class="filter-bar">
           <div class="filter-row">
-            <span class="section-title">PDF Outline</span>
+            <span id="outline-section-title" class="section-title">Outline</span>
             <div class="target-links">
               <button id="outline-expand-btn" class="link-btn" type="button">Expand</button>
               <button id="outline-collapse-btn" class="link-btn" type="button">Collapse</button>
@@ -201,12 +252,31 @@
       <section id="tab-files" class="tab-body hidden">
         <div class="filter-bar">
           <div class="filter-row">
-            <span class="section-title">PDF-Notes Manager</span>
+            <span class="section-title">PDF &amp; HTML Notes Manager</span>
             <button id="refresh-cloud-pdfs-btn" class="link-btn" type="button">Refresh</button>
           </div>
-          <input id="manager-search" type="search" placeholder="Filter PDFs, pages, or notes…" />
+          <input id="manager-search" type="search" placeholder="Filter PDFs, HTML, pages, or notes…" />
         </div>
         <div id="cloud-pdfs-list" class="threads-list"></div>
+      </section>
+
+      <section id="tab-clips" class="tab-body hidden">
+        <div class="filter-bar">
+          <div class="filter-row">
+            <span class="section-title">Bookmarks &amp; HTML</span>
+            <button id="refresh-clips-btn" class="link-btn" type="button">Refresh</button>
+          </div>
+          <div class="clips-filter-row">
+            <input id="clips-search" type="search" placeholder="Search title, URL, or #keyword…" />
+            <select id="clips-kind" aria-label="Filter clip type">
+              <option value="all">All</option>
+              <option value="bookmark">Bookmarks</option>
+              <option value="html">HTML</option>
+            </select>
+          </div>
+          <div id="clips-keywords" class="clips-keywords hidden"></div>
+        </div>
+        <div id="clips-list" class="threads-list"></div>
       </section>
     </aside>
   </div>
@@ -278,6 +348,59 @@
       <div class="modal-actions">
         <button id="bind-skip-btn" class="btn btn-ghost btn-sm" type="button">Keep Unbound</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Extension Storage Settings Modal -->
+  <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+    <div class="modal-card settings-modal-card">
+      <div class="modal-head">
+        <h2 id="settings-modal-title">Extension Settings (Browser)</h2>
+        <button id="close-settings-modal-btn" class="icon-btn" type="button" aria-label="Close">×</button>
+      </div>
+      <div class="bind-modal-sub">Default workspace &amp; project targets stored locally in this browser.</div>
+
+      <section class="bind-section">
+        <div class="bind-section-title">PDF Notes Default (Workspace / Project)</div>
+        <label class="field">
+          <span>Workspace</span>
+          <select id="v-setting-pdf-workspace"></select>
+        </label>
+        <label class="field">
+          <span>Project</span>
+          <select id="v-setting-pdf-project"></select>
+        </label>
+      </section>
+
+      <section class="bind-section">
+        <div class="bind-section-title">Bookmark Default (Workspace / Project)</div>
+        <label class="field">
+          <span>Workspace</span>
+          <select id="v-setting-bookmark-workspace"></select>
+        </label>
+        <label class="field">
+          <span>Project</span>
+          <select id="v-setting-bookmark-project"></select>
+        </label>
+        <label class="field">
+          <span>Bookmarks page title</span>
+          <input id="v-setting-bookmark-page" type="text" placeholder="Bookmarks" maxlength="120" />
+        </label>
+      </section>
+
+      <section class="bind-section">
+        <div class="bind-section-title">Scraped HTML Default (Workspace / Project)</div>
+        <label class="field">
+          <span>Workspace</span>
+          <select id="v-setting-scrape-workspace"></select>
+        </label>
+        <label class="field">
+          <span>Project</span>
+          <select id="v-setting-scrape-project"></select>
+        </label>
+      </section>
+
+      <div id="v-settings-status" class="v-settings-status hidden">Saved in browser</div>
     </div>
   </div>
 

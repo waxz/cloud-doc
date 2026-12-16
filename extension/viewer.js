@@ -13,6 +13,7 @@ import {
   getSession,
   groupRepliesByParent,
   hideManagerKey,
+  isHtmlUrl,
   listHiddenManagerKeys,
   listPdfSessions,
   matchCloudPdfFile,
@@ -28,6 +29,18 @@ import {
   unhideManagerKeys,
   upsertPdfSession,
 } from './api.js';
+import {
+  applyHtmlMark,
+  clearHtmlMarks,
+  describeHtmlElement,
+  extractHtmlHeadingOutline,
+  isHtmlComment,
+  measureInspectBox,
+  rangeToHtmlOffsets,
+  sanitizeHtmlForViewer,
+  serializeCleanedHtml,
+  walkHtmlTextNodes,
+} from './html-utils.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = chrome.runtime.getURL('vendor/pdf.worker.min.mjs');
 
@@ -51,6 +64,16 @@ const COLORS = [
 const COLOR_MAP = Object.fromEntries(COLORS.map((c) => [c.value, c.color]));
 
 // DOM references
+const navOverviewBtn = document.getElementById('nav-overview-btn');
+const navDocBtn = document.getElementById('nav-doc-btn');
+const navClipsBtn = document.getElementById('nav-clips-btn');
+const navManagerBtn = document.getElementById('nav-manager-btn');
+const navEditorBtn = document.getElementById('nav-editor-btn');
+const navDocPill = document.getElementById('nav-doc-pill');
+const navServerLink = document.getElementById('nav-server-link');
+const welcomeClips = document.getElementById('welcome-clips');
+const welcomeClipsBtn = document.getElementById('welcome-clips-btn');
+
 const pdfPane = document.getElementById('pdf-pane');
 const pdfWelcome = document.getElementById('pdf-welcome');
 const welcomeRecent = document.getElementById('welcome-recent');
@@ -64,6 +87,7 @@ const browseCloudBtn = document.getElementById('browse-cloud-btn');
 const urlForm = document.getElementById('url-form');
 const urlInput = document.getElementById('url-input');
 
+const pdfControls = document.getElementById('pdf-controls');
 const zoomOutBtn = document.getElementById('zoom-out-btn');
 const zoomInBtn = document.getElementById('zoom-in-btn');
 const zoomLabel = document.getElementById('zoom-label');
@@ -73,6 +97,30 @@ const prevPageBtn = document.getElementById('prev-page-btn');
 const nextPageBtn = document.getElementById('next-page-btn');
 const pageNumInput = document.getElementById('page-num-input');
 const pageTotalLabel = document.getElementById('page-total-label');
+const htmlControls = document.getElementById('html-controls');
+const htmlZoomOutBtn = document.getElementById('html-zoom-out-btn');
+const htmlZoomLabel = document.getElementById('html-zoom-label');
+const htmlZoomInBtn = document.getElementById('html-zoom-in-btn');
+const htmlZoomResetBtn = document.getElementById('html-zoom-reset-btn');
+const htmlInspectBtn = document.getElementById('html-inspect-btn');
+const htmlSourceLink = document.getElementById('html-source-link');
+const htmlViewer = document.getElementById('html-viewer');
+const htmlInspectorBar = document.getElementById('html-inspector-bar');
+const htmlPickToggleBtn = document.getElementById('html-pick-toggle-btn');
+const htmlInspectSelection = document.getElementById('html-inspect-selection');
+const htmlRemoveElBtn = document.getElementById('html-remove-el-btn');
+const htmlKeepElBtn = document.getElementById('html-keep-el-btn');
+const htmlUndoElBtn = document.getElementById('html-undo-el-btn');
+const htmlResetElBtn = document.getElementById('html-reset-el-btn');
+const htmlSaveElBtn = document.getElementById('html-save-el-btn');
+const htmlCloseInspectBtn = document.getElementById('html-close-inspect-btn');
+const htmlInspectBreadcrumbs = document.getElementById('html-inspect-breadcrumbs');
+const htmlInspectMsg = document.getElementById('html-inspect-msg');
+const htmlFrameWrap = document.getElementById('html-frame-wrap');
+const htmlFrame = document.getElementById('html-frame');
+const htmlInspectHover = document.getElementById('html-inspect-hover');
+const htmlInspectSelected = document.getElementById('html-inspect-selected');
+const outlineSectionTitle = document.getElementById('outline-section-title');
 
 const syncStatus = document.getElementById('sync-status');
 const syncNowBtn = document.getElementById('sync-now-btn');
@@ -121,6 +169,7 @@ const tabBodies = {
   outline: document.getElementById('tab-outline'),
   notes: document.getElementById('tab-notes'),
   files: document.getElementById('tab-files'),
+  clips: document.getElementById('tab-clips'),
 };
 const outlineSearch = document.getElementById('outline-search');
 const outlineList = document.getElementById('outline-list');
@@ -162,6 +211,22 @@ const discussionList = document.getElementById('discussion-list');
 const refreshCloudPdfsBtn = document.getElementById('refresh-cloud-pdfs-btn');
 const managerSearch = document.getElementById('manager-search');
 const cloudPdfsList = document.getElementById('cloud-pdfs-list');
+const refreshClipsBtn = document.getElementById('refresh-clips-btn');
+const clipsSearch = document.getElementById('clips-search');
+const clipsKindSelect = document.getElementById('clips-kind');
+const clipsKeywordsEl = document.getElementById('clips-keywords');
+const clipsList = document.getElementById('clips-list');
+const settingsBtn = document.getElementById('settings-btn');
+const settingsModal = document.getElementById('settings-modal');
+const closeSettingsModalBtn = document.getElementById('close-settings-modal-btn');
+const vSettingPdfWorkspace = document.getElementById('v-setting-pdf-workspace');
+const vSettingPdfProject = document.getElementById('v-setting-pdf-project');
+const vSettingBookmarkWorkspace = document.getElementById('v-setting-bookmark-workspace');
+const vSettingBookmarkProject = document.getElementById('v-setting-bookmark-project');
+const vSettingBookmarkPage = document.getElementById('v-setting-bookmark-page');
+const vSettingScrapeWorkspace = document.getElementById('v-setting-scrape-workspace');
+const vSettingScrapeProject = document.getElementById('v-setting-scrape-project');
+const vSettingsStatus = document.getElementById('v-settings-status');
 const highlightPopover = document.getElementById('highlight-popover');
 const noteEditorPopup = document.getElementById('note-editor-popup');
 const noteEditorPopupHead = document.getElementById('note-editor-popup-head');
@@ -240,6 +305,132 @@ let pendingScrollTarget = null; // { seq, page, yFraction } | null
 let currentPdfOutline = null;
 let activeOutlineKey = '';
 const outlineCollapsedKeys = new Set();
+
+let docMode = 'none'; // 'none' | 'pdf' | 'html'
+let currentHtmlName = '';
+let currentHtmlUrl = '';
+let currentHtmlSourceUrl = '';
+let currentHtmlFingerprint = '';
+let currentHtmlRaw = '';
+let currentHtmlZoom = 1;
+let isCloudDocHtml = false;
+let htmlInspecting = false;
+let htmlPickMode = true;
+let htmlUndoStack = [];
+let htmlSelectedEl = null;
+let htmlAncestorEls = [];
+let htmlLatestSelection = null;
+let htmlOutlineNodes = [];
+let htmlDetachFrameListeners = null;
+let overviewActive = true;
+let syncInFlight = false;
+
+function hasActiveDocument() {
+  return Boolean(currentPdfDoc || docMode === 'html');
+}
+
+function currentActiveDocName() {
+  return docMode === 'html' ? currentHtmlName : currentPdfName;
+}
+
+function updateNavBarUi() {
+  const active = hasActiveDocument();
+  const inOverview = overviewActive || !active;
+  navOverviewBtn?.classList.toggle('is-active', inOverview);
+  if (navDocBtn) {
+    navDocBtn.classList.toggle('hidden', !active);
+    navDocBtn.classList.toggle('is-active', active && !overviewActive);
+    navDocBtn.textContent = docMode === 'html' ? 'HTML Viewer' : 'PDF Viewer';
+  }
+  if (navDocPill) {
+    if (active) {
+      navDocPill.textContent = currentActiveDocName() || (docMode === 'html' ? 'HTML' : 'PDF');
+      navDocPill.classList.remove('hidden');
+    } else {
+      navDocPill.classList.add('hidden');
+    }
+  }
+  if (navServerLink) {
+    const wid = workspaceSelect?.value;
+    const pid = pageSelect?.value;
+    if (session?.serverUrl && wid) {
+      navServerLink.href = pid
+        ? `${session.serverUrl}/w/${encodeURIComponent(wid)}/p/${encodeURIComponent(pid)}`
+        : `${session.serverUrl}/w/${encodeURIComponent(wid)}`;
+      navServerLink.classList.remove('hidden');
+    } else if (session?.serverUrl) {
+      navServerLink.href = session.serverUrl;
+      navServerLink.classList.remove('hidden');
+    } else {
+      navServerLink.classList.add('hidden');
+    }
+  }
+}
+
+function showOverviewView({ sync = true } = {}) {
+  overviewActive = true;
+  pdfWelcome?.classList.remove('hidden');
+  pdfPages?.classList.add('hidden');
+  htmlViewer?.classList.add('hidden');
+  pdfPane?.classList.remove('is-html-mode');
+  updatePdfControls();
+  updateNavBarUi();
+  void renderWelcomeRecent();
+  if (sync && session?.token) void syncWorkspaceState({ source: 'nav' });
+}
+
+function showActiveDocumentView() {
+  if (!hasActiveDocument()) {
+    showOverviewView({ sync: false });
+    return;
+  }
+  overviewActive = false;
+  pdfWelcome?.classList.add('hidden');
+  pdfPages?.classList.toggle('hidden', docMode === 'html');
+  htmlViewer?.classList.toggle('hidden', docMode !== 'html');
+  updatePdfControls();
+  updateNavBarUi();
+}
+
+function detachActiveDocument(reason = '') {
+  if (currentPdfTask) {
+    void currentPdfTask.destroy().catch(() => undefined);
+    currentPdfTask = null;
+  }
+  if (htmlDetachFrameListeners) {
+    htmlDetachFrameListeners();
+    htmlDetachFrameListeners = null;
+  }
+  closeHighlightPopover();
+  cancelPendingPdfRenders();
+  docMode = 'none';
+  currentPdfDoc = null;
+  currentPdfBytes = null;
+  currentPdfName = '';
+  currentPdfUrl = '';
+  currentPdfFingerprint = '';
+  isCloudDocPdf = false;
+  currentHtmlRaw = '';
+  currentHtmlName = '';
+  currentHtmlUrl = '';
+  currentHtmlSourceUrl = '';
+  currentHtmlFingerprint = '';
+  isCloudDocHtml = false;
+  htmlInspecting = false;
+  htmlUndoStack = [];
+  htmlSelectedEl = null;
+  htmlAncestorEls = [];
+  pageCount = 0;
+  pdfPages.innerHTML = '';
+  if (htmlFrame) htmlFrame.srcdoc = '';
+  resetOutlineState();
+  htmlOutlineNodes = [];
+  document.title = 'Cloud Doc — Viewer, Notes & Clipper';
+  showOverviewView({ sync: false });
+  updateAttachBar();
+  updateCloudPageLink();
+  if (reason) setSidebarError(reason);
+}
 
 function setSidebarError(msg) {
   sidebarError.textContent = msg || '';
@@ -346,6 +537,47 @@ function cleanRects(rects) {
 }
 
 function updatePdfControls() {
+  const isHtml = !overviewActive && docMode === 'html';
+  const isPdfView = !overviewActive && docMode === 'pdf';
+  pdfControls?.classList.toggle('hidden', !isPdfView);
+  htmlControls?.classList.toggle('hidden', !isHtml);
+  pdfPane?.classList.toggle('is-html-mode', isHtml);
+  htmlViewer?.classList.toggle('hidden', !isHtml);
+  pdfPages?.classList.toggle('hidden', overviewActive || isHtml);
+
+  if (isHtml) {
+    if (htmlZoomLabel) htmlZoomLabel.textContent = `${Math.round(currentHtmlZoom * 100)}%`;
+    if (htmlFrame) {
+      if (currentHtmlZoom === 1) {
+        htmlFrame.style.width = '100%';
+        htmlFrame.style.height = '100%';
+        htmlFrame.style.transform = '';
+        htmlFrame.style.transformOrigin = '';
+      } else {
+        htmlFrame.style.width = `${100 / currentHtmlZoom}%`;
+        htmlFrame.style.height = `${100 / currentHtmlZoom}%`;
+        htmlFrame.style.transform = `scale(${currentHtmlZoom})`;
+        htmlFrame.style.transformOrigin = 'top left';
+      }
+    }
+    if (htmlSourceLink) {
+      if (currentHtmlSourceUrl && /^https?:\/\//i.test(currentHtmlSourceUrl)) {
+        htmlSourceLink.href = currentHtmlSourceUrl;
+        htmlSourceLink.classList.remove('hidden');
+      } else {
+        htmlSourceLink.removeAttribute('href');
+        htmlSourceLink.classList.add('hidden');
+      }
+    }
+    if (htmlInspectBtn) {
+      htmlInspectBtn.classList.toggle('is-active', htmlInspecting);
+      htmlInspectBtn.setAttribute('aria-pressed', String(htmlInspecting));
+    }
+    if (outlineSectionTitle) outlineSectionTitle.textContent = 'HTML Outline';
+    return;
+  }
+
+  if (outlineSectionTitle) outlineSectionTitle.textContent = 'PDF Outline';
   zoomLabel.textContent = `${Math.round(shownScale * 100)}%`;
   fitWidthBtn.classList.toggle('is-active', zoom.mode === 'width');
   fitPageBtn.classList.toggle('is-active', zoom.mode === 'page');
@@ -395,6 +627,14 @@ function jumpToPage(n) {
 }
 
 function jumpToCommentHighlight(root) {
+  if (isHtmlComment(root)) {
+    const doc = htmlFrame?.contentDocument;
+    if (!doc) return;
+    const marks = [...doc.querySelectorAll(`mark.cloud-doc-html-mark[data-thread-id="${CSS.escape(root.thread_id || root.id)}"]`)];
+    if (!marks.length) return;
+    marks[0].scrollIntoView({ block: 'center', behavior: 'smooth' });
+    return;
+  }
   if (!root?.quote_page) return;
   let midY = null;
   try {
@@ -504,12 +744,16 @@ function renderOutline() {
   if (!outlineList) return;
   outlineList.innerHTML = '';
 
-  if (!currentPdfDoc) {
-    outlineList.innerHTML = '<div class="empty-state">Open a PDF to view its outline.</div>';
+  const isHtml = docMode === 'html';
+  const activeNodes = isHtml ? htmlOutlineNodes : currentPdfOutline;
+  if (!isHtml && !currentPdfDoc) {
+    outlineList.innerHTML = '<div class="empty-state">Open a PDF or HTML page to view its outline.</div>';
     return;
   }
-  if (!Array.isArray(currentPdfOutline) || !currentPdfOutline.length) {
-    outlineList.innerHTML = '<div class="empty-state">This PDF has no embedded outline (bookmarks). Use clickable links on its table of contents page directly.</div>';
+  if (!Array.isArray(activeNodes) || !activeNodes.length) {
+    outlineList.innerHTML = isHtml
+      ? '<div class="empty-state">No headings (h1–h6) found in this HTML page.</div>'
+      : '<div class="empty-state">This PDF has no embedded outline (bookmarks). Use clickable links on its table of contents page directly.</div>';
     return;
   }
 
@@ -563,7 +807,9 @@ function renderOutline() {
 
       const pageSpan = document.createElement('span');
       pageSpan.className = 'outline-item-page';
-      if (typeof node.__resolvedPage === 'number') {
+      if (isHtml) {
+        if (node.level) pageSpan.textContent = `H${node.level}`;
+      } else if (typeof node.__resolvedPage === 'number') {
         pageSpan.textContent = `p.${node.__resolvedPage}`;
       } else if (node.dest && visibleCount <= 120) {
         void resolvePdfDestination(node.dest).then((res) => {
@@ -580,7 +826,9 @@ function renderOutline() {
           el.classList.remove('is-active');
         }
         btn.classList.add('is-active');
-        if (node.dest) {
+        if (isHtml && node.el?.isConnected) {
+          node.el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        } else if (node.dest) {
           await jumpToPdfDestination(node.dest);
         } else {
           const extUrl = safeExternalLinkUrl(node.url || node.unsafeUrl);
@@ -602,7 +850,7 @@ function renderOutline() {
     return branch;
   };
 
-  frag.appendChild(buildBranch(currentPdfOutline, 0, 'o'));
+  frag.appendChild(buildBranch(activeNodes, 0, 'o'));
   if (!visibleCount) {
     outlineList.innerHTML = '<div class="empty-state">No outline sections match that filter.</div>';
     return;
@@ -678,7 +926,7 @@ function updateAttachBar() {
   if (!showAttach) return;
 
   const sourcePrefix = isCloudDocPdf
-    ? 'Cloud Doc PDF'
+    ? 'Cloud Doc File'
     : (currentPdfUrl.startsWith('local:') ? 'Local PDF' : 'External PDF');
   pdfSourceLabel.textContent = `${sourcePrefix}: ${currentPdfName || 'document.pdf'}`;
 
@@ -1180,6 +1428,36 @@ function commentMatchesPdfTarget(c, target) {
   return false;
 }
 
+function commentMatchesHtmlTarget(c, target) {
+  if (!isHtmlComment(c)) return false;
+  if (!target?.url && !target?.fileId && !target?.fingerprint) return true;
+  if (target.url && c.quote_pdf_url) {
+    if (c.quote_pdf_url === target.url) return true;
+    const cCanon = canonicalPdfUrl(c.quote_pdf_url);
+    const tCanon = canonicalPdfUrl(target.url);
+    if (cCanon && tCanon && cCanon === tCanon) return true;
+  }
+  const cFileId = extractCloudDocFileId(c.quote_pdf_url);
+  const tFileId = (target.fileId || extractCloudDocFileId(target.url) || '').toLowerCase();
+  if (cFileId && tFileId && cFileId === tFileId) return true;
+  const cPath = extractCloudDocFilePath(c.quote_pdf_url, session?.serverUrl);
+  const tPath = extractCloudDocFilePath(target.url, session?.serverUrl);
+  if (cPath && tPath && cPath === tPath) return true;
+  if (target.fingerprint && c.quote_pdf_fingerprint && c.quote_pdf_fingerprint === target.fingerprint) {
+    return true;
+  }
+  return false;
+}
+
+function htmlMatchesComment(c) {
+  if (!currentHtmlUrl) return isHtmlComment(c);
+  return commentMatchesHtmlTarget(c, {
+    url: currentHtmlUrl,
+    fileId: extractCloudDocFileId(currentHtmlUrl),
+    fingerprint: currentHtmlFingerprint,
+  });
+}
+
 function pdfMatchesComment(c) {
   if (!currentPdfUrl) return !!(c?.quote_page && c?.quote_rects);
   return commentMatchesPdfTarget(c, {
@@ -1187,6 +1465,43 @@ function pdfMatchesComment(c) {
     fileId: currentPdfIdentity().fileId,
     fingerprint: currentPdfFingerprint,
   });
+}
+
+function documentMatchesComment(c) {
+  if (docMode === 'html') return htmlMatchesComment(c);
+  return pdfMatchesComment(c);
+}
+
+function commentMatchesTargetItem(c, item) {
+  if (item?.kind === 'html') return commentMatchesHtmlTarget(c, item);
+  return commentMatchesPdfTarget(c, item);
+}
+
+function drawHtmlMarks() {
+  if (docMode !== 'html') return;
+  const body = htmlFrame?.contentDocument?.body;
+  if (!body) return;
+  clearHtmlMarks(body);
+  const bodyText = walkHtmlTextNodes(body).map((n) => n.nodeValue ?? '').join('');
+  const seen = new Set();
+  for (const c of comments) {
+    if (!isHtmlComment(c) || c.id !== c.thread_id || seen.has(c.thread_id) || !htmlMatchesComment(c)) continue;
+    seen.add(c.thread_id);
+    let start = c.quote_start ?? 0;
+    let end = c.quote_end ?? 0;
+    const needle = (c.quote ?? '').trim();
+    const slice = bodyText.slice(start, end);
+    if (end <= start || start >= bodyText.length || (needle && slice.trim() !== needle && !slice.includes(needle.slice(0, 24)))) {
+      const idx = needle ? bodyText.indexOf(needle) : -1;
+      if (idx >= 0) {
+        start = idx;
+        end = idx + needle.length;
+      }
+    }
+    if (end > start && start < bodyText.length) {
+      applyHtmlMark(body, Math.max(0, start), Math.min(bodyText.length, end), c, COLOR_MAP, activeThreadId === c.thread_id);
+    }
+  }
 }
 
 function drawMarksForPage(pageEl) {
@@ -1222,6 +1537,10 @@ function drawMarksForPage(pageEl) {
 }
 
 function drawAllMarks() {
+  if (docMode === 'html') {
+    drawHtmlMarks();
+    return;
+  }
   for (const state of pageStates.values()) {
     if (state.status === 'done') drawMarksForPage(state.el);
   }
@@ -1239,26 +1558,29 @@ async function computePdfFingerprint(bytes, pdfDoc) {
 
 async function findExistingBindingForCurrentPdf() {
   const wid = workspaceSelect.value;
-  if (!currentPdfDoc || !currentPdfUrl) return null;
-  const id = currentPdfIdentity();
+  const isHtml = docMode === 'html';
+  const docUrl = isHtml ? currentHtmlUrl : currentPdfUrl;
+  const docFp = isHtml ? currentHtmlFingerprint : currentPdfFingerprint;
+  if ((!isHtml && !currentPdfDoc) || !docUrl) return null;
+  const id = isHtml ? { fileId: extractCloudDocFileId(docUrl) } : currentPdfIdentity();
   const target = {
-    fingerprint: currentPdfFingerprint,
+    fingerprint: docFp,
     fileId: id.fileId,
-    pdfUrl: currentPdfUrl,
+    pdfUrl: docUrl,
   };
 
-  // 1. Check remote PDF-notes on server in current workspace
+  // 1. Check remote PDF / HTML notes on server in current workspace
   if (session?.token && wid) {
     const [remoteNotes, filesRes] = await Promise.all([
-      api.workspacePdfNotes(wid).catch(() => []),
+      api.workspacePdfNotes(wid, { includeHtml: true }).catch(() => []),
       api.workspaceFiles(wid).catch(() => ({ files: [] })),
     ]);
     for (const r of remoteNotes) {
       const rFid = (r.file_id || extractCloudDocFileId(r.quote_pdf_url) || '').toLowerCase();
       if (
-        (currentPdfFingerprint && r.quote_pdf_fingerprint && r.quote_pdf_fingerprint === currentPdfFingerprint) ||
+        (docFp && r.quote_pdf_fingerprint && r.quote_pdf_fingerprint === docFp) ||
         (id.fileId && rFid && rFid === id.fileId) ||
-        (r.quote_pdf_url && canonicalPdfUrl(r.quote_pdf_url) === canonicalPdfUrl(currentPdfUrl))
+        (r.quote_pdf_url && canonicalPdfUrl(r.quote_pdf_url) === canonicalPdfUrl(docUrl))
       ) {
         if (r.page_id) {
           return { workspaceId: wid, projectId: r.project_id || '', pageId: r.page_id };
@@ -1337,7 +1659,7 @@ function openBindNoteModal({ afterBind = null } = {}) {
     populateBindExistingPages(pid);
   }
   if (bindNewTitle) {
-    bindNewTitle.value = (currentPdfName || 'PDF Notes').replace(/\.pdf$/i, '') || 'PDF Notes';
+    bindNewTitle.value = (currentActiveDocName() || (docMode === 'html' ? 'HTML Notes' : 'PDF Notes')).replace(/\.(pdf|html?)$/i, '') || 'Notes';
   }
   bindNoteModal.classList.remove('hidden');
   bindNewTitle?.focus();
@@ -1386,6 +1708,416 @@ async function resolvePdfPageBinding() {
   openBindNoteModal();
 }
 
+async function computeSha256Text(text) {
+  if (typeof crypto === 'undefined' || !crypto.subtle) return '';
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(text || '')));
+  return 'sha256:' + [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function setHtmlInspectMessage(msg = '', isError = false) {
+  if (!htmlInspectMsg) return;
+  if (!msg) {
+    htmlInspectMsg.textContent = '';
+    htmlInspectMsg.classList.add('hidden');
+    htmlInspectMsg.classList.remove('is-error');
+    return;
+  }
+  htmlInspectMsg.textContent = msg;
+  htmlInspectMsg.classList.remove('hidden');
+  htmlInspectMsg.classList.toggle('is-error', isError);
+}
+
+function renderHtmlInspectBox(elOverlay, box) {
+  if (!elOverlay) return;
+  if (!box) {
+    elOverlay.classList.add('hidden');
+    elOverlay.innerHTML = '';
+    return;
+  }
+  elOverlay.style.left = `${box.left}px`;
+  elOverlay.style.top = `${box.top}px`;
+  elOverlay.style.width = `${box.width}px`;
+  elOverlay.style.height = `${box.height}px`;
+  elOverlay.innerHTML = '';
+  const badge = document.createElement('span');
+  badge.className = 'html-inspect-badge';
+  badge.textContent = box.label;
+  elOverlay.appendChild(badge);
+  elOverlay.classList.remove('hidden');
+}
+
+function updateHtmlInspectorUi() {
+  htmlInspectorBar?.classList.toggle('hidden', !(docMode === 'html' && htmlInspecting));
+  if (htmlPickToggleBtn) {
+    htmlPickToggleBtn.textContent = htmlPickMode ? 'Picking elements' : 'Pick element';
+    htmlPickToggleBtn.classList.toggle('btn-primary', htmlPickMode);
+    htmlPickToggleBtn.classList.toggle('btn-secondary', !htmlPickMode);
+  }
+  const hasSel = Boolean(htmlSelectedEl && htmlSelectedEl.isConnected);
+  const hasUndo = htmlUndoStack.length > 0;
+  const canSaveCloud = Boolean(session?.token && extractCloudDocFileId(currentHtmlUrl));
+  if (htmlRemoveElBtn) htmlRemoveElBtn.disabled = !hasSel;
+  if (htmlKeepElBtn) htmlKeepElBtn.disabled = !hasSel;
+  if (htmlUndoElBtn) {
+    htmlUndoElBtn.disabled = !hasUndo;
+    htmlUndoElBtn.textContent = hasUndo ? `Undo (${htmlUndoStack.length})` : 'Undo';
+  }
+  if (htmlResetElBtn) htmlResetElBtn.disabled = !hasUndo;
+  if (htmlSaveElBtn) {
+    htmlSaveElBtn.disabled = !hasUndo || !canSaveCloud;
+    htmlSaveElBtn.title = canSaveCloud ? 'Save cleaned HTML back to Cloud Doc' : 'Only Cloud Doc HTML files can be saved to server';
+  }
+  if (htmlInspectSelection) {
+    if (hasSel) {
+      const label = describeHtmlElement(htmlSelectedEl);
+      const preview = (htmlSelectedEl.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+      htmlInspectSelection.innerHTML = '';
+      const code = document.createElement('code');
+      code.textContent = label;
+      htmlInspectSelection.appendChild(code);
+      if (preview) htmlInspectSelection.appendChild(document.createTextNode(preview));
+    } else {
+      htmlInspectSelection.textContent = 'Hover & click any element below to inspect or remove it.';
+    }
+  }
+  if (htmlInspectBreadcrumbs) {
+    htmlInspectBreadcrumbs.innerHTML = '';
+    if (htmlAncestorEls.length > 1) {
+      for (let i = 0; i < htmlAncestorEls.length; i++) {
+        const node = htmlAncestorEls[i];
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `html-crumb-btn${i === htmlAncestorEls.length - 1 ? ' is-current' : ''}`;
+        btn.textContent = describeHtmlElement(node);
+        btn.addEventListener('click', () => selectHtmlInspectElement(node));
+        htmlInspectBreadcrumbs.appendChild(btn);
+      }
+      htmlInspectBreadcrumbs.classList.remove('hidden');
+    } else {
+      htmlInspectBreadcrumbs.classList.add('hidden');
+    }
+  }
+  if (!htmlInspecting) {
+    renderHtmlInspectBox(htmlInspectHover, null);
+    renderHtmlInspectBox(htmlInspectSelected, null);
+  } else {
+    renderHtmlInspectBox(
+      htmlInspectSelected,
+      hasSel ? measureInspectBox(htmlFrameWrap, htmlFrame, htmlSelectedEl) : null,
+    );
+  }
+  updatePdfControls();
+}
+
+function selectHtmlInspectElement(el) {
+  const body = htmlFrame?.contentDocument?.body;
+  if (!body || !el || !body.contains(el) || el === body) {
+    htmlSelectedEl = null;
+    htmlAncestorEls = [];
+  } else {
+    htmlSelectedEl = el;
+    const chain = [];
+    let cur = el;
+    while (cur && cur !== body && body.contains(cur)) {
+      chain.unshift(cur);
+      cur = cur.parentElement;
+    }
+    htmlAncestorEls = chain;
+  }
+  updateHtmlInspectorUi();
+}
+
+function setHtmlInspectorOpen(on) {
+  htmlInspecting = Boolean(on && docMode === 'html');
+  if (htmlInspecting) {
+    htmlPickMode = true;
+    setHtmlInspectMessage('');
+    showSelectionToolbar(null);
+  } else {
+    htmlSelectedEl = null;
+    htmlAncestorEls = [];
+  }
+  updateHtmlInspectorUi();
+}
+
+function removeSelectedHtmlInspectElement() {
+  const body = htmlFrame?.contentDocument?.body;
+  if (!body || !htmlSelectedEl || htmlSelectedEl === body || !body.contains(htmlSelectedEl)) return;
+  htmlUndoStack.push(body.innerHTML);
+  const next = htmlSelectedEl.nextElementSibling || htmlSelectedEl.previousElementSibling || (htmlSelectedEl.parentElement !== body ? htmlSelectedEl.parentElement : null);
+  htmlSelectedEl.remove();
+  renderHtmlInspectBox(htmlInspectHover, null);
+  selectHtmlInspectElement(next);
+  drawHtmlMarks();
+  htmlOutlineNodes = extractHtmlHeadingOutline(htmlFrame.contentDocument);
+  renderOutline();
+}
+
+function keepOnlySelectedHtmlInspectElement() {
+  const body = htmlFrame?.contentDocument?.body;
+  if (!body || !htmlSelectedEl || htmlSelectedEl === body || !body.contains(htmlSelectedEl)) return;
+  htmlUndoStack.push(body.innerHTML);
+  const kept = htmlSelectedEl;
+  body.replaceChildren(kept);
+  renderHtmlInspectBox(htmlInspectHover, null);
+  selectHtmlInspectElement(kept);
+  drawHtmlMarks();
+  htmlOutlineNodes = extractHtmlHeadingOutline(htmlFrame.contentDocument);
+  renderOutline();
+}
+
+function undoHtmlInspectChange() {
+  const body = htmlFrame?.contentDocument?.body;
+  const prev = htmlUndoStack.pop();
+  if (!body || prev === undefined) return;
+  body.innerHTML = prev;
+  renderHtmlInspectBox(htmlInspectHover, null);
+  selectHtmlInspectElement(null);
+  drawHtmlMarks();
+  htmlOutlineNodes = extractHtmlHeadingOutline(htmlFrame.contentDocument);
+  renderOutline();
+}
+
+function resetHtmlInspectChanges() {
+  if (docMode !== 'html' || !currentHtmlRaw) return;
+  htmlUndoStack = [];
+  setHtmlInspectMessage('');
+  selectHtmlInspectElement(null);
+  renderHtmlInspectBox(htmlInspectHover, null);
+  htmlFrame.srcdoc = sanitizeHtmlForViewer(currentHtmlRaw, currentHtmlSourceUrl);
+}
+
+async function saveHtmlInspectChanges() {
+  const doc = htmlFrame?.contentDocument;
+  const fid = extractCloudDocFileId(currentHtmlUrl);
+  if (!doc || !fid || !htmlUndoStack.length) return;
+  if (htmlSaveElBtn) {
+    htmlSaveElBtn.disabled = true;
+    htmlSaveElBtn.textContent = 'Saving…';
+  }
+  setHtmlInspectMessage('');
+  try {
+    const cleaned = serializeCleanedHtml(doc);
+    await api.updateFileHtml(fid, cleaned);
+    currentHtmlRaw = cleaned;
+    currentHtmlFingerprint = await computeSha256Text(cleaned);
+    htmlUndoStack = [];
+    selectHtmlInspectElement(null);
+    renderHtmlInspectBox(htmlInspectHover, null);
+    htmlInspecting = false;
+    updateHtmlInspectorUi();
+    htmlFrame.srcdoc = sanitizeHtmlForViewer(cleaned, currentHtmlSourceUrl);
+    setSyncState('ok', 'Saved cleaned HTML');
+    if (activeTab === 'files') void loadCloudPdfs();
+  } catch (err) {
+    setHtmlInspectMessage(err?.message || 'Could not save HTML', true);
+  } finally {
+    if (htmlSaveElBtn) htmlSaveElBtn.textContent = 'Save HTML';
+    updateHtmlInspectorUi();
+  }
+}
+
+function bindHtmlFrameEvents() {
+  if (htmlDetachFrameListeners) {
+    htmlDetachFrameListeners();
+    htmlDetachFrameListeners = null;
+  }
+  const iframe = htmlFrame;
+  const iframeDoc = iframe?.contentDocument;
+  const iframeWin = iframe?.contentWindow;
+  if (!iframe || !iframeDoc || !iframeWin) return;
+
+  const readSelection = () => {
+    if (htmlInspecting) return null;
+    const body = iframeDoc.body;
+    const sel = iframeWin.getSelection();
+    const text = sel?.toString().trim() || '';
+    if (!sel?.rangeCount || !text || !body) return null;
+    const range = sel.getRangeAt(0);
+    if (!body.contains(range.startContainer) || !body.contains(range.endContainer)) return null;
+    const offsets = rangeToHtmlOffsets(body, range);
+    if (!offsets) return null;
+    const mr = range.getBoundingClientRect();
+    if (!mr.width && !mr.height) return null;
+    const iframeRect = iframe.getBoundingClientRect();
+    const scaleX = iframe.offsetWidth > 0 ? iframeRect.width / iframe.offsetWidth : 1;
+    const scaleY = iframe.offsetHeight > 0 ? iframeRect.height / iframe.offsetHeight : 1;
+    return {
+      kind: 'html',
+      text: text.slice(0, 2000),
+      start: offsets.start,
+      end: offsets.end,
+      x: iframeRect.left + (mr.left + mr.width / 2) * scaleX,
+      y: iframeRect.top + mr.top * scaleY,
+      bottom: iframeRect.top + mr.bottom * scaleY,
+      color: activeSelection?.color || 'yellow',
+      shape: activeSelection?.shape || 'highlight',
+    };
+  };
+
+  const onDown = () => {
+    htmlLatestSelection = null;
+    showSelectionToolbar(null);
+  };
+  const onSelChange = () => {
+    htmlLatestSelection = readSelection();
+  };
+  const onMouseUp = (e) => {
+    if (htmlInspecting) return;
+    if (e.target?.closest?.('#selection-toolbar')) return;
+    const picked = readSelection() || htmlLatestSelection;
+    htmlLatestSelection = null;
+    showSelectionToolbar(picked);
+  };
+  const onMove = (e) => {
+    if (!htmlInspecting || !htmlPickMode || !htmlFrameWrap) return;
+    const body = iframeDoc.body;
+    const target = e.target instanceof iframeWin.Element ? e.target : null;
+    if (!target || !body || target === body || !body.contains(target)) {
+      renderHtmlInspectBox(htmlInspectHover, null);
+      return;
+    }
+    renderHtmlInspectBox(htmlInspectHover, measureInspectBox(htmlFrameWrap, iframe, target));
+  };
+  const onLeave = () => {
+    if (htmlInspecting) renderHtmlInspectBox(htmlInspectHover, null);
+  };
+  const onClick = (e) => {
+    if (htmlInspecting && htmlPickMode) {
+      const body = iframeDoc.body;
+      const target = e.target instanceof iframeWin.Element ? e.target : null;
+      if (target && body && target !== body && body.contains(target)) {
+        e.preventDefault();
+        e.stopPropagation();
+        selectHtmlInspectElement(target);
+      }
+      return;
+    }
+    if (iframeWin.getSelection()?.toString().trim()) return;
+    const hit = e.target?.closest?.('mark.cloud-doc-html-mark');
+    if (!hit?.dataset.threadId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const mr = hit.getBoundingClientRect();
+    const iframeRect = iframe.getBoundingClientRect();
+    const scaleX = iframe.offsetWidth > 0 ? iframeRect.width / iframe.offsetWidth : 1;
+    const scaleY = iframe.offsetHeight > 0 ? iframeRect.height / iframe.offsetHeight : 1;
+    openHighlightPopover(hit.dataset.threadId, {
+      left: iframeRect.left + mr.left * scaleX,
+      top: iframeRect.top + mr.top * scaleY,
+      right: iframeRect.left + mr.right * scaleX,
+      bottom: iframeRect.top + mr.bottom * scaleY,
+      width: mr.width * scaleX,
+      height: mr.height * scaleY,
+    });
+  };
+  const onKeyDown = (e) => {
+    if (!htmlInspecting) return;
+    if ((e.key === 'Delete' || e.key === 'Backspace') && htmlSelectedEl) {
+      e.preventDefault();
+      removeSelectedHtmlInspectElement();
+    } else if (e.key === 'Escape') {
+      setHtmlInspectorOpen(false);
+    }
+  };
+  const onScroll = () => {
+    if (htmlInspecting && htmlSelectedEl && htmlFrameWrap) {
+      renderHtmlInspectBox(htmlInspectSelected, measureInspectBox(htmlFrameWrap, iframe, htmlSelectedEl));
+    }
+  };
+
+  iframeDoc.addEventListener('mousedown', onDown);
+  iframeDoc.addEventListener('selectionchange', onSelChange);
+  iframeDoc.addEventListener('mouseup', onMouseUp);
+  document.addEventListener('mouseup', onMouseUp);
+  iframeDoc.addEventListener('mousemove', onMove);
+  iframeDoc.addEventListener('mouseleave', onLeave);
+  iframeDoc.addEventListener('click', onClick, true);
+  iframeDoc.addEventListener('keydown', onKeyDown);
+  iframeDoc.addEventListener('scroll', onScroll, { passive: true });
+
+  htmlDetachFrameListeners = () => {
+    iframeDoc.removeEventListener('mousedown', onDown);
+    iframeDoc.removeEventListener('selectionchange', onSelChange);
+    iframeDoc.removeEventListener('mouseup', onMouseUp);
+    document.removeEventListener('mouseup', onMouseUp);
+    iframeDoc.removeEventListener('mousemove', onMove);
+    iframeDoc.removeEventListener('mouseleave', onLeave);
+    iframeDoc.removeEventListener('click', onClick, true);
+    iframeDoc.removeEventListener('keydown', onKeyDown);
+    iframeDoc.removeEventListener('scroll', onScroll);
+  };
+}
+
+htmlFrame?.addEventListener('load', () => {
+  if (docMode !== 'html' || !htmlFrame.contentDocument) return;
+  drawHtmlMarks();
+  htmlOutlineNodes = extractHtmlHeadingOutline(htmlFrame.contentDocument);
+  renderOutline();
+  bindHtmlFrameEvents();
+  updateHtmlInspectorUi();
+});
+
+async function openHtmlFromText(rawHtml, name, canonicalUrl, { cloudFile = false, sourceUrl = '' } = {}) {
+  setSidebarError('');
+  clearLocalResumePrompt();
+  clearTimeout(progressTimer);
+  progressTimer = 0;
+  if (scrollFrame) {
+    cancelAnimationFrame(scrollFrame);
+    scrollFrame = 0;
+  }
+  await persistReadingStateNow().catch(() => undefined);
+  closeHighlightPopover();
+  cancelPendingPdfRenders();
+  if (currentPdfTask) {
+    await currentPdfTask.destroy().catch(() => undefined);
+    currentPdfTask = null;
+  }
+  if (htmlDetachFrameListeners) {
+    htmlDetachFrameListeners();
+    htmlDetachFrameListeners = null;
+  }
+  currentPdfDoc = null;
+  currentPdfBytes = null;
+  currentPdfName = '';
+  currentPdfUrl = '';
+  currentPdfFingerprint = '';
+  isCloudDocPdf = false;
+  pageCount = 0;
+  pdfPages.innerHTML = '';
+  resetOutlineState();
+  htmlOutlineNodes = [];
+
+  docMode = 'html';
+  overviewActive = false;
+  currentHtmlRaw = String(rawHtml || '');
+  currentHtmlName = name || 'page.html';
+  currentHtmlUrl = canonicalUrl || `local:${currentHtmlName}`;
+  currentHtmlSourceUrl = sourceUrl || '';
+  isCloudDocHtml = !!cloudFile;
+  currentHtmlZoom = 1;
+  htmlInspecting = false;
+  htmlUndoStack = [];
+  htmlSelectedEl = null;
+  htmlAncestorEls = [];
+  currentPdfBoundConfirmed = false;
+  document.title = `${currentHtmlName} — Cloud Doc`;
+
+  pdfWelcome.classList.add('hidden');
+  pdfError.classList.add('hidden');
+  pdfLoading.classList.add('hidden');
+  currentHtmlFingerprint = await computeSha256Text(currentHtmlRaw);
+  updatePdfControls();
+  updateAttachBar();
+  updateCloudPageLink();
+  updateNavBarUi();
+  updateHtmlInspectorUi();
+  htmlFrame.srcdoc = sanitizeHtmlForViewer(currentHtmlRaw, currentHtmlSourceUrl);
+  renderHighlights();
+  await resolvePdfPageBinding();
+}
+
 async function openPdfFromBytes(bytes, name, canonicalUrl, cloudFile) {
   setSidebarError('');
   clearLocalResumePrompt();
@@ -1407,13 +2139,24 @@ async function openPdfFromBytes(bytes, name, canonicalUrl, cloudFile) {
     await currentPdfTask.destroy().catch(() => undefined);
     currentPdfTask = null;
   }
+  if (htmlDetachFrameListeners) {
+    htmlDetachFrameListeners();
+    htmlDetachFrameListeners = null;
+  }
+  docMode = 'pdf';
+  overviewActive = false;
+  currentHtmlRaw = '';
+  currentHtmlUrl = '';
+  currentHtmlFingerprint = '';
+  currentHtmlSourceUrl = '';
+  htmlInspecting = false;
   currentPdfDoc = null;
   currentPdfBytes = bytes;
   currentPdfName = name || 'document.pdf';
   currentPdfUrl = canonicalUrl || `local:${currentPdfName}`;
   currentPdfFingerprint = '';
   isCloudDocPdf = !!cloudFile;
-  document.title = `${currentPdfName} — Cloud Doc PDF`;
+  document.title = `${currentPdfName} — Cloud Doc`;
 
   pdfWelcome.classList.add('hidden');
   pdfError.classList.add('hidden');
@@ -1425,6 +2168,7 @@ async function openPdfFromBytes(bytes, name, canonicalUrl, cloudFile) {
   resetOutlineState();
   updatePdfControls();
   updateAttachBar();
+  updateNavBarUi();
 
   try {
     const fpPromise = computePdfFingerprint(bytes, null).catch(() => '');
@@ -1478,6 +2222,7 @@ async function openPdfFromBytes(bytes, name, canonicalUrl, cloudFile) {
 async function openPdfFromUrl(rawUrl, explicitName, opts = {}) {
   const trimmed = String(rawUrl || '').trim();
   if (!trimmed) return;
+  const preferHtml = opts.kind === 'html' || isHtmlUrl(trimmed);
   setSidebarError('');
   clearLocalResumePrompt();
   if (trimmed.startsWith('local:')) {
@@ -1494,7 +2239,7 @@ async function openPdfFromUrl(rawUrl, explicitName, opts = {}) {
       return;
     }
     if (resolved?.kind === 'url') {
-      await openPdfFromUrl(resolved.url, resolved.name);
+      await openPdfFromUrl(resolved.url, resolved.name, opts);
       return;
     }
     if (!pendingExplicitBinding && opts.pageId) {
@@ -1529,39 +2274,60 @@ async function openPdfFromUrl(rawUrl, explicitName, opts = {}) {
   pdfLoading.classList.remove('hidden');
   pdfPages.innerHTML = '';
 
-  const fallbackName = explicitName || safeDecodeURIComponent(cleanUrl.split('?')[0].split('/').pop() || 'document.pdf');
+  const fallbackName = explicitName || safeDecodeURIComponent(cleanUrl.split('?')[0].split('/').pop() || (preferHtml ? 'page.html' : 'document.pdf'));
   try {
     let bytes;
     if (cloudPath) {
       if (!session?.token) {
         isRestoringScroll = false;
-        openLoginModal('Sign in to open PDFs stored on your Cloud Doc server.');
+        openLoginModal('Sign in to open files stored on your Cloud Doc server.');
         pdfLoading.classList.add('hidden');
         pdfWelcome.classList.remove('hidden');
         return;
       }
       bytes = await api.fetchFileBytes(cloudPath);
-      await openPdfFromBytes(bytes, fallbackName, cloudPath, true);
+      if (preferHtml) {
+        await openHtmlFromText(new TextDecoder().decode(bytes), fallbackName, cloudPath, {
+          cloudFile: true,
+          sourceUrl: opts.sourceUrl || '',
+        });
+      } else {
+        await openPdfFromBytes(bytes, fallbackName, cloudPath, true);
+      }
     } else {
       urlInput.value = cleanUrl;
       const res = await fetch(cleanUrl);
       if (!res.ok) throw new Error(`Server returned HTTP ${res.status}`);
-      bytes = new Uint8Array(await res.arrayBuffer());
-      await openPdfFromBytes(bytes, fallbackName, cleanUrl, false);
+      const ctype = (res.headers.get('content-type') || '').toLowerCase();
+      if (preferHtml || ctype.includes('text/html') || ctype.includes('application/xhtml+xml')) {
+        const htmlText = await res.text();
+        await openHtmlFromText(htmlText, fallbackName, cleanUrl, {
+          cloudFile: false,
+          sourceUrl: opts.sourceUrl || cleanUrl,
+        });
+      } else {
+        bytes = new Uint8Array(await res.arrayBuffer());
+        await openPdfFromBytes(bytes, fallbackName, cleanUrl, false);
+      }
     }
   } catch (err) {
     isRestoringScroll = false;
     pdfLoading.classList.add('hidden');
     const isFileUrl = cleanUrl.startsWith('file://');
     pdfError.textContent = isFileUrl
-      ? 'Chrome blocked reading this local file:// PDF. Enable "Allow access to file URLs" in chrome://extensions for Cloud Doc PDF Notes, or click "Open File" / drag & drop the PDF here.'
-      : `Could not load PDF (${err?.message || err}). You can also download the PDF and open it with "Open File".`;
+      ? 'Chrome blocked reading this local file:// URL. Enable "Allow access to file URLs" in chrome://extensions for Cloud Doc Notes & Clipper, or click "Open File" / drag & drop the file here.'
+      : `Could not load document (${err?.message || err}).`;
     pdfError.classList.remove('hidden');
   }
 }
 
 async function openLocalFile(file) {
   if (!file) return;
+  if (file.type === 'text/html' || /\.html?$/i.test(file.name)) {
+    const htmlText = await file.text();
+    await openHtmlFromText(htmlText, file.name, `local:${file.name}`, { cloudFile: false });
+    return;
+  }
   const bytes = new Uint8Array(await file.arrayBuffer());
   await openPdfFromBytes(bytes, file.name, `local:${file.name}`, false);
 }
@@ -1650,16 +2416,22 @@ function showSelectionToolbar(sel) {
       showSelectionToolbar(activeSelection);
     },
     async (color) => {
+      const isHtmlSel = sel.kind === 'html';
       await createPdfComment({
+        kind: isHtmlSel ? 'html' : 'pdf',
         text: sel.text,
-        page: sel.page,
-        rects: sel.rects,
-        pdfUrl: currentPdfUrl,
+        ...(isHtmlSel ? { start: sel.start, end: sel.end } : { page: sel.page, rects: sel.rects }),
+        pdfUrl: isHtmlSel ? currentHtmlUrl : currentPdfUrl,
+        pdfFingerprint: isHtmlSel ? currentHtmlFingerprint : currentPdfFingerprint,
         color,
         shape: sel.shape,
         body: '',
       });
-      window.getSelection()?.collapseToEnd();
+      if (isHtmlSel) {
+        htmlFrame?.contentWindow?.getSelection()?.removeAllRanges();
+      } else {
+        window.getSelection()?.collapseToEnd();
+      }
       showSelectionToolbar(null);
     },
   );
@@ -1682,12 +2454,13 @@ function openHighlightComposer(sel) {
     return;
   }
   setTab('highlights');
+  const isHtmlSel = sel.kind === 'html';
   composerDraft = {
+    kind: isHtmlSel ? 'html' : 'pdf',
     text: sel.text,
-    page: sel.page,
-    rects: sel.rects,
-    pdfUrl: currentPdfUrl,
-    pdfFingerprint: currentPdfFingerprint,
+    ...(isHtmlSel ? { start: sel.start, end: sel.end } : { page: sel.page, rects: sel.rects }),
+    pdfUrl: isHtmlSel ? currentHtmlUrl : currentPdfUrl,
+    pdfFingerprint: isHtmlSel ? currentHtmlFingerprint : currentPdfFingerprint,
     color: sel.color || 'yellow',
     shape: sel.shape || 'highlight',
   };
@@ -1702,7 +2475,9 @@ function renderComposer() {
   }
   hlComposer.classList.remove('hidden');
   hlComposerQuote.style.borderLeftColor = COLOR_MAP[composerDraft.color] || '#facc15';
-  hlComposerQuote.textContent = `p.${composerDraft.page} · "${composerDraft.text}"`;
+  hlComposerQuote.textContent = composerDraft.kind === 'html'
+    ? `HTML · "${composerDraft.text}"`
+    : `p.${composerDraft.page} · "${composerDraft.text}"`;
   renderMiniStylePickers(
     composerShapes,
     composerColors,
@@ -1719,7 +2494,7 @@ function renderComposer() {
   );
 }
 
-async function createPdfComment({ text, page, rects, pdfUrl, pdfFingerprint, color, shape, body }) {
+async function createPdfComment({ kind = 'pdf', text, page, rects, start, end, pdfUrl, pdfFingerprint, color, shape, body }) {
   if (!session?.token) {
     openLoginModal('Sign in to sync highlights with Cloud Doc.');
     return;
@@ -1732,11 +2507,13 @@ async function createPdfComment({ text, page, rects, pdfUrl, pdfFingerprint, col
   setSidebarError('');
   setSyncState('syncing', 'Syncing…');
   try {
-    const fp = pdfFingerprint || currentPdfFingerprint;
+    const isHtml = kind === 'html';
+    const fp = pdfFingerprint || (isHtml ? currentHtmlFingerprint : currentPdfFingerprint);
     await api.addComment(pageId, body, {
       quote: text,
-      quotePage: page,
-      quoteRects: rects,
+      ...(isHtml
+        ? { quoteStart: start, quoteEnd: end }
+        : { quotePage: page, quoteRects: rects }),
       quotePdfUrl: pdfUrl,
       ...(fp ? { quotePdfFingerprint: fp } : {}),
       quoteColor: color,
@@ -1790,13 +2567,13 @@ function updateCloudPageLink() {
       openNoteEditorBannerBtn?.classList.remove('hidden');
       bindingNoteBanner.classList.remove('hidden');
     }
-  } else if (session?.token && currentPdfDoc) {
+  } else if (session?.token && hasActiveDocument()) {
     openCloudPageLink.classList.add('hidden');
     if (bindingNoteBanner && bindingNoteTitle) {
       bindingNoteTitle.textContent = 'Unbound (choose or create note)';
       bindingNoteTitle.removeAttribute('href');
       bindingNoteTitle.classList.add('is-unbound');
-      bindingNoteTitle.title = 'Bind this PDF to a Cloud Doc note page';
+      bindingNoteTitle.title = 'Bind this document to a Cloud Doc note page';
       bindNoteTriggerBtn?.classList.remove('hidden');
       openNoteEditorBannerBtn?.classList.add('hidden');
       bindingNoteBanner.classList.remove('hidden');
@@ -1818,9 +2595,12 @@ async function loadWorkspacesAndTree(preferred = {}, opts = {}) {
     workspaceSelect.appendChild(opt);
   }
   const prefs = await getPrefs();
+  const preferredDefaultWid = prefs.pdfWorkspaceId || prefs.defaultWorkspaceId;
   const wid = preferred.workspaceId && workspaces.some((w) => w.id === preferred.workspaceId)
     ? preferred.workspaceId
-    : (prefs.workspaceId && workspaces.some((w) => w.id === prefs.workspaceId) ? prefs.workspaceId : (workspaces[0]?.id || ''));
+    : (preferredDefaultWid && workspaces.some((w) => w.id === preferredDefaultWid)
+      ? preferredDefaultWid
+      : (prefs.workspaceId && workspaces.some((w) => w.id === prefs.workspaceId) ? prefs.workspaceId : (workspaces[0]?.id || '')));
   if (!wid) {
     projectSelect.innerHTML = '';
     pageSelect.innerHTML = '';
@@ -1845,7 +2625,8 @@ async function loadTreeForWorkspace(wid, preferred = {}, opts = {}) {
   }
 
   const prefs = await getPrefs();
-  let targetProjectId = preferred.projectId || prefs.projectId || projects[0]?.id || '';
+  const pdfDefaultProj = wid === prefs.pdfWorkspaceId ? prefs.pdfProjectId : '';
+  let targetProjectId = preferred.projectId || pdfDefaultProj || prefs.projectId || projects[0]?.id || '';
   if (preferred.pageId) {
     for (const [projId, list] of Object.entries(treeData.pages || {})) {
       if (list.some((p) => p.id === preferred.pageId)) {
@@ -1865,6 +2646,9 @@ async function loadTreeForWorkspace(wid, preferred = {}, opts = {}) {
   await populatePagesForProject(targetProjectId, preferred.pageId || (allowAutoDefault ? prefs.pageId : ''), opts);
   if (activeTab === 'files' && !isSwitchingManagerItem) {
     void loadCloudPdfs();
+  }
+  if (activeTab === 'clips' && !isSwitchingManagerItem) {
+    void loadClips();
   }
 }
 
@@ -1992,6 +2776,39 @@ function citeIntoNoteEditor({ quote = '', quotePage = null, body = '', author = 
   });
 }
 
+function jumpToClipKeyword(rawKw) {
+  const clean = String(rawKw || '').trim().replace(/^#+/, '').toLocaleLowerCase();
+  if (!clean) return;
+  activeClipKeyword = clean;
+  if (clipsSearch) clipsSearch.value = '';
+  setTab('clips');
+}
+
+function renderTextWithClickableKeywords(container, rawText) {
+  container.textContent = '';
+  const re = /(^|[^\p{L}\p{N}_:/&=#])#([\p{L}\p{N}_-]{1,48})(?![\p{L}\p{N}_-])/gu;
+  let last = 0;
+  let m;
+  while ((m = re.exec(rawText)) !== null) {
+    const hashPos = m.index + (m[1]?.length || 0);
+    if (hashPos > last) {
+      container.appendChild(document.createTextNode(rawText.slice(last, hashPos)));
+    }
+    const kw = m[2];
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'clip-kw';
+    btn.textContent = `#${kw}`;
+    btn.title = `Search #${kw} in Clips`;
+    btn.addEventListener('click', () => jumpToClipKeyword(kw));
+    container.appendChild(btn);
+    last = hashPos + 1 + kw.length;
+  }
+  if (last < rawText.length) {
+    container.appendChild(document.createTextNode(rawText.slice(last)));
+  }
+}
+
 async function loadPageBody() {
   const pageId = pageSelect.value;
   if (!session?.token || !pageId) {
@@ -2011,7 +2828,8 @@ async function loadPageBody() {
     if (pageSelect.value !== pageId) return;
     pageBodyPreviewTitle.textContent = res.title || selectedPageTitle() || 'Untitled';
     const raw = (res.content || '').trim();
-    pageBodyPreview.textContent = raw || '(Empty page body — open Standalone Editor to start writing)';
+    if (raw) renderTextWithClickableKeywords(pageBodyPreview, raw);
+    else pageBodyPreview.textContent = '(Empty page body — open Standalone Editor to start writing)';
     pageBodyStatus.textContent = res.canEdit ? 'Editor' : `Read-only (${res.role || 'viewer'})`;
     pageBodyHint.textContent = res.preservedMediaCount > 0
       ? `${res.preservedMediaCount} embedded PDF/media block${res.preservedMediaCount === 1 ? '' : 's'} on this page`
@@ -2084,6 +2902,11 @@ function buildThreadCard(root, replies, { isHighlight, inPopover = false }) {
       const pSpan = document.createElement('span');
       pSpan.className = 'thread-quote-page';
       pSpan.textContent = `p.${root.quote_page} ·`;
+      quoteEl.appendChild(pSpan);
+    } else if (isHtmlComment(root)) {
+      const pSpan = document.createElement('span');
+      pSpan.className = 'thread-quote-page';
+      pSpan.textContent = 'HTML ·';
       quoteEl.appendChild(pSpan);
     }
     const textSpan = document.createElement('span');
@@ -2459,7 +3282,7 @@ function buildThreadCard(root, replies, { isHighlight, inPopover = false }) {
       activeThreadId = root.id;
       drawAllMarks();
       renderHighlights();
-      if (root.quote_page) {
+      if (root.quote_page || isHtmlComment(root)) {
         jumpToCommentHighlight(root);
       }
     });
@@ -2476,13 +3299,13 @@ function renderHighlights() {
   const roots = comments.filter((c) => c.id === c.thread_id && !!c.quote);
   const matching = roots.filter((root) => {
     if (!showResolved && root.resolved_at) return false;
-    if (thisPdfOnly && currentPdfUrl && !pdfMatchesComment(root)) return false;
+    if (thisPdfOnly && (currentPdfUrl || currentHtmlUrl) && !documentMatchesComment(root)) return false;
     if (!q) return true;
     const replies = comments.filter((c) => c.thread_id === root.id && c.id !== root.id);
     return [root, ...replies].some((c) => `${c.quote || ''} ${c.body} ${c.author_name}`.toLowerCase().includes(q));
   });
 
-  matching.sort((a, b) => (a.quote_page || 9999) - (b.quote_page || 9999) || a.created_at - b.created_at);
+  matching.sort((a, b) => (a.quote_page || 9999) - (b.quote_page || 9999) || (a.quote_start || 0) - (b.quote_start || 0) || a.created_at - b.created_at);
   hlCountBadge.textContent = String(matching.length);
 
   highlightsList.innerHTML = '';
@@ -2491,14 +3314,14 @@ function renderHighlights() {
     empty.className = 'empty-state';
     empty.textContent = roots.length
       ? 'No highlights match the current filter.'
-      : 'Select text in the PDF to highlight a passage or take a synced note.';
+      : 'Select text in the PDF or HTML viewer to highlight a passage or take a synced note.';
     highlightsList.appendChild(empty);
     return;
   }
 
   let lastGroup = '';
   for (const root of matching) {
-    const group = root.quote_page ? `PDF · page ${root.quote_page}` : 'Page text';
+    const group = root.quote_page ? `PDF · page ${root.quote_page}` : isHtmlComment(root) ? 'HTML' : 'Page text';
     if (group !== lastGroup) {
       lastGroup = group;
       const lbl = document.createElement('div');
@@ -2701,7 +3524,7 @@ async function openManagerItem(item) {
 
     if (item.url && !item.isLocalOnly) {
       await ensureHostPermission(item.url);
-      await openPdfFromUrl(item.url, item.name);
+      await openPdfFromUrl(item.url, item.name, { kind: item.kind || undefined, sourceUrl: item.sourceUrl || undefined });
       setTab('highlights');
       return;
     }
@@ -2739,6 +3562,10 @@ function createManagerCard(item, { compact = false, onRemoved } = {}) {
   top.className = 'manager-card-top';
   const titleRow = document.createElement('div');
   titleRow.className = 'manager-card-title-row';
+  const kindPill = document.createElement('span');
+  kindPill.className = `clip-badge${item.kind === 'html' ? ' is-html' : ''}`;
+  kindPill.textContent = item.kind === 'html' ? 'HTML' : 'PDF';
+  titleRow.appendChild(kindPill);
   const title = document.createElement('div');
   title.className = 'manager-card-title';
   title.textContent = item.name;
@@ -2791,7 +3618,7 @@ function createManagerCard(item, { compact = false, onRemoved } = {}) {
 
   const meta = document.createElement('div');
   meta.className = 'manager-card-meta';
-  meta.textContent = metaParts.join(' · ') || 'PDF';
+  meta.textContent = metaParts.join(' · ') || (item.kind === 'html' ? 'HTML' : 'PDF');
   card.appendChild(meta);
 
   if (item.progress?.page && item.progress?.totalPages > 0) {
@@ -2878,7 +3705,7 @@ function createManagerCard(item, { compact = false, onRemoved } = {}) {
         if (item.isRemote && item.noteCount > 0 && item.pageId && session?.token) {
           const pageComments = await api.comments(item.pageId);
           const targetRoots = pageComments.filter((c) =>
-            c.id === c.thread_id && !!c.quote && commentMatchesPdfTarget(c, item),
+            c.id === c.thread_id && !!c.quote && commentMatchesTargetItem(c, item),
           );
           let failedDeletes = 0;
           for (const root of targetRoots) {
@@ -2963,25 +3790,47 @@ function managerKeyFor({ fingerprint, fileId, url, pageId }) {
 
 async function gatherManagerItems() {
   const wid = workspaceSelect.value;
-  const [remoteNotes, filesRes, localSessions, hiddenKeys] = await Promise.all([
-    session?.token && wid ? api.workspacePdfNotes(wid).catch(() => []) : Promise.resolve([]),
-    session?.token && wid ? api.workspaceFiles(wid).catch(() => ({ files: [] })) : Promise.resolve({ files: [] }),
+  const [remoteNotes, filesRes, treeRes, rawLocalSessions, hiddenKeys] = await Promise.all([
+    session?.token && wid ? api.workspacePdfNotes(wid, { includeHtml: true }).catch(() => []) : Promise.resolve([]),
+    session?.token && wid ? api.workspaceFiles(wid).catch(() => null) : Promise.resolve(null),
+    session?.token && wid ? api.tree(wid).catch(() => null) : Promise.resolve(null),
     listPdfSessions().catch(() => []),
     listHiddenManagerKeys().catch(() => []),
   ]);
+  const filesListData = filesRes?.files || [];
+  const serverFileIds = filesRes ? new Set(filesListData.map((f) => f.id.toLowerCase())) : null;
+  const serverPageIds = treeRes ? new Set(Object.values(treeRes.pages || {}).flat().map((p) => p.id)) : null;
+  const localSessions = [];
+  for (const s of rawLocalSessions) {
+    if (wid && s.workspaceId === wid && ((s.fileId && serverFileIds && !serverFileIds.has(s.fileId.toLowerCase())) || (s.pageId && serverPageIds && !serverPageIds.has(s.pageId)))) {
+      void removePdfSession({ id: s.id }).catch(() => undefined);
+      continue;
+    }
+    localSessions.push(s);
+  }
   const hiddenSet = new Set(hiddenKeys);
   hiddenManagerCount = hiddenSet.size;
 
-  const curId = currentPdfIdentity();
+  const isHtmlCur = docMode === 'html' && !!currentHtmlUrl;
+  const curId = isHtmlCur ? { fileId: extractCloudDocFileId(currentHtmlUrl) } : currentPdfIdentity();
   const projectNameForId = (pid) => (treeData?.projects || []).find((p) => p.id === pid)?.name || '';
-  const curTarget = currentPdfDoc && currentPdfUrl
+  const curTarget = isHtmlCur
     ? {
-        fingerprint: currentPdfFingerprint,
+        kind: 'html',
+        fingerprint: currentHtmlFingerprint,
         fileId: curId.fileId,
-        pdfUrl: currentPdfUrl,
+        pdfUrl: currentHtmlUrl,
         pageId: pageSelect.value || '',
       }
-    : null;
+    : currentPdfDoc && currentPdfUrl
+      ? {
+          kind: 'pdf',
+          fingerprint: currentPdfFingerprint,
+          fileId: curId.fileId,
+          pdfUrl: currentPdfUrl,
+          pageId: pageSelect.value || '',
+        }
+      : null;
   const curKey = curTarget ? managerKeyFor({ ...curTarget, url: curTarget.pdfUrl }) : '';
   const curSuppressed = !curTarget || (!!suppressedSessionKey && suppressedSessionKey === curKey);
   const isCurrentTarget = (candidate) => !curSuppressed && samePdfSessionTarget(candidate, curTarget);
@@ -2989,16 +3838,18 @@ async function gatherManagerItems() {
   const items = [];
 
   for (const r of remoteNotes) {
+    const kind = r.kind === 'html' ? 'html' : 'pdf';
     const rawFileId = r.file_id || extractCloudDocFileId(r.quote_pdf_url);
-    const fallbackName = r.file_name || (r.quote_pdf_url ? safeDecodeURIComponent(r.quote_pdf_url.split('?')[0].split('/').pop() || '') : '') || 'PDF';
-    const matchedCloud = !rawFileId && (r.quote_pdf_url || '').startsWith('local:')
-      ? matchCloudPdfFile(filesRes.files, { name: fallbackName, pageId: r.page_id })
+    const fallbackName = r.file_name || (r.quote_pdf_url ? safeDecodeURIComponent(r.quote_pdf_url.split('?')[0].split('/').pop() || '') : '') || (kind === 'html' ? 'HTML' : 'PDF');
+    const matchedCloud = kind === 'pdf' && !rawFileId && (r.quote_pdf_url || '').startsWith('local:')
+      ? matchCloudPdfFile(filesListData, { name: fallbackName, pageId: r.page_id })
       : null;
     const fileId = rawFileId || (matchedCloud?.id ? matchedCloud.id.toLowerCase() : '');
     const effectiveUrl = matchedCloud?.url || r.quote_pdf_url || '';
 
-    // Merge remote note rows that resolve to the same (page, PDF) via matched fileId/fingerprint/URL
+    // Merge remote note rows that resolve to the same (kind, page, file) via matched fileId/fingerprint/URL
     const existingRemote = items.find((it) =>
+      it.kind === kind &&
       it.pageId === r.page_id &&
       (
         (fileId && it.fileId && it.fileId === fileId) ||
@@ -3018,20 +3869,22 @@ async function gatherManagerItems() {
       continue;
     }
 
-    const matches = localSessions.filter((s) =>
-      samePdfSessionTarget(s, {
-        fingerprint: r.quote_pdf_fingerprint,
-        fileId,
-        pdfUrl: effectiveUrl,
-        pageId: r.page_id,
-      }) ||
-      samePdfSessionTarget(s, {
-        fingerprint: r.quote_pdf_fingerprint,
-        fileId: rawFileId,
-        pdfUrl: r.quote_pdf_url,
-        pageId: r.page_id,
-      }),
-    );
+    const matches = kind === 'pdf'
+      ? localSessions.filter((s) =>
+          samePdfSessionTarget(s, {
+            fingerprint: r.quote_pdf_fingerprint,
+            fileId,
+            pdfUrl: effectiveUrl,
+            pageId: r.page_id,
+          }) ||
+          samePdfSessionTarget(s, {
+            fingerprint: r.quote_pdf_fingerprint,
+            fileId: rawFileId,
+            pdfUrl: r.quote_pdf_url,
+            pageId: r.page_id,
+          }),
+        )
+      : [];
     const localMatch = matches[0] || null;
     // Compute managerKey strictly from remote fields so deleting localMatch never changes the key
     const mKey = managerKeyFor({
@@ -3042,21 +3895,24 @@ async function gatherManagerItems() {
     });
     const fingerprint = r.quote_pdf_fingerprint || localMatch?.fingerprint || '';
     const finalUrl = effectiveUrl || localMatch?.pdfUrl || '';
-    const isCurrent = isCurrentTarget({
+    const isCurrent = (!curTarget || curTarget.kind === kind) && isCurrentTarget({
       fingerprint,
       fileId,
       pdfUrl: finalUrl,
       pageId: r.page_id,
     });
     if (!isCurrent && hiddenSet.has(mKey)) continue;
-    const prog = await getReadingProgress({
-      fingerprint,
-      fileId,
-      pdfUrl: finalUrl,
-      extraUrls: [r.quote_pdf_url, localMatch?.pdfUrl].filter(Boolean),
-    });
-    const displayName = r.file_name || matchedCloud?.name || (r.quote_pdf_url ? safeDecodeURIComponent(r.quote_pdf_url.split('?')[0].split('/').pop() || '') : '') || localMatch?.name || 'PDF';
+    const prog = kind === 'pdf'
+      ? await getReadingProgress({
+          fingerprint,
+          fileId,
+          pdfUrl: finalUrl,
+          extraUrls: [r.quote_pdf_url, localMatch?.pdfUrl].filter(Boolean),
+        })
+      : null;
+    const displayName = r.file_name || matchedCloud?.name || (r.quote_pdf_url ? safeDecodeURIComponent(r.quote_pdf_url.split('?')[0].split('/').pop() || '') : '') || localMatch?.name || (kind === 'html' ? 'HTML' : 'PDF');
     items.push({
+      kind,
       managerKey: mKey,
       name: displayName.replace(/^local:/, ''),
       url: finalUrl,
@@ -3083,7 +3939,7 @@ async function gatherManagerItems() {
   for (const s of localSessions) {
     if (wid && s.workspaceId && s.workspaceId !== wid) continue;
     const matchedCloud = !s.fileId && (s.pdfUrl || '').startsWith('local:')
-      ? matchCloudPdfFile(filesRes.files, { name: s.name, pageId: s.pageId })
+      ? matchCloudPdfFile(filesListData, { name: s.name, pageId: s.pageId })
       : null;
     const resolvedFileId = s.fileId || (matchedCloud?.id ? matchedCloud.id.toLowerCase() : '');
     const resolvedUrl = matchedCloud?.url || s.pdfUrl || '';
@@ -3143,23 +3999,28 @@ async function gatherManagerItems() {
     });
   }
 
-  const pdfs = (filesRes.files || []).filter((f) => f.mime === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'));
-  for (const f of pdfs) {
+  const docs = filesListData.filter((f) => {
+    const n = (f.name || '').toLowerCase();
+    return f.mime === 'application/pdf' || n.endsWith('.pdf') || f.mime === 'text/html' || n.endsWith('.html') || n.endsWith('.htm');
+  });
+  for (const f of docs) {
+    const fKind = (f.mime === 'text/html' || /\.html?$/i.test(f.name || '')) ? 'html' : 'pdf';
     const fIdLower = f.id.toLowerCase();
     const fNormUrl = canonicalPdfUrl(f.url);
     if (items.some((it) => (it.fileId && it.fileId === fIdLower) || (fNormUrl && it.url && canonicalPdfUrl(it.url) === fNormUrl))) {
       continue;
     }
     const pageId = f.used_in?.[0]?.id || '';
-    // If this uploaded PDF is currently open (possibly bound to another page or pending bind), let curTarget represent it
+    // If this uploaded doc is currently open (possibly bound to another page or pending bind), let curTarget represent it
     if (curTarget && !curSuppressed && curTarget.fileId === fIdLower && curTarget.pageId !== pageId) {
       continue;
     }
     const mKey = managerKeyFor({ fileId: f.id, url: f.url, pageId });
-    const isCurrent = isCurrentTarget({ fileId: fIdLower, pdfUrl: f.url, pageId });
+    const isCurrent = (!curTarget || curTarget.kind === fKind) && isCurrentTarget({ fileId: fIdLower, pdfUrl: f.url, pageId });
     if (!isCurrent && hiddenSet.has(mKey)) continue;
-    const prog = await getReadingProgress({ fileId: f.id, pdfUrl: f.url });
+    const prog = fKind === 'pdf' ? await getReadingProgress({ fileId: f.id, pdfUrl: f.url }) : null;
     items.push({
+      kind: fKind,
       managerKey: mKey,
       name: f.name,
       url: f.url,
@@ -3181,14 +4042,17 @@ async function gatherManagerItems() {
     });
   }
 
-  // Always include the currently active open PDF record unless just removed/deleted
+  // Always include the currently active open PDF or HTML record unless just removed/deleted
   if (curTarget && !curSuppressed && !items.some((it) => it.isCurrent)) {
-    const matchedNotes = comments.filter((c) => c.id === c.thread_id && !!c.quote && pdfMatchesComment(c)).length;
+    const matchedNotes = comments.filter((c) => c.id === c.thread_id && !!c.quote && documentMatchesComment(c)).length;
+    const activeName = isHtmlCur ? currentHtmlName : currentPdfName;
+    const activeUrl = isHtmlCur ? currentHtmlUrl : currentPdfUrl;
     items.push({
+      kind: isHtmlCur ? 'html' : 'pdf',
       managerKey: curKey,
-      name: (currentPdfName || 'PDF').replace(/^local:/, ''),
-      url: currentPdfUrl,
-      fingerprint: currentPdfFingerprint,
+      name: (activeName || (isHtmlCur ? 'HTML' : 'PDF')).replace(/^local:/, ''),
+      url: activeUrl,
+      fingerprint: curTarget.fingerprint,
       fileId: curId.fileId,
       workspaceId: wid,
       projectId: projectSelect.value || '',
@@ -3196,13 +4060,13 @@ async function gatherManagerItems() {
       pageId: curTarget.pageId,
       pageTitle: selectedPageTitle(),
       noteCount: matchedNotes,
-      progress: { page: currentPage, totalPages: pageCount },
+      progress: isHtmlCur ? null : { page: currentPage, totalPages: pageCount },
       updatedAt: Date.now(),
-      isLocalOnly: currentPdfUrl.startsWith('local:'),
-      isRemote: isCloudDocPdf,
+      isLocalOnly: activeUrl.startsWith('local:'),
+      isRemote: isHtmlCur ? isCloudDocHtml : isCloudDocPdf,
       isCurrent: true,
-      localSessionId: pdfSessionIdFor(curTarget),
-      matchingLocalIds: [pdfSessionIdFor(curTarget)],
+      localSessionId: isHtmlCur ? '' : pdfSessionIdFor(curTarget),
+      matchingLocalIds: isHtmlCur ? [] : [pdfSessionIdFor(curTarget)],
     });
   }
 
@@ -3238,20 +4102,310 @@ function renderManagerList() {
 }
 
 async function renderWelcomeRecent() {
-  if (!welcomeRecent) return;
-  const items = await gatherManagerItems().catch(() => []);
-  cachedManagerItems = items;
-  const recent = items.slice(0, 4);
-  if (!recent.length) {
-    welcomeRecent.classList.add('hidden');
-    welcomeRecent.innerHTML = '';
+  if (welcomeRecent) {
+    const items = await gatherManagerItems().catch(() => []);
+    cachedManagerItems = items;
+    const recent = items.slice(0, 6);
+    if (!recent.length) {
+      welcomeRecent.classList.add('hidden');
+      welcomeRecent.innerHTML = '';
+    } else {
+      welcomeRecent.innerHTML = '<div class="welcome-recent-title">Continue PDF &amp; HTML Notes</div>';
+      for (const item of recent) {
+        welcomeRecent.appendChild(createManagerCard(item, { compact: true }));
+      }
+      welcomeRecent.classList.remove('hidden');
+    }
+  }
+
+  if (welcomeClips) {
+    const wid = workspaceSelect?.value;
+    if (!wid || !session?.token) {
+      welcomeClips.classList.add('hidden');
+      welcomeClips.innerHTML = '';
+      return;
+    }
+    const res = await api.workspaceClips(wid).catch(() => null);
+    const clips = (res?.clips || []).slice(0, 6);
+    if (!clips.length) {
+      welcomeClips.classList.add('hidden');
+      welcomeClips.innerHTML = '';
+    } else {
+      welcomeClips.innerHTML = '<div class="welcome-recent-title">Recent Bookmarks &amp; Scraped HTML</div>';
+      for (const c of clips) {
+        welcomeClips.appendChild(buildClipCard(c, { onRefresh: () => void syncWorkspaceState({ source: 'clip-change' }) }));
+      }
+      welcomeClips.classList.remove('hidden');
+    }
+  }
+}
+
+let activeClipKeyword = '';
+let clipsSearchTimer = 0;
+let vSettingsStatusTimer = 0;
+const settingsTreeCache = new Map();
+
+async function getSettingsTreeCached(wid) {
+  if (!wid) return { projects: [], pages: {} };
+  if (settingsTreeCache.has(wid)) return settingsTreeCache.get(wid);
+  const data = await api.tree(wid).catch(() => ({ projects: [], pages: {} }));
+  settingsTreeCache.set(wid, data);
+  return data;
+}
+
+function fillWorkspaceSelect(selectEl, workspaces, autoLabel) {
+  selectEl.innerHTML = '';
+  const autoOpt = document.createElement('option');
+  autoOpt.value = '';
+  autoOpt.textContent = autoLabel;
+  selectEl.appendChild(autoOpt);
+  for (const w of workspaces) {
+    const opt = document.createElement('option');
+    opt.value = w.id;
+    opt.textContent = w.displayName || w.name;
+    selectEl.appendChild(opt);
+  }
+}
+
+async function fillProjectSelect(selectEl, wid, selectedPid, autoLabel = '— First project —') {
+  selectEl.innerHTML = '';
+  if (!wid) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = autoLabel;
+    selectEl.appendChild(opt);
+    selectEl.disabled = true;
     return;
   }
-  welcomeRecent.innerHTML = '<div class="welcome-recent-title">Continue PDF-Notes</div>';
-  for (const item of recent) {
-    welcomeRecent.appendChild(createManagerCard(item, { compact: true }));
+  selectEl.disabled = false;
+  const tree = await getSettingsTreeCached(wid);
+  const projects = tree?.projects || [];
+  const autoOpt = document.createElement('option');
+  autoOpt.value = '';
+  autoOpt.textContent = projects.length ? `${autoLabel} (${projects[0].name})` : 'No projects';
+  selectEl.appendChild(autoOpt);
+  for (const pr of projects) {
+    const opt = document.createElement('option');
+    opt.value = pr.id;
+    opt.textContent = pr.name;
+    selectEl.appendChild(opt);
   }
-  welcomeRecent.classList.remove('hidden');
+  selectEl.value = selectedPid && projects.some((p) => p.id === selectedPid) ? selectedPid : '';
+}
+
+function flashViewerSettingsSaved() {
+  if (!vSettingsStatus) return;
+  vSettingsStatus.classList.remove('hidden');
+  clearTimeout(vSettingsStatusTimer);
+  vSettingsStatusTimer = setTimeout(() => vSettingsStatus.classList.add('hidden'), 1800);
+}
+
+async function openViewerSettingsModal() {
+  if (!session?.token || !settingsModal) return;
+  settingsTreeCache.clear();
+  const prefs = await getPrefs();
+  const workspaces = session.workspaces || [];
+
+  fillWorkspaceSelect(vSettingPdfWorkspace, workspaces, '— Last used workspace —');
+  const pdfWid = workspaces.some((w) => w.id === (prefs.pdfWorkspaceId || prefs.defaultWorkspaceId))
+    ? (prefs.pdfWorkspaceId || prefs.defaultWorkspaceId)
+    : '';
+  vSettingPdfWorkspace.value = pdfWid;
+
+  fillWorkspaceSelect(vSettingBookmarkWorkspace, workspaces, '— Follow PDF / default —');
+  const bmWid = workspaces.some((w) => w.id === prefs.bookmarkWorkspaceId) ? prefs.bookmarkWorkspaceId : '';
+  vSettingBookmarkWorkspace.value = bmWid;
+  vSettingBookmarkPage.value = prefs.bookmarkPageTitle || 'Bookmarks';
+
+  fillWorkspaceSelect(vSettingScrapeWorkspace, workspaces, '— Follow bookmark / default —');
+  const scWid = workspaces.some((w) => w.id === prefs.scrapeWorkspaceId) ? prefs.scrapeWorkspaceId : '';
+  vSettingScrapeWorkspace.value = scWid;
+
+  await Promise.all([
+    fillProjectSelect(vSettingPdfProject, pdfWid, prefs.pdfProjectId),
+    fillProjectSelect(vSettingBookmarkProject, bmWid, prefs.bookmarkProjectId),
+    fillProjectSelect(vSettingScrapeProject, scWid, prefs.scrapeProjectId),
+  ]);
+  settingsModal.classList.remove('hidden');
+}
+
+function closeViewerSettingsModal() {
+  settingsModal?.classList.add('hidden');
+}
+
+function buildClipCard(c, { onRefresh } = {}) {
+  const card = document.createElement('div');
+  card.className = 'clip-card';
+
+  const head = document.createElement('div');
+  head.className = 'clip-card-head';
+  const badge = document.createElement('span');
+  badge.className = `clip-badge${c.kind === 'html' ? ' is-html' : ''}`;
+  badge.textContent = c.kind === 'html' ? 'HTML' : 'Bookmark';
+  const title = document.createElement('div');
+  title.className = 'clip-card-title';
+  title.textContent = c.title || 'Untitled';
+  title.title = c.title || '';
+  head.append(badge, title);
+  card.appendChild(head);
+
+  if (/^https?:\/\//i.test(c.url)) {
+    const urlEl = document.createElement('div');
+    urlEl.className = 'clip-card-url';
+    urlEl.textContent = c.url;
+    urlEl.title = c.url;
+    card.appendChild(urlEl);
+  }
+
+  if (c.note) {
+    const noteEl = document.createElement('div');
+    noteEl.className = 'clip-card-url';
+    noteEl.textContent = c.note;
+    card.appendChild(noteEl);
+  }
+
+  if (c.keywords?.length) {
+    const kws = document.createElement('div');
+    kws.className = 'clip-card-kws';
+    for (const kw of c.keywords) {
+      const kwBtn = document.createElement('button');
+      kwBtn.type = 'button';
+      kwBtn.className = 'clip-kw';
+      kwBtn.textContent = `#${kw}`;
+      kwBtn.addEventListener('click', () => {
+        activeClipKeyword = activeClipKeyword === kw ? '' : kw;
+        setTab('clips');
+      });
+      kws.appendChild(kwBtn);
+    }
+    card.appendChild(kws);
+  }
+
+  const footer = document.createElement('div');
+  footer.className = 'clip-card-actions';
+  const where = document.createElement('span');
+  where.textContent = `${c.project_name ? `${c.project_name} / ` : ''}${c.page_title || 'Page'}`;
+  const btns = document.createElement('div');
+  btns.className = 'clip-card-btns';
+
+  if (c.kind === 'html' && c.file_url) {
+    const viewBtn = document.createElement('button');
+    viewBtn.type = 'button';
+    viewBtn.className = 'link-btn';
+    viewBtn.textContent = 'View & Note';
+    viewBtn.title = 'Open & annotate HTML inside this extension viewer';
+    viewBtn.addEventListener('click', () => {
+      void openManagerItem({
+        kind: 'html',
+        url: c.file_url,
+        name: c.file_name || c.title || 'page.html',
+        workspaceId: c.workspace_id,
+        projectId: c.project_id || '',
+        pageId: c.page_id || '',
+        sourceUrl: c.url || '',
+      });
+    });
+    btns.appendChild(viewBtn);
+  }
+  if (session?.serverUrl && c.page_id) {
+    const openPageA = document.createElement('a');
+    openPageA.className = 'link-btn';
+    openPageA.href = `${session.serverUrl}/w/${encodeURIComponent(c.workspace_id)}/p/${encodeURIComponent(c.page_id)}`;
+    openPageA.target = '_blank';
+    openPageA.rel = 'noopener noreferrer';
+    openPageA.textContent = 'Page ↗';
+    btns.appendChild(openPageA);
+  }
+  if (/^https?:\/\//i.test(c.url)) {
+    const openUrlA = document.createElement('a');
+    openUrlA.className = 'link-btn';
+    openUrlA.href = c.url;
+    openUrlA.target = '_blank';
+    openUrlA.rel = 'noopener noreferrer';
+    openUrlA.textContent = 'URL ↗';
+    btns.appendChild(openUrlA);
+  }
+  if (c.can_delete) {
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'link-btn';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', async () => {
+      await api.deleteClip(c.id).catch(() => undefined);
+      const curFid = extractCloudDocFileId(docMode === 'html' ? currentHtmlUrl : currentPdfUrl);
+      const delFid = extractCloudDocFileId(c.file_url);
+      if (curFid && delFid && curFid === delFid) {
+        detachActiveDocument('This HTML file was deleted.');
+      }
+      onRefresh?.();
+    });
+    btns.appendChild(delBtn);
+  }
+  footer.append(where, btns);
+  card.appendChild(footer);
+  return card;
+}
+
+async function loadClips() {
+  if (!clipsList) return;
+  const wid = workspaceSelect.value;
+  if (!wid || !session?.token) {
+    clipsList.innerHTML = '<div class="empty-state">Sign in and select a workspace to view bookmarks &amp; HTML.</div>';
+    clipsKeywordsEl?.classList.add('hidden');
+    return;
+  }
+  clipsList.innerHTML = '<div class="empty-state">Loading bookmarks &amp; HTML…</div>';
+  try {
+    const q = clipsSearch?.value.trim() || '';
+    const kind = clipsKindSelect?.value || 'all';
+    const res = await api.workspaceClips(wid, { q, kind, keyword: activeClipKeyword });
+    const keywords = res.keywords || [];
+    const clips = res.clips || [];
+
+    if (clipsKeywordsEl) {
+      clipsKeywordsEl.innerHTML = '';
+      if (keywords.length) {
+        clipsKeywordsEl.classList.remove('hidden');
+        if (activeClipKeyword) {
+          const clr = document.createElement('button');
+          clr.type = 'button';
+          clr.className = 'kw-chip is-active';
+          clr.textContent = `Clear #${activeClipKeyword} ×`;
+          clr.addEventListener('click', () => {
+            activeClipKeyword = '';
+            void loadClips();
+          });
+          clipsKeywordsEl.appendChild(clr);
+        }
+        for (const kw of keywords.slice(0, 20)) {
+          const chip = document.createElement('button');
+          chip.type = 'button';
+          const active = activeClipKeyword === kw.keyword;
+          chip.className = `kw-chip${active ? ' is-active' : ''}`;
+          chip.textContent = `#${kw.keyword} (${kw.count})`;
+          chip.addEventListener('click', () => {
+            activeClipKeyword = active ? '' : kw.keyword;
+            void loadClips();
+          });
+          clipsKeywordsEl.appendChild(chip);
+        }
+      } else {
+        clipsKeywordsEl.classList.add('hidden');
+      }
+    }
+
+    if (!clips.length) {
+      clipsList.innerHTML = `<div class="empty-state">${q || kind !== 'all' || activeClipKeyword ? 'No matching bookmarks or HTML.' : 'No bookmarks or scraped HTML in this workspace yet.'}</div>`;
+      return;
+    }
+
+    clipsList.innerHTML = '';
+    for (const c of clips) {
+      clipsList.appendChild(buildClipCard(c, { onRefresh: () => void syncWorkspaceState({ source: 'clip-change' }) }));
+    }
+  } catch (err) {
+    clipsList.innerHTML = `<div class="empty-state">${err?.message || 'Could not load bookmarks & HTML'}</div>`;
+  }
 }
 
 async function loadCloudPdfs() {
@@ -3279,6 +4433,8 @@ function setTab(name) {
     void loadPageBody();
   } else if (name === 'files') {
     void loadCloudPdfs();
+  } else if (name === 'clips') {
+    void loadClips();
   } else if (name === 'outline') {
     renderOutline();
   }
@@ -3288,6 +4444,7 @@ function renderAuthUi() {
   const signedIn = !!session?.token;
   signedOutBox.classList.toggle('hidden', signedIn);
   targetSection.classList.toggle('hidden', !signedIn);
+  settingsBtn?.classList.toggle('hidden', !signedIn);
   authBtn.textContent = signedIn ? (session.user?.name || 'Account') : 'Sign in';
   modalLogoutBtn.classList.toggle('hidden', !signedIn);
   updateAttachBar();
@@ -3366,12 +4523,46 @@ pdfPane.addEventListener('dragleave', () => {
 pdfPane.addEventListener('drop', (e) => {
   e.preventDefault();
   pdfPane.classList.remove('is-dragover');
-  const file = [...(e.dataTransfer?.files || [])].find((f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'));
+  const file = [...(e.dataTransfer?.files || [])].find((f) => {
+    const n = (f.name || '').toLowerCase();
+    return f.type === 'application/pdf' || n.endsWith('.pdf') || f.type === 'text/html' || n.endsWith('.html') || n.endsWith('.htm');
+  });
   if (file) {
     clearIncompatiblePendingBinding(file.name);
     void openLocalFile(file);
   }
 });
+
+htmlZoomOutBtn?.addEventListener('click', () => {
+  currentHtmlZoom = Math.max(0.5, Math.round((currentHtmlZoom - 0.1) * 100) / 100);
+  updatePdfControls();
+});
+
+htmlZoomInBtn?.addEventListener('click', () => {
+  currentHtmlZoom = Math.min(2, Math.round((currentHtmlZoom + 0.1) * 100) / 100);
+  updatePdfControls();
+});
+
+htmlZoomResetBtn?.addEventListener('click', () => {
+  currentHtmlZoom = 1;
+  updatePdfControls();
+});
+
+htmlInspectBtn?.addEventListener('click', () => {
+  setHtmlInspectorOpen(!htmlInspecting);
+});
+
+htmlPickToggleBtn?.addEventListener('click', () => {
+  htmlPickMode = !htmlPickMode;
+  updateHtmlInspectorUi();
+});
+
+htmlRemoveElBtn?.addEventListener('click', () => removeSelectedHtmlInspectElement());
+htmlKeepElBtn?.addEventListener('click', () => keepOnlySelectedHtmlInspectElement());
+htmlUndoElBtn?.addEventListener('click', () => undoHtmlInspectChange());
+htmlResetElBtn?.addEventListener('click', () => resetHtmlInspectChanges());
+htmlSaveElBtn?.addEventListener('click', () => void saveHtmlInspectChanges());
+htmlCloseInspectBtn?.addEventListener('click', () => setHtmlInspectorOpen(false));
 
 zoomOutBtn.addEventListener('click', () => {
   pendingScrollOffset = currentPageScrollOffset();
@@ -3526,7 +4717,11 @@ selTakeNoteBtn.addEventListener('mousedown', (e) => e.preventDefault());
 selTakeNoteBtn.addEventListener('click', () => {
   if (!activeSelection) return;
   const picked = activeSelection;
-  window.getSelection()?.collapseToEnd();
+  if (picked.kind === 'html') {
+    htmlFrame?.contentWindow?.getSelection()?.removeAllRanges();
+  } else {
+    window.getSelection()?.collapseToEnd();
+  }
   showSelectionToolbar(null);
   openHighlightComposer(picked);
 });
@@ -3692,6 +4887,8 @@ window.addEventListener('message', (e) => {
     }
     void loadPageBody();
     if (activeTab === 'files') void loadCloudPdfs();
+  } else if (msg.type === 'filter-keyword' && typeof msg.keyword === 'string') {
+    jumpToClipKeyword(msg.keyword);
   }
 });
 
@@ -3729,16 +4926,16 @@ workspaceSelect.addEventListener('change', () => {
   uploadedPdfMatch = null;
   uploadedCheckDone = false;
   updateAttachBar();
-  const autoBind = !currentPdfDoc;
+  const autoBind = !hasActiveDocument();
   void loadTreeForWorkspace(workspaceSelect.value, {}, { allowAutoDefault: autoBind }).then(() => {
-    if (currentPdfDoc) return resolvePdfPageBinding();
+    if (hasActiveDocument()) return resolvePdfPageBinding();
   });
 });
 
 projectSelect.addEventListener('change', () => {
   const pid = projectSelect.value;
   void savePrefs({ projectId: pid });
-  void populatePagesForProject(pid, undefined, { allowAutoDefault: !currentPdfDoc || currentPdfBoundConfirmed });
+  void populatePagesForProject(pid, undefined, { allowAutoDefault: !hasActiveDocument() || currentPdfBoundConfirmed });
 });
 
 pageSelect.addEventListener('change', () => {
@@ -3771,7 +4968,9 @@ newPageBtn.addEventListener('click', () => {
     return;
   }
   newPageForm.classList.remove('hidden');
-  newPageTitleInput.value = currentPdfName ? currentPdfName.replace(/\.pdf$/i, '') : 'PDF Notes';
+  newPageTitleInput.value = currentActiveDocName()
+    ? currentActiveDocName().replace(/\.(pdf|html?)$/i, '')
+    : (docMode === 'html' ? 'HTML Notes' : 'PDF Notes');
   newPageTitleInput.focus();
   newPageTitleInput.select();
 });
@@ -3876,13 +5075,181 @@ attachPdfBtn.addEventListener('click', async () => {
   }
 });
 
+async function syncWorkspaceState({ source = 'poll' } = {}) {
+  if (!session?.token || syncInFlight) return;
+  const wid = workspaceSelect?.value;
+  if (!wid) return;
+  syncInFlight = true;
+  try {
+    const [freshTree, filesRes] = await Promise.all([
+      api.tree(wid).catch(() => null),
+      api.workspaceFiles(wid).catch(() => null),
+    ]);
+    if (freshTree) {
+      treeData = freshTree;
+      let pid = projectSelect.value;
+      const curPageId = pageSelect.value;
+      const pageEntries = Object.entries(freshTree.pages || {});
+      const matchedEntry = curPageId ? pageEntries.find(([, list]) => list.some((p) => p.id === curPageId)) : null;
+      if (matchedEntry && matchedEntry[0] !== pid) {
+        pid = matchedEntry[0];
+        if ([...projectSelect.options].some((o) => o.value === pid)) projectSelect.value = pid;
+      }
+      const nextProjPages = freshTree.pages?.[pid] || [];
+      const curOptIds = [...pageSelect.options].slice(1).map((o) => `${o.value}:${o.textContent}`).join('|');
+      const nextIds = flattenPages(nextProjPages).map(({ page, depth }) => `${page.id}:${'— '.repeat(Math.min(depth, 5))}${page.title || 'Untitled'}`).join('|');
+      if (curOptIds !== nextIds || (curPageId && !matchedEntry)) {
+        await populatePagesForProject(pid, matchedEntry ? curPageId : '', { allowAutoDefault: false });
+      }
+      if (curPageId && !matchedEntry) {
+        pageSelect.value = '';
+        currentPdfBoundConfirmed = false;
+        updateCloudPageLink();
+        updateAttachBar();
+        updateNoteEditorPopupTitle();
+        setSidebarError('The bound page was deleted on the server.');
+      }
+      updateNavBarUi();
+    }
+    if (filesRes) {
+      const fileIds = new Set((filesRes.files || []).map((f) => f.id.toLowerCase()));
+      const activeDocUrl = docMode === 'html' ? currentHtmlUrl : (docMode === 'pdf' ? currentPdfUrl : '');
+      const activeFid = extractCloudDocFileId(activeDocUrl);
+      if (activeFid && !fileIds.has(activeFid)) {
+        const sessions = await listPdfSessions().catch(() => []);
+        for (const s of sessions) {
+          if (s.fileId?.toLowerCase() === activeFid) void removePdfSession({ id: s.id }).catch(() => undefined);
+        }
+        detachActiveDocument('This file was deleted on the server.');
+      } else if (docMode === 'html' && activeFid && (source === 'manual' || source === 'focus') && htmlUndoStack.length === 0) {
+        try {
+          const latestBytes = await api.fetchFileBytes(currentHtmlUrl);
+          const latestText = new TextDecoder().decode(latestBytes);
+          if (latestText && latestText !== currentHtmlRaw) {
+            currentHtmlRaw = latestText;
+            currentHtmlFingerprint = await computeSha256Text(latestText);
+            htmlFrame.srcdoc = sanitizeHtmlForViewer(latestText, currentHtmlSourceUrl);
+          }
+        } catch (err) {
+          if (err?.status === 404 || err?.status === 410) {
+            detachActiveDocument('This HTML file was deleted on the server.');
+          }
+        }
+      }
+    }
+    const tasks = [];
+    if (pageSelect.value) {
+      tasks.push(refreshComments(), loadPageBody());
+    } else {
+      comments = [];
+      drawAllMarks();
+      renderHighlights();
+      renderDiscussion();
+    }
+    if (activeTab === 'clips') tasks.push(loadClips());
+    if (activeTab === 'files') tasks.push(loadCloudPdfs());
+    if (overviewActive || !hasActiveDocument()) tasks.push(renderWelcomeRecent());
+    await Promise.allSettled(tasks);
+  } finally {
+    syncInFlight = false;
+  }
+}
+
 syncNowBtn.addEventListener('click', () => {
-  void refreshComments();
-  void loadPageBody();
+  void syncWorkspaceState({ source: 'manual' });
+});
+
+navOverviewBtn?.addEventListener('click', () => {
+  showOverviewView({ sync: true });
+});
+
+navDocBtn?.addEventListener('click', () => {
+  showActiveDocumentView();
+});
+
+navClipsBtn?.addEventListener('click', () => {
+  setTab('clips');
+});
+
+navManagerBtn?.addEventListener('click', () => {
+  setTab('files');
+});
+
+navEditorBtn?.addEventListener('click', () => {
+  openCurrentPageInStandaloneEditor();
+});
+
+welcomeClipsBtn?.addEventListener('click', () => {
+  setTab('clips');
 });
 
 refreshCloudPdfsBtn.addEventListener('click', () => {
   void loadCloudPdfs();
+});
+
+refreshClipsBtn?.addEventListener('click', () => {
+  void loadClips();
+});
+
+clipsKindSelect?.addEventListener('change', () => {
+  void loadClips();
+});
+
+clipsSearch?.addEventListener('input', () => {
+  clearTimeout(clipsSearchTimer);
+  clipsSearchTimer = setTimeout(() => void loadClips(), 160);
+});
+
+settingsBtn?.addEventListener('click', () => {
+  void openViewerSettingsModal();
+});
+
+closeSettingsModalBtn?.addEventListener('click', closeViewerSettingsModal);
+settingsModal?.addEventListener('click', (e) => {
+  if (e.target === settingsModal) closeViewerSettingsModal();
+});
+
+vSettingPdfWorkspace?.addEventListener('change', async () => {
+  const wid = vSettingPdfWorkspace.value;
+  await savePrefs({ pdfWorkspaceId: wid, pdfProjectId: '', defaultWorkspaceId: wid });
+  await fillProjectSelect(vSettingPdfProject, wid, '');
+  flashViewerSettingsSaved();
+});
+
+vSettingPdfProject?.addEventListener('change', async () => {
+  await savePrefs({ pdfProjectId: vSettingPdfProject.value });
+  flashViewerSettingsSaved();
+});
+
+vSettingBookmarkWorkspace?.addEventListener('change', async () => {
+  const wid = vSettingBookmarkWorkspace.value;
+  await savePrefs({ bookmarkWorkspaceId: wid, bookmarkProjectId: '' });
+  await fillProjectSelect(vSettingBookmarkProject, wid, '');
+  flashViewerSettingsSaved();
+});
+
+vSettingBookmarkProject?.addEventListener('change', async () => {
+  await savePrefs({ bookmarkProjectId: vSettingBookmarkProject.value });
+  flashViewerSettingsSaved();
+});
+
+vSettingBookmarkPage?.addEventListener('change', async () => {
+  const val = vSettingBookmarkPage.value.trim() || 'Bookmarks';
+  vSettingBookmarkPage.value = val;
+  await savePrefs({ bookmarkPageTitle: val });
+  flashViewerSettingsSaved();
+});
+
+vSettingScrapeWorkspace?.addEventListener('change', async () => {
+  const wid = vSettingScrapeWorkspace.value;
+  await savePrefs({ scrapeWorkspaceId: wid, scrapeProjectId: '' });
+  await fillProjectSelect(vSettingScrapeProject, wid, '');
+  flashViewerSettingsSaved();
+});
+
+vSettingScrapeProject?.addEventListener('change', async () => {
+  await savePrefs({ scrapeProjectId: vSettingScrapeProject.value });
+  flashViewerSettingsSaved();
 });
 
 managerSearch?.addEventListener('input', renderManagerList);
@@ -3930,8 +5297,8 @@ modalLoginForm.addEventListener('submit', async (e) => {
     session = await api.login(modalServerUrl.value, modalEmail.value.trim(), modalPassword.value);
     closeLoginModal();
     renderAuthUi();
-    await loadWorkspacesAndTree({}, { allowAutoDefault: !currentPdfDoc });
-    if (currentPdfDoc) {
+    await loadWorkspacesAndTree({}, { allowAutoDefault: !hasActiveDocument() });
+    if (hasActiveDocument()) {
       await resolvePdfPageBinding();
     }
     if (activeTab === 'files') void loadCloudPdfs();
@@ -3957,16 +5324,22 @@ modalLogoutBtn.addEventListener('click', async () => {
   if (currentPdfDoc) scheduleSaveReadingState();
 });
 
-// Periodic sync with server while visible
+// Periodic bi-directional sync with server while visible
 setInterval(() => {
-  if (!document.hidden && session?.token && pageSelect.value) {
-    void refreshComments();
+  if (!document.hidden && session?.token) {
+    void syncWorkspaceState({ source: 'poll' });
   }
-}, 15_000);
+}, 10_000);
 
 window.addEventListener('focus', () => {
-  if (session?.token && pageSelect.value) {
-    void refreshComments();
+  if (session?.token) {
+    void syncWorkspaceState({ source: 'focus' });
+  }
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && session?.token) {
+    void syncWorkspaceState({ source: 'visibility' });
   }
 });
 
@@ -3982,6 +5355,9 @@ window.addEventListener('focus', () => {
   const initialUrl = qs.get('url') || '';
   const initialName = qs.get('name') || '';
   const initialFingerprint = qs.get('fingerprint') || '';
+  const initialKind = qs.get('kind') || '';
+  const initialSourceUrl = qs.get('sourceUrl') || '';
+  const initialView = qs.get('view') || '';
   const initialTab = qs.get('tab') || '';
   const preferred = {
     workspaceId: qs.get('workspaceId') || undefined,
@@ -4007,6 +5383,10 @@ window.addEventListener('focus', () => {
 
   if (initialTab === 'manager') {
     setTab('files');
+  } else if (initialTab === 'clips') {
+    const kwParam = qs.get('keyword') || '';
+    if (kwParam) activeClipKeyword = kwParam.replace(/^#+/, '').toLocaleLowerCase();
+    setTab('clips');
   }
 
   if (qs.get('openEditor') === '1' && session?.token) {
@@ -4017,7 +5397,7 @@ window.addEventListener('focus', () => {
     });
   }
 
-  if (initialUrl) {
+  if (initialUrl && initialView !== 'overview') {
     pendingExplicitBinding = preferred.pageId
       ? {
           workspaceId: preferred.workspaceId || '',
@@ -4028,13 +5408,14 @@ window.addEventListener('focus', () => {
         }
       : null;
     await openPdfFromUrl(initialUrl, initialName, {
+      kind: initialKind || undefined,
+      sourceUrl: initialSourceUrl || undefined,
       fingerprint: initialFingerprint,
       workspaceId: preferred.workspaceId,
       projectId: preferred.projectId,
       pageId: preferred.pageId,
     });
   } else {
-    updatePdfControls();
-    await renderWelcomeRecent();
+    showOverviewView({ sync: false });
   }
 })();

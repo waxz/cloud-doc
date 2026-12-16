@@ -25,6 +25,7 @@ import { useDisclosure, useMediaQuery } from '@mantine/hooks';
 import {
   IconAlertCircle,
   IconArrowLeft,
+  IconBookmark,
   IconCheck,
   IconChevronDown,
   IconChevronRight,
@@ -50,11 +51,11 @@ import {
 } from '@tabler/icons-react';
 import { DeletePageDialog } from './DeletePageDialog';
 import { WorkspaceForm } from './WorkspaceForm';
-import { AdminPanel, Loading, OnceOpened, PageView, ProjectSettings, UserSettings, WorkspaceFiles, WorkspaceSettings } from './lazy';
+import { AdminPanel, Loading, OnceOpened, PageView, ProjectSettings, UserSettings, WebClips, WorkspaceFiles, WorkspaceSettings } from './lazy';
 import { ShareDialog } from './ShareDialog';
 import { getFavorites, markCreatedPageForEdit, requestFind } from './util';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, atLeast, type DeletePreview, type Me, type Page, type Project, type SearchHit, type SearchResult, type Workspace } from './api';
+import { api, atLeast, type DeletePreview, type Me, type Page, type Project, type SearchHit, type SearchResult, type WebClip, type Workspace } from './api';
 import { PageTree } from './PageTree';
 import { href, navigate } from './route';
 import { colorFor, errorText, pollWhenVisible, readStoredWidth, saveStoredWidth, startWidthDrag, timeAgo } from './util';
@@ -161,12 +162,31 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
     };
   }, []);
   const [hits, setHits] = useState<SearchResult[] | null>(null);
+  const [clipHits, setClipHits] = useState<WebClip[]>([]);
   const [wsSettings, setWsSettings] = useState(false);
   const [graphOpen, setGraphOpen] = useState(false);
   const [projectDialog, setProjectDialog] = useState<{ project: Project | null } | null>(null);
   const [shareProject, setShareProject] = useState<Project | null>(null);
   const [newWorkspace, setNewWorkspace] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
+  const [clipsOpen, setClipsOpen] = useState(false);
+  const [clipKeywordReq, setClipKeywordReq] = useState<{ keyword: string; n: number } | null>(null);
+  const jumpToKeywordFilter = useCallback((rawKw: string) => {
+    const clean = rawKw.trim().replace(/^#+/, '').toLocaleLowerCase();
+    if (!clean) return;
+    setSearchMode('all');
+    setQuery(`#${clean}`);
+    setClipKeywordReq((prev) => ({ keyword: clean, n: (prev?.n ?? 0) + 1 }));
+    setClipsOpen(true);
+  }, []);
+  useEffect(() => {
+    const onKeywordFilter = (event: Event) => {
+      const kw = (event as CustomEvent<{ keyword?: string }>).detail?.keyword;
+      if (kw) jumpToKeywordFilter(kw);
+    };
+    window.addEventListener('cloud-doc-filter-keyword', onKeywordFilter);
+    return () => window.removeEventListener('cloud-doc-filter-keyword', onKeywordFilter);
+  }, [jumpToKeywordFilter]);
   useEffect(() => {
     const open = () => setFilesOpen(true);
     window.addEventListener('cloud-doc-open-workspace-files', open);
@@ -239,9 +259,19 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
 
 
   useEffect(() => {
-    if (!query.trim() || searchMode === 'titles') return setHits(null);
+    if (!query.trim() || searchMode === 'titles') {
+      setClipHits([]);
+      return setHits(null);
+    }
     const source = searchMode === 'comments' ? 'comments' : searchMode === 'pages' ? 'pages' : 'all';
-    const t = setTimeout(() => api.search(wid, query, source).then(setHits, (e) => onError(errorText(e))), 200);
+    const t = setTimeout(() => {
+      api.search(wid, query, source).then(setHits, (e) => onError(errorText(e)));
+      if (searchMode === 'all') {
+        api.workspaceClips(wid, { q: query.trim() }).then((r) => setClipHits(r.clips.slice(0, 8)), () => setClipHits([]));
+      } else {
+        setClipHits([]);
+      }
+    }, 200);
     return () => clearTimeout(t);
   }, [query, searchMode, wid, onError]);
 
@@ -503,6 +533,9 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
             <Button variant="default" size={phone ? 'sm' : 'xs'} px={6} styles={{ section: { marginInlineEnd: 4 } }} leftSection={<IconPaperclip size={15} />} onClick={() => setFilesOpen(true)} aria-label="Workspace files">
               Files
             </Button>
+            <Button variant="default" size={phone ? 'sm' : 'xs'} px={6} styles={{ section: { marginInlineEnd: 4 } }} leftSection={<IconBookmark size={15} />} onClick={() => setClipsOpen(true)} aria-label="Bookmarks and HTML">
+              Clips
+            </Button>
             <Button variant="default" size={phone ? 'sm' : 'xs'} px={6} styles={{ section: { marginInlineEnd: 4 } }} leftSection={<IconAffiliate size={15} />} onClick={() => setGraphOpen(true)} aria-label="Open knowledge graph">
               Graph
             </Button>
@@ -542,11 +575,39 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
             </Stack>
           ) : hits ? (
             <Stack gap={2}>
-              {hits.length === 0 && (
+              {hits.length === 0 && clipHits.length === 0 && (
                 <Text size="sm" c="dimmed" p={8}>
                   No matches
                 </Text>
               )}
+              {clipHits.map((c) => (
+                <div key={`clip-${c.id}`} className={`hit${c.page_id === pageId ? ' is-active' : ''}`} onClick={() => open(c.page_id, true)}>
+                  <div className="hit-title">
+                    {c.kind === 'html' ? 'HTML' : 'Bookmark'} · {c.title || 'Untitled'}
+                  </div>
+                  <div className="hit-project">
+                    {c.project_name ? `${c.project_name} · ` : ''}{c.page_title}
+                  </div>
+                  {c.keywords.length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 3 }}>
+                      {c.keywords.map((kw) => (
+                        <button
+                          key={kw}
+                          type="button"
+                          className="html-keyword-chip"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            jumpToKeywordFilter(kw);
+                          }}
+                        >
+                          #{kw}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {c.url && <div className="hit-snippet">{c.url}</div>}
+                </div>
+              ))}
               {hits.map((h) => (
                 h.kind === 'page' ? (
                   <div key={h.id} className={`hit${h.id === pageId ? ' is-active' : ''}`}>
@@ -810,6 +871,9 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
                     <Button size="compact-sm" variant="default" leftSection={<IconPaperclip size={14} />} onClick={() => setFilesOpen(true)}>
                       Files
                     </Button>
+                    <Button size="compact-sm" variant="default" leftSection={<IconBookmark size={14} />} onClick={() => setClipsOpen(true)}>
+                      Clips
+                    </Button>
                     <Button size="compact-sm" variant="default" leftSection={<IconAffiliate size={14} />} onClick={() => setGraphOpen(true)}>
                       Graph
                     </Button>
@@ -909,6 +973,9 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
                             )}
                             <Button variant="default" leftSection={<IconPaperclip size={15} />} onClick={() => setFilesOpen(true)}>
                               Files
+                            </Button>
+                            <Button variant="default" leftSection={<IconBookmark size={15} />} onClick={() => setClipsOpen(true)}>
+                              Bookmarks &amp; HTML
                             </Button>
                             <Button variant="default" leftSection={<IconAffiliate size={15} />} onClick={() => setGraphOpen(true)}>
                               Graph
@@ -1115,9 +1182,10 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
         }}
         onError={onError}
       />
-      <OnceOpened open={!!userSettings}><UserSettings opened={!!userSettings} tab={userSettings ?? 'profile'} onClose={() => setUserSettings(null)} onChanged={onMeChanged} onError={onError} /></OnceOpened>
+      <OnceOpened open={!!userSettings}><UserSettings opened={!!userSettings} tab={userSettings ?? 'profile'} workspaces={me.workspaces} onClose={() => setUserSettings(null)} onChanged={onMeChanged} onError={onError} /></OnceOpened>
       {me.user.role === 'admin' && <OnceOpened open={admin}><AdminPanel me={me.user} opened={admin} onClose={() => setAdmin(false)} onChanged={onMeChanged} onError={onError} /></OnceOpened>}
       <OnceOpened open={filesOpen}><WorkspaceFiles workspaceId={wid} opened={filesOpen} onClose={() => setFilesOpen(false)} me={me.user} pageId={pageId ?? null} canInsert={!!pageId} onOpenPage={(id) => open(id)} onError={onError} /></OnceOpened>
+      <OnceOpened open={clipsOpen}><WebClips workspaceId={wid} opened={clipsOpen} keywordRequest={clipKeywordReq} onClose={() => setClipsOpen(false)} onOpenPage={(id) => open(id)} onError={onError} /></OnceOpened>
       <Modal opened={graphOpen} onClose={() => setGraphOpen(false)} title="Workspace knowledge graph" size="min(1100px, 94vw)" fullScreen={phone} centered>
         <GraphPanel wid={wid} onOpenPage={openGraphTarget} />
       </Modal>

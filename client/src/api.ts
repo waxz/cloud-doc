@@ -332,6 +332,24 @@ export interface WorkspaceGraph {
   edges: GraphEdge[];
   truncated: boolean;
 }
+export interface WebClip {
+  id: string;
+  workspace_id: string;
+  project_id: string;
+  project_name: string;
+  page_id: string;
+  page_title: string;
+  kind: 'bookmark' | 'html';
+  title: string;
+  url: string;
+  file_url: string;
+  file_name: string;
+  keywords: string[];
+  note: string;
+  created_by: string | null;
+  created_at: number;
+  can_delete: boolean;
+}
 export interface Member {
   id: string;
   name: string;
@@ -577,6 +595,18 @@ export const api = {
     call<void>('PUT', `/api/workspaces/${wid}/storages`, { storageIds }),
   search: (wid: string, q: string, source: 'all' | 'pages' | 'comments' | 'titles' = 'all') =>
     call<SearchResult[]>('GET', `/api/workspaces/${wid}/search?q=${enc(q)}&source=${source}`),
+  workspaceClips: (wid: string, opts?: { q?: string; kind?: 'all' | 'bookmark' | 'html'; keyword?: string }) => {
+    const qs = new URLSearchParams();
+    if (opts?.q) qs.set('q', opts.q);
+    if (opts?.kind && opts.kind !== 'all') qs.set('kind', opts.kind);
+    if (opts?.keyword) qs.set('keyword', opts.keyword);
+    const suffix = qs.toString();
+    return call<{ clips: WebClip[]; keywords: { keyword: string; count: number }[] }>(
+      'GET',
+      `/api/workspaces/${wid}/clips${suffix ? `?${suffix}` : ''}`
+    );
+  },
+  deleteClip: (clipId: string) => call<void>('DELETE', `/api/clips/${enc(clipId)}`),
   graph: (wid: string) => call<WorkspaceGraph>('GET', `/api/workspaces/${wid}/graph`),
 
   /** The page tree. For a big workspace `partial` is true: only the top level plus the children of `open`, and the way down to `focus`. */
@@ -743,6 +773,15 @@ export const api = {
   downloadRemoteFile: (pageId: string, url: string, name?: string) =>
     call<FileInfo>('POST', `/api/pages/${pageId}/files/remote`, { url, ...(name ? { name } : {}) }),
   deleteFile: (fid: string, force = false) => call<void>('DELETE', `/api/files/${fid}${force ? '?force=1' : ''}`),
+  async updateFileHtml(fid: string, html: string): Promise<FileInfo> {
+    const res = await fetch(`/api/files/${enc(fid)}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'text/html; charset=utf-8' },
+      body: html,
+    });
+    if (!res.ok) throw new ApiError(res.status, ((await res.json().catch(() => ({}))) as { error?: string }).error ?? 'failed to update HTML');
+    return (await res.json()) as FileInfo;
+  },
   async upload(pageId: string, file: File): Promise<FileInfo> {
     const res = await fetch(`/api/pages/${pageId}/files`, {
       method: 'POST',

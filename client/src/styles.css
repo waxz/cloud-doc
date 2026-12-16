@@ -762,9 +762,82 @@ button.page-icon:hover { background: var(--hover); }
 /* The editor takes the page's background in both themes (BlockNote's dark editor colour differed from it). */
 .page .bn-container, .comment-editor .bn-container, .comment-reply-editor .bn-container { --bn-colors-editor-background: transparent; }
 
-/* The PDF viewer fills the page's width (BlockNote sizes a file block to its content otherwise). */
-.node-pdf .bn-file-block-content-wrapper, .node-pdf .bn-visual-media-wrapper, .node-pdf .pdf-reader { width: 100% !important; max-width: none !important; flex: 1 1 100%; }
+/* The PDF and HTML viewers fill the page's width (BlockNote sizes a file block to its content otherwise). */
+.node-pdf .bn-file-block-content-wrapper, .node-pdf .bn-visual-media-wrapper, .node-pdf .pdf-reader,
+.node-html .bn-file-block-content-wrapper, .node-html .bn-visual-media-wrapper, .node-html .html-reader { width: 100% !important; max-width: none !important; flex: 1 1 100%; }
 .pdf-reader { min-width: 0; }
+.html-frame-wrap { position: relative; width: 100%; overflow: auto; background: #ffffff; }
+.html-frame { display: block; width: 100%; height: 100%; border: 0; background: #ffffff; }
+.html-inspector-bar {
+  display: flex; flex-direction: column; gap: 6px; padding: 8px 12px;
+  border-bottom: 1px solid var(--line); background: var(--mantine-color-body);
+  font-family: var(--font-ui-sans); font-size: 12px;
+}
+.html-inspector-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.html-inspector-sel { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 200px; }
+.html-inspect-tag {
+  padding: 1px 6px; border-radius: 5px; font-size: 11.5px; font-weight: 600;
+  background: color-mix(in srgb, var(--accent) 14%, var(--mantine-color-body)); color: var(--accent);
+  white-space: nowrap;
+}
+.html-inspect-preview { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.html-inspect-hint { flex: 1 1 200px; color: var(--muted); }
+.html-inspector-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-left: auto; }
+.html-inspect-btn {
+  display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 9px;
+  border: 1px solid var(--btn-border); border-radius: 6px; background: var(--btn-bg);
+  color: var(--ink); font-size: 12px; font-weight: 500; cursor: pointer;
+}
+.html-inspect-btn:hover:not(:disabled) { background: var(--btn-bg-hover); border-color: var(--btn-border-hover); }
+.html-inspect-btn:disabled { opacity: .42; cursor: default; }
+.html-inspect-btn[aria-pressed="true"], .html-inspect-btn.is-primary {
+  background: var(--accent); border-color: var(--accent); color: #fff;
+}
+.html-inspect-btn.is-danger:not(:disabled) {
+  color: var(--mantine-color-red-6); border-color: color-mix(in srgb, var(--mantine-color-red-6) 35%, var(--line));
+}
+.html-inspect-btn.is-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--mantine-color-red-6) 10%, var(--mantine-color-body));
+}
+.html-inspector-breadcrumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.html-crumb-btn {
+  padding: 1px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--side);
+  color: var(--muted); font-size: 11px; cursor: pointer;
+}
+.html-crumb-btn:hover { color: var(--ink); border-color: var(--btn-border-hover); }
+.html-crumb-btn.is-current { color: var(--accent); border-color: var(--accent); font-weight: 600; }
+.html-inspect-msg { font-size: 11.5px; color: var(--accent); }
+.html-inspect-msg.is-error { color: var(--mantine-color-red-6); }
+.html-inspect-box {
+  position: absolute; pointer-events: none; z-index: 4; box-sizing: border-box;
+  border-radius: 2px;
+}
+.html-inspect-box.is-hover { border: 1.5px dashed #3b82f6; background: rgb(59 130 246 / 10%); }
+.html-inspect-box.is-selected { border: 2px solid #ef4444; background: rgb(239 68 68 / 12%); z-index: 5; }
+.html-inspect-badge {
+  position: absolute; top: -18px; left: 0; padding: 1px 5px; border-radius: 3px;
+  font: 600 10.5px/1.3 var(--font-ui-sans); color: #fff; white-space: nowrap;
+  background: #3b82f6;
+}
+.html-inspect-box.is-selected .html-inspect-badge { background: #ef4444; }
+.html-keyword-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 12px;
+  border-bottom: 1px solid var(--line); background: var(--mantine-color-body);
+}
+.html-keyword-chip {
+  display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
+  background: color-mix(in srgb, var(--accent) 10%, var(--mantine-color-body));
+  color: var(--accent); font-size: 11px; font-weight: 600; cursor: pointer; line-height: 1.5;
+}
+.html-keyword-chip:hover {
+  background: color-mix(in srgb, var(--accent) 18%, var(--mantine-color-body));
+  border-color: var(--accent);
+}
+::highlight(cloud-doc-keyword) {
+  color: var(--accent);
+  background-color: color-mix(in srgb, var(--accent) 11%, transparent);
+}
 
 /* How PDF.js lays out its text layer (its own stylesheet, which this viewer doesn't load): the size, squeeze and
    rotation of each piece of text come from variables it sets on the pieces. Without these the text, and so
@@ -815,12 +888,22 @@ button.page-icon:hover { background: var(--hover); }
 .pdf-pending-layer { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
 .pdf-pending-layer > div { position: absolute; background: rgb(37 99 235 / 28%); border-radius: 2px; }
 
-/* Only the text of a PDF can be selected, never the viewer as a whole: no selection of the block, no blue frame. */
-.pdf-reader { -webkit-user-select: none; user-select: none; }
+/* Only the text of a PDF or HTML page can be selected, never the viewer as a whole: no selection of the block, no blue frame. */
+.pdf-reader, .html-reader { -webkit-user-select: none; user-select: none; }
 .pdf-text-layer span { -webkit-user-select: text; user-select: text; }
 .pdf-reader ::selection { background: rgb(37 99 235 / 28%); }
-.ProseMirror-selectednode .pdf-reader, .ProseMirror-selectednode > .pdf-reader, .bn-block-content[data-content-type="pdf"].ProseMirror-selectednode > * { outline: none !important; box-shadow: none !important; }
-.ProseMirror-selectednode:has(.pdf-reader), .ProseMirror-selectednode:has(.pdf-reader) > * { outline: none !important; }
+.ProseMirror-selectednode .pdf-reader, .ProseMirror-selectednode > .pdf-reader, .bn-block-content[data-content-type="pdf"].ProseMirror-selectednode > *,
+.ProseMirror-selectednode .html-reader, .ProseMirror-selectednode > .html-reader, .bn-block-content[data-content-type="html"].ProseMirror-selectednode > * { outline: none !important; box-shadow: none !important; background-color: transparent; }
+.bn-block-content[data-content-type="pdf"].ProseMirror-selectednode > *::after,
+.bn-block-content[data-content-type="html"].ProseMirror-selectednode > *::after,
+.ProseMirror-selectednode > .bn-block-content[data-content-type="pdf"] > *::after,
+.ProseMirror-selectednode > .bn-block-content[data-content-type="html"] > *::after,
+.bn-block-content[data-content-type="pdf"] .ProseMirror-selectednode::after,
+.bn-block-content[data-content-type="html"] .ProseMirror-selectednode::after,
+.node-pdf.ProseMirror-selectednode::after,
+.node-html.ProseMirror-selectednode::after { display: none !important; content: none !important; background: none !important; box-shadow: none !important; }
+.ProseMirror-selectednode:has(.pdf-reader), .ProseMirror-selectednode:has(.pdf-reader) > *,
+.ProseMirror-selectednode:has(.html-reader), .ProseMirror-selectednode:has(.html-reader) > * { outline: none !important; box-shadow: none !important; }
 
 /* PDF viewer tools: zoom, fit, page jump. They stay under the page header while the PDF scrolls by. */
 .pdf-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

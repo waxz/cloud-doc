@@ -1,6 +1,6 @@
 import { BlockNoteSchema, createCodeBlockSpec, defaultBlockSpecs, defaultInlineContentSpecs } from '@blocknote/core';
 import { createReactBlockSpec, createReactInlineContentSpec, ResizableFileBlockWrapper } from '@blocknote/react';
-import { IconFileTypePdf, IconPhoto } from '@tabler/icons-react';
+import { IconFileTypePdf, IconPhoto, IconWorld } from '@tabler/icons-react';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
@@ -51,12 +51,100 @@ function PdfBlockView(props: { url: string; name: string; caption?: string; page
             });
           }}
         >
-          Open PDF Annotator
+          Open in Viewer
         </button>
       ) : null}
     </div>
   );
 }
+
+function HtmlBlockView(props: { url: string; name: string; caption?: string; sourceUrl?: string; keywords?: string; pageId?: string }) {
+  const ctx = useContext(ExtensionEditorContext);
+  const { url, name, caption, sourceUrl, keywords, pageId } = props;
+  const kwList = keywords ? keywords.split(/[,\s]+/).map((k) => k.replace(/^#+/, '').trim()).filter(Boolean) : [];
+  return (
+    <div className="ext-pdf-card" contentEditable={false}>
+      <div className="ext-pdf-card-left">
+        <IconWorld size={22} />
+        <div className="ext-pdf-card-meta">
+          <div className="ext-pdf-card-name">{name || 'Saved HTML Page'}</div>
+          {(caption || sourceUrl) ? <div className="ext-pdf-card-cap">{caption || sourceUrl}</div> : null}
+          {kwList.length > 0 && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
+              {kwList.map((kw) => (
+                <button
+                  key={kw}
+                  type="button"
+                  className="ext-btn ext-btn-secondary ext-btn-xs"
+                  onClick={() => {
+                    if (window.parent && window.parent !== window) {
+                      window.parent.postMessage({ type: 'filter-keyword', keyword: kw }, window.location.origin);
+                    } else {
+                      void openViewerTab({ tab: 'clips', keyword: kw, workspaceId: ctx.workspaceId });
+                    }
+                  }}
+                >
+                  #{kw}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+      {url ? (
+        <button
+          type="button"
+          className="ext-btn ext-btn-secondary ext-btn-xs"
+          onClick={() => {
+            void openViewerTab({
+              kind: 'html',
+              url,
+              name: name || 'page.html',
+              ...(sourceUrl ? { sourceUrl } : {}),
+              workspaceId: ctx.workspaceId,
+              projectId: ctx.projectId,
+              pageId: pageId || ctx.pageId,
+            });
+          }}
+        >
+          View HTML
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+export const htmlBlock = createReactBlockSpec(
+  {
+    type: 'html',
+    propSchema: {
+      name: { default: '' as const },
+      url: { default: '' as const },
+      caption: { default: '' as const },
+      sourceUrl: { default: '' as const },
+      keywords: { default: '' as const },
+      showPreview: { default: true },
+      previewWidth: { default: undefined, type: 'number' },
+      pageId: { default: '' as const },
+    },
+    content: 'none',
+    meta: { fileBlockAccept: ['text/html'] },
+  },
+  {
+    render: (props) => (
+      <ResizableFileBlockWrapper {...(props as any)} buttonIcon={<IconWorld size={24} />}>
+        <HtmlBlockView
+          url={props.block.props.url}
+          name={props.block.props.name}
+          caption={props.block.props.caption}
+          sourceUrl={props.block.props.sourceUrl}
+          keywords={props.block.props.keywords}
+          pageId={props.block.props.pageId}
+        />
+      </ResizableFileBlockWrapper>
+    ),
+  },
+);
 
 export const pdfBlock = createReactBlockSpec(
   {
@@ -295,6 +383,7 @@ export const extensionSchema = BlockNoteSchema.create({
     ...defaultBlockSpecs,
     codeBlock: editableCodeBlockSpec(),
     pdf: pdfBlock(),
+    html: htmlBlock(),
     latex: latexBlock(),
   },
   inlineContentSpecs: {

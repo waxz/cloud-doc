@@ -44,6 +44,14 @@ export async function getPrefs() {
     workspaceId: '',
     projectId: '',
     pageId: '',
+    defaultWorkspaceId: '',
+    pdfWorkspaceId: '',
+    pdfProjectId: '',
+    bookmarkWorkspaceId: '',
+    bookmarkProjectId: '',
+    bookmarkPageTitle: 'Bookmarks',
+    scrapeWorkspaceId: '',
+    scrapeProjectId: '',
     dark: false,
     ...(res[PREFS_KEY] || {}),
   };
@@ -155,7 +163,17 @@ export const api = {
 
   tree: (workspaceId) => request('GET', `/api/workspaces/${encodeURIComponent(workspaceId)}/tree`),
   workspaceFiles: (workspaceId) => request('GET', `/api/workspaces/${encodeURIComponent(workspaceId)}/files`),
-  workspacePdfNotes: (workspaceId) => request('GET', `/api/workspaces/${encodeURIComponent(workspaceId)}/pdf-notes`),
+  workspacePdfNotes: (workspaceId, { includeHtml = false } = {}) =>
+    request('GET', `/api/workspaces/${encodeURIComponent(workspaceId)}/pdf-notes${includeHtml ? '?includeHtml=1' : ''}`),
+  workspaceClips: (workspaceId, { q = '', kind = 'all', keyword = '' } = {}) => {
+    const qs = new URLSearchParams();
+    if (q) qs.set('q', q);
+    if (kind && kind !== 'all') qs.set('kind', kind);
+    if (keyword) qs.set('keyword', keyword);
+    const suffix = qs.toString();
+    return request('GET', `/api/workspaces/${encodeURIComponent(workspaceId)}/clips${suffix ? `?${suffix}` : ''}`);
+  },
+  deleteClip: (clipId) => request('DELETE', `/api/clips/${encodeURIComponent(clipId)}`),
   createPage: (projectId, title, parentId = null) =>
     request('POST', `/api/projects/${encodeURIComponent(projectId)}/pages`, { parentId, title }),
   page: (pageId) => request('GET', `/api/pages/${encodeURIComponent(pageId)}`),
@@ -202,12 +220,43 @@ export const api = {
       timeoutMs: 120_000,
     });
   },
+  uploadHtml: (pageId, filename, htmlText) => {
+    const bytes = new TextEncoder().encode(String(htmlText || ''));
+    return request('POST', `/api/pages/${encodeURIComponent(pageId)}/files`, bytes, {
+      headers: {
+        'content-type': 'text/html; charset=utf-8',
+        'x-filename': encodeURIComponent(filename || 'page.html'),
+      },
+      timeoutMs: 120_000,
+    });
+  },
   downloadRemotePdf: (pageId, url, name) =>
     request('POST', `/api/pages/${encodeURIComponent(pageId)}/files/remote`, { url, ...(name ? { name } : {}) }, { timeoutMs: 120_000 }),
   insertPdfBlock: (pageId, url, name, caption = '') =>
     request('POST', `/api/pages/${encodeURIComponent(pageId)}/blocks/pdf`, { url, name, caption }),
+  insertHtmlBlock: (pageId, url, name, sourceUrl = '', caption = '', keywords = [], title = '') =>
+    request('POST', `/api/pages/${encodeURIComponent(pageId)}/blocks/html`, {
+      url,
+      name,
+      sourceUrl,
+      caption,
+      ...(keywords?.length ? { keywords } : {}),
+      ...(title ? { title } : {}),
+    }),
+  insertBookmark: (pageId, { url, title, note = '', keywords = [] }) =>
+    request('POST', `/api/pages/${encodeURIComponent(pageId)}/blocks/bookmark`, {
+      url,
+      title,
+      note,
+      ...(keywords?.length ? { keywords } : {}),
+    }),
   deleteFile: (fileId) =>
     request('DELETE', `/api/files/${encodeURIComponent(fileId)}`),
+  updateFileHtml: (fileId, htmlText) =>
+    request('PUT', `/api/files/${encodeURIComponent(fileId)}`, new TextEncoder().encode(String(htmlText || '')), {
+      headers: { 'content-type': 'text/html; charset=utf-8' },
+      timeoutMs: 120_000,
+    }),
   async fetchFileBytes(filePathOrUrl) {
     const session = await getSession();
     if (!session?.serverUrl) throw new ApiError(401, 'Not signed in');
@@ -267,6 +316,16 @@ export function canonicalPdfUrl(rawUrl) {
   }
 }
 
+export function isHttpUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  try {
+    const u = new URL(rawUrl.trim());
+    return u.protocol === 'http:' || u.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 export function isPdfUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== 'string') return false;
   const trimmed = rawUrl.trim();
@@ -276,6 +335,22 @@ export function isPdfUrl(rawUrl) {
     if (u.protocol !== 'http:' && u.protocol !== 'https:' && u.protocol !== 'file:') return false;
     const p = safeDecodeURIComponent(u.pathname).toLowerCase();
     return p.endsWith('.pdf') || (p.includes('/api/files/') && p.includes('.pdf'));
+  } catch {
+    return false;
+  }
+}
+
+export function isHtmlUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.startsWith('chrome-extension://')) return false;
+  if (trimmed.startsWith('local:')) {
+    return /\.html?$/i.test(safeDecodeURIComponent(trimmed.slice(6)));
+  }
+  try {
+    const u = new URL(trimmed, 'http://local.invalid');
+    const p = safeDecodeURIComponent(u.pathname).toLowerCase();
+    return p.endsWith('.html') || p.endsWith('.htm');
   } catch {
     return false;
   }

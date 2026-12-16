@@ -788,6 +788,57 @@ export class PageRoom extends YServer<Env> {
         await this.reindex(true);
         return json({ inserted: true, url, name }, 201);
       }
+      if (request.method === 'POST' && path === '/insert-html') {
+        const body = await readJson<{ url?: unknown; name?: unknown; caption?: unknown; sourceUrl?: unknown; keywords?: unknown }>(request);
+        const url = str(body.url, 'url', 2000);
+        const name = str(body.name, 'name', 240);
+        const caption = typeof body.caption === 'string' ? body.caption.slice(0, 1000) : '';
+        const sourceUrl = typeof body.sourceUrl === 'string' ? body.sourceUrl.trim().slice(0, 2000) : '';
+        const keywords = Array.isArray(body.keywords)
+          ? body.keywords.filter((k): k is string => typeof k === 'string' && !!k.trim()).slice(0, 20)
+          : [];
+        if (this.isOversize()) throw new HttpError(413, 'this page is over its size limit and cannot be edited');
+        this.document.transact(() => {
+          const htmlEl = new Y.XmlElement('html');
+          htmlEl.setAttribute('url', url);
+          htmlEl.setAttribute('name', name);
+          htmlEl.setAttribute('caption', caption);
+          htmlEl.setAttribute('sourceUrl', sourceUrl);
+          if (keywords.length) htmlEl.setAttribute('keywords', keywords.join(', '));
+          htmlEl.setAttribute('showPreview', true as unknown as string);
+          htmlEl.setAttribute('pageId', this.name);
+          appendBlockToFragment(this.document.getXmlFragment(FRAGMENT), htmlEl);
+        });
+        await this.persist(true);
+        await this.reindex(true);
+        return json({ inserted: true, url, name, sourceUrl, keywords }, 201);
+      }
+      if (request.method === 'POST' && path === '/insert-bookmark') {
+        const body = await readJson<{ url?: unknown; title?: unknown; note?: unknown; keywords?: unknown }>(request);
+        const url = str(body.url, 'url', 2000);
+        const title = str(body.title, 'title', 300);
+        const note = typeof body.note === 'string' ? body.note.trim().slice(0, 1000) : '';
+        const keywords = Array.isArray(body.keywords)
+          ? body.keywords.filter((k): k is string => typeof k === 'string' && !!k.trim()).slice(0, 20)
+          : [];
+        if (this.isOversize()) throw new HttpError(413, 'this page is over its size limit and cannot be edited');
+        let host = '';
+        try { host = new URL(url).hostname; } catch { /* ignore */ }
+        const dateStr = new Date().toISOString().slice(0, 10);
+        const tagStr = keywords.map((k) => `#${k}`).join(' ');
+        const suffix = [host && host !== title ? host : '', dateStr, tagStr, note].filter(Boolean).join(' · ');
+        this.document.transact(() => {
+          const item = new Y.XmlElement('bulletListItem');
+          const text = new Y.XmlText();
+          text.insert(0, title, { link: { href: url } });
+          if (suffix) text.insert(title.length, ` — ${suffix}`, { link: null } as Record<string, unknown>);
+          item.insert(0, [text]);
+          appendBlockToFragment(this.document.getXmlFragment(FRAGMENT), item);
+        });
+        await this.persist(true);
+        await this.reindex(true);
+        return json({ inserted: true, url, title, keywords }, 201);
+      }
       const body = (await request.json().catch(() => ({}))) as {
         by?: string;
         userId?: string;
@@ -914,7 +965,7 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(bin);
 }
 
-const PRESERVED_BLOCK_TAGS = new Set(['pdf', 'image', 'video', 'audio', 'file', 'table']);
+const PRESERVED_BLOCK_TAGS = new Set(['pdf', 'html', 'image', 'video', 'audio', 'file', 'table']);
 
 function hasPreservedBlock(node: Y.XmlElement | Y.XmlText): boolean {
   if (!(node instanceof Y.XmlElement)) return false;

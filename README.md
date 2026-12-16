@@ -166,15 +166,15 @@ A phone-first layout (slide-out page tree, bottom-sheet panels), hideable sideba
 
 | | |
 | --- | --- |
-| **Editing** | Real-time collaboration with live cursors · block editor · tables (with inline LaTeX, images, and lists inside cells), code blocks with Shiki syntax highlighting & language picker, LaTeX · inline PDFs with zoom, fit, and page-jump tools (and highlights drawn on them), images, video, audio · undo/redo of your own changes · Markdown edit modal · `Ctrl+S` versions · outline and reading time |
-| **Comments** | Shared notes anchored to selected passages & images · highlights (4 shapes, 7 colours) in page order and a page-level discussion by thread · **Hide comments & highlights** toggle (`Notes on / Notes off`) · nested replies, resolve, search · rich text with links, tables and images · unique `@member (email)` mentions and `#tags` filters · links that jump to the exact highlighted occurrence |
-| **Chrome Extension** | Manifest V3 **Cloud Doc PDF Notes** extension (`extension/`): open local, web, or Cloud Doc PDFs with outline navigation & clickable table-of-contents links, highlight in 7 colours × 4 shapes synced via SHA-256 fingerprint, resume cached reading progress, manage PDF-note sessions, and edit full Cloud Doc pages in a floating pop-up BlockNote editor with **Cite in Note** |
-| **Files** | Workspace-level files shared between pages · save remote image/PDF URLs to storage · usage tracking · warnings before deleting something in use · delete-with-the-page choice |
-| **Layout** | Editorial serif typography by default · **Workspace appearance settings** (font, margin width, banner, and background tone) synced across members and shares · **Reading settings** (typeface, text size, line spacing) · Article layout · drag blocks side by side into columns, drag to resize · picture sizes · steady zero-shift center column |
+| **Editing** | Real-time collaboration with live cursors · block editor · tables (with inline LaTeX, images, and lists inside cells), code blocks with Shiki syntax highlighting & language picker, LaTeX · inline PDFs and sandboxed HTML snapshots with zoom, highlights/notes, clickable `#keywords`, and an HTML element inspector/cleaner, images, video, audio · undo/redo of your own changes · Markdown edit modal · `Ctrl+S` versions · outline and reading time |
+| **Comments** | Shared notes anchored to selected passages, PDFs, HTML snapshots & images · highlights (4 shapes, 7 colours) in page order and a page-level discussion by thread · **Hide comments & highlights** toggle (`Notes on / Notes off`) · nested replies, resolve, search · rich text with links, tables and images · unique `@member (email)` mentions and `#tags` filters · links that jump to the exact highlighted occurrence |
+| **Chrome Extension** | Manifest V3 **Cloud Doc Notes & Clipper** extension (`extension/`): Overview nav bar & dashboard, PDF and clipped HTML viewers with outlines & clickable `#keywords`, highlights in 7 colours × 4 shapes synced bi-directionally, HTML element inspector/cleaner, URL bookmarking & full-page HTML scraping with per-feature browser storage settings, PDF/HTML Notes Manager, and floating pop-up BlockNote editor with **Cite in Note** |
+| **Files** | Workspace-level files shared between pages · save remote image/PDF URLs & scraped HTML clips to storage · usage tracking · warnings before deleting something in use · delete-with-the-page choice |
+| **Layout** | Editorial serif typography by default · browser-local default workspace preference · **Workspace appearance settings** (font, margin width, banner, and background tone) synced across members and shares · **Reading settings** (typeface, text size, line spacing) · Article layout · drag blocks side by side into columns, drag to resize · picture sizes · steady zero-shift center column |
 | **Structure** | Workspaces → projects → nested pages · collapsible projects · drag and drop · copy/move subtrees across projects and workspaces · emoji icons · favorites · `[./note.md]` article citations · interactive workspace **Knowledge graph** · roles per project (viewer, commenter, editor, admin) · **read-only projects** |
 | **Sharing** | Share links for **pages**, **projects**, or **workspaces** (view, comment, or edit, with optional expiry) · **document-level permissions** (*Inherit*, *No access*, *View*, *Comment*, *Edit*) honored across all share links · collapsible left page-tree panel on shared views |
 | **History** | Automatic and named versions, preview and restore, kept in your storage |
-| **Search** | Accent-insensitive prefix search with in-context matches that jump to the spot · or an instant filter by page title |
+| **Search** | Accent-insensitive prefix search across pages, notes, bookmarks, and scraped HTML with clickable `#keyword` filters and in-context matches that jump to the spot · or an instant filter by page title |
 | **Scale** | Only the first 100 KB of a page is indexed for search · pages are saved by appending small updates, merged now and then · a big sidebar loads one level at a time · limits on page size, comments, pages and files |
 | **Storage** | Per-workspace WebDAV or Cloudflare R2 S3-compatible storage · shared storages with per-user limits · **per-workspace storage and page limits** · move, back up and restore a workspace · encrypted credentials |
 | **Admin** | Accounts and registration links · single-use **password recovery links** in user management · shared storages · per-user usage, request rate and errors · **open registration switch for a playground** with limits, request limits and an account cap · contact email on the sign-in page |
@@ -207,7 +207,7 @@ The full tour is in **[docs/FEATURES.md](docs/FEATURES.md)**.
 | **Comments** | | |
 | Comments and replies, resolve | ✅ | ✅ |
 | Coloured highlights in four shapes, with a short preview in the margin & hide toggle | ✅ | ➖ |
-| Image annotations & PDF highlights | ✅ | ➖ |
+| Image annotations, PDF & HTML highlights | ✅ | ➖ |
 | `@member` / `#tag` as clickable filters | ✅ | ➖ |
 | **Files and storage** | | |
 | File attachments & remote URL import | ✅ | ✅ |
@@ -255,7 +255,7 @@ Optional, but worth doing once: set a `RECOVERY_SECRET` (16+ characters) in the 
 
 Run it locally as a Worker with `npm run dev`, or as Cloudflare Pages with `npm run dev:pages` (standalone) / `npm run dev:pages -- --attach` (shared live state with `npm run dev`) ([developer guide](docs/DEVELOPMENT.md)).
 
-### Chrome Extension (`Cloud Doc PDF Notes`)
+### Chrome Extension (`Cloud Doc Notes & Clipper`)
 
 Build the extension assets and load the unpacked extension from `extension/` ([extension/README.md](extension/README.md)):
 
@@ -263,7 +263,7 @@ Build the extension assets and load the unpacked extension from `extension/` ([e
 npm run build:extension
 ```
 
-Then open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select `extension/`. Sign in to your Cloud Doc Worker URL to annotate browser/local/Cloud Doc PDFs, edit notes in the pop-up BlockNote editor, and sync highlights, reading progress, and attachments back to your workspace pages.
+Then open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select `extension/`. Sign in to your Cloud Doc Worker URL to open and annotate browser/local/Cloud Doc PDFs and HTML pages, clean unwanted HTML elements with the inspector, save URL bookmarks and full-page HTML clips with `#keyword` tags, browse & search clips from the **Overview** dashboard, and sync highlights, reading progress, and notes bi-directionally with your workspace pages.
 
 
 ## Roadmap
@@ -285,7 +285,8 @@ Cloud Doc is young. What's done, and what comes next, roughly in order.
 - [x] Editorial serif UI & Medium-style reader polish, **Hide comments & highlights** mode, zero-shift comment column, and per-document **Workspace appearance** settings (font, margin, banner, background)
 - [x] **Project & workspace share links** with document-level public permissions and collapsible sidebar in shared views
 - [x] Knowledge graph, `[./note.md]` citations, image highlights, copying/moving subtrees across workspaces, R2 storage support, and admin-issued password recovery links
-- [x] **Chrome Extension (`Cloud Doc PDF Notes`)**: token auth, PDF annotator with WASM/CMap rendering, clickable TOC links & Outline tab, SHA-256 fingerprinting, local Blob cache, PDF-Notes Manager, upload check/attach, and floating pop-up BlockNote editor with comment citations
+- [x] **Chrome Extension (`Cloud Doc Notes & Clipper`)**: token auth, Overview navigation bar, PDF & HTML viewers with highlights/notes and HTML element inspector, clickable outlines, URL bookmarking & full-page HTML scraping with `#keyword` tags, per-feature browser storage defaults, SHA-256 fingerprinting, local Blob cache, bi-directional sync, and floating pop-up BlockNote editor with comment citations
+- [x] **Server HTML Clips & Inspector**: safe sandboxed HTML snapshot rendering (`HtmlReader`), highlights & anchored notes, clickable `#keyword` search/filter in Clips & Search, browser-local default workspace preference, and inline DOM element inspector/cleaner (`Remove`, `Keep only`, `Undo`, `Save HTML`)
 
 **Next**
 - [ ] **Trash**: restore deleted pages (deleting is permanent today)

@@ -8,6 +8,7 @@ export const AdminPanel = lazy(() => import('./AdminPanel').then((m) => ({ defau
 export const WorkspaceSettings = lazy(() => import('./Settings').then((m) => ({ default: m.WorkspaceSettings })));
 export const ProjectSettings = lazy(() => import('./Settings').then((m) => ({ default: m.ProjectSettings })));
 export const WorkspaceFiles = lazy(() => import('./WorkspaceFiles').then((m) => ({ default: m.WorkspaceFiles })));
+export const WebClips = lazy(() => import('./WebClips').then((m) => ({ default: m.WebClips })));
 export const UserSettings = lazy(() => import('./UserSettings').then((m) => ({ default: m.UserSettings })));
 
 // (The editor's code is deliberately not fetched ahead of time with a second import(): an old Safari that fails to run the

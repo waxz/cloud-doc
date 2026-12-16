@@ -477,7 +477,7 @@ function App() {
           await api.me();
           const fresh = (await getSession()) as ExtensionSession | null;
           setSession(fresh);
-          const wid = qs.get('workspaceId') || prefs.workspaceId || fresh?.workspaces?.[0]?.id || '';
+          const wid = qs.get('workspaceId') || prefs.pdfWorkspaceId || prefs.defaultWorkspaceId || prefs.workspaceId || fresh?.workspaces?.[0]?.id || '';
           setWorkspaceId(wid);
         } catch {
           setSession(s);
@@ -497,7 +497,8 @@ function App() {
       };
       setTree(nextTree);
 
-      let nextPid = preferredProjectId || prefs.projectId || nextTree.projects[0]?.id || '';
+      const pdfProj = wid === prefs.pdfWorkspaceId ? prefs.pdfProjectId : '';
+      let nextPid = preferredProjectId || pdfProj || prefs.projectId || nextTree.projects[0]?.id || '';
       const targetPage = preferredPageId || prefs.pageId || '';
       if (targetPage) {
         for (const [pid, list] of Object.entries(nextTree.pages)) {
@@ -754,7 +755,7 @@ function App() {
           ) : !session?.token ? (
             <div className="ext-empty-card">
               <strong>Sign in to Cloud Doc</strong>
-              <span>Open the Cloud Doc PDF Viewer or extension popup to sign in to your server first.</span>
+              <span>Open the Cloud Doc Viewer or extension popup to sign in to your server first.</span>
               <button type="button" className="ext-btn ext-btn-primary" onClick={() => void openViewerTab({})}>
                 Open Cloud Doc Viewer
               </button>

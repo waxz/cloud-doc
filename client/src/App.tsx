@@ -7,7 +7,7 @@ import { AuthScreen } from './AuthScreen';
 import { href, navigate, useRoute } from './route';
 import { SharedView } from './SharedView';
 import { Shell } from './Shell';
-import { errorText } from './util';
+import { errorText, getBrowserDefaultWorkspace } from './util';
 
 export function App() {
   const route = useRoute();
@@ -59,9 +59,12 @@ export function App() {
     if (me && (route.name === 'register' || route.name === 'recover' || route.name === 'admin-register')) navigate('/', true);
   }, [me, route.name]);
 
-  // Home (or a workspace you're not in): go to your first workspace, if any.
+  // Home (or a workspace you're not in): go to your browser default workspace (if set) or first workspace.
   const known = route.name === 'workspace' && !!me?.workspaces.some((w) => w.id === route.wid);
-  const firstId = me?.workspaces[0]?.id;
+  const browserDefaultWid = getBrowserDefaultWorkspace();
+  const firstId = (browserDefaultWid && me?.workspaces.some((w) => w.id === browserDefaultWid))
+    ? browserDefaultWid
+    : me?.workspaces[0]?.id;
   // A workspace address we don't know yet (just created, or just joined): reload the list once before deciding it isn't there.
   const refreshedFor = useRef('');
   useEffect(() => {

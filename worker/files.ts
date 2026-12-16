@@ -1,4 +1,4 @@
-import { pageAccess, requirePage, requireProject, requireWorkspace, SHARE_COOKIE, visibleProjects, workspaceRole, type WorkspaceRole } from './access.js';
+import { atLeast, pageAccess, requirePage, requireProject, requireWorkspace, SHARE_COOKIE, visibleProjects, workspaceRole, type WorkspaceRole } from './access.js';
 import { requireUser, type User } from './auth.js';
 import type { Env } from './env.js';
 import { getCookie, HttpError, json, newId, noContent, readJson, str } from './http.js';
@@ -104,6 +104,28 @@ async function canManage(
   return f.owner_id === u.id || role === 'owner' || role === 'admin';
 }
 
+/** Who may edit an HTML file in place: its manager, or an editor on a page referencing it. */
+async function canEditFile(req: Request, env: Env, u: User, f: FileRow): Promise<boolean> {
+  if (await canManage(env, u, f)) return true;
+  if (f.page_id) {
+    const access = await pageAccess(req, env, u, f.page_id);
+    if (access && !access.viaShare && atLeast(access.role, 'editor')) return true;
+  }
+  const ref = await env.DB.prepare(
+    `SELECT 1 FROM file_refs fr
+     JOIN pages p ON p.id = fr.page_id
+     JOIN projects pr ON pr.id = p.project_id
+     JOIN workspace_members wm ON wm.workspace_id = pr.workspace_id AND wm.user_id = ?2
+     LEFT JOIN project_members pm ON pm.project_id = pr.id AND pm.user_id = ?2
+     WHERE fr.file_id = ?1
+       AND (wm.role IN ('owner', 'admin') OR COALESCE(pm.role, pr.default_role) IN ('editor', 'admin'))
+     LIMIT 1`
+  )
+    .bind(f.id, u.id)
+    .first();
+  return !!ref;
+}
+
 // ---------- upload, list, download ----------
 
 const EXT_FOR_MIME: Record<string, string> = {
@@ -117,6 +139,7 @@ const EXT_FOR_MIME: Record<string, string> = {
   'video/webm': '.webm',
   'audio/mpeg': '.mp3',
   'audio/wav': '.wav',
+  'text/html': '.html',
 };
 
 const MIME_FOR_EXT: Record<string, string> = {
@@ -131,6 +154,8 @@ const MIME_FOR_EXT: Record<string, string> = {
   '.webm': 'video/webm',
   '.mp3': 'audio/mpeg',
   '.wav': 'audio/wav',
+  '.html': 'text/html',
+  '.htm': 'text/html',
 };
 
 function safeDecode(s: string): string {
@@ -259,6 +284,40 @@ export async function uploadFile(req: Request, env: Env, u: User | null, id: str
   return json(saved, 201);
 }
 
+/** Updates an existing saved HTML file in storage after element inspection/cleanup. */
+export async function updateFileHtml(req: Request, env: Env, u: User | null, fid: string): Promise<Response> {
+  const user = requireUser(u);
+  const f = await loadFile(env, fid);
+  if (!(await canRead(req, env, user, f))) throw new HttpError(404, 'no such file');
+  if (!(await canEditFile(req, env, user, f))) {
+    throw new HttpError(403, 'only editors or admins can modify this HTML file');
+  }
+  const isHtml = f.mime.toLowerCase().startsWith('text/html') || /\.html?$/i.test(f.name);
+  if (!isHtml) throw new HttpError(400, 'only HTML files can be updated via the HTML inspector');
+  const storage = await storageById(env, f.storage_id);
+  if (!storage) throw new HttpError(410, 'the storage holding this file was removed');
+
+  const cap = await maxFileBytes(env);
+  const bytes = await readBoundedBytes(req.body, cap ?? MAX_REMOTE_BYTES_DEFAULT);
+  if (!bytes.byteLength) throw new HttpError(400, 'HTML content cannot be empty');
+  const delta = bytes.byteLength - f.size;
+  if (delta > 0) {
+    await checkQuota(env, storage, user.id, f.workspace_id, delta);
+    await checkWorkspaceQuota(env, f.workspace_id, delta);
+  }
+  await storageClient(env, storage).put(f.key, bytes as unknown as BodyInit, 'text/html', String(bytes.byteLength));
+  await env.DB.prepare('UPDATE files SET size = ? WHERE id = ?').bind(bytes.byteLength, f.id).run();
+
+  const { results: refs } = await env.DB.prepare('SELECT page_id FROM file_refs WHERE file_id = ?')
+    .bind(f.id)
+    .all<{ page_id: string }>();
+  const touched = new Set<string>(refs.map((r) => r.page_id));
+  if (f.page_id) touched.add(f.page_id);
+  for (const pid of touched) await tellRoom(env, pid, '/notify', { type: 'files' }).catch(() => undefined);
+  await syncWorkspaceManifest(env, f.workspace_id).catch(() => undefined);
+  return json(publicFile({ ...f, size: bytes.byteLength }));
+}
+
 /** Downloads a remote file/PDF/image URL into this workspace's storage and attaches it to the page. */
 export async function downloadRemoteFile(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
   const user = requireUser(u);
@@ -356,8 +415,9 @@ export async function downloadFile(req: Request, env: Env, u: User | null, fid: 
   headers.set('content-disposition', `${safeInline && !forceDownload ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(f.name)}`);
   headers.set('x-content-type-options', 'nosniff');
   headers.set('content-security-policy', "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'");
-  // Ids are unique per upload, so the content never changes.
-  headers.set('cache-control', 'private, max-age=31536000, immutable');
+  // HTML files may be cleaned in place via the inspector, so avoid immutable caching for them.
+  const isHtmlFile = f.mime.toLowerCase().startsWith('text/html') || /\.html?$/i.test(f.name);
+  headers.set('cache-control', isHtmlFile ? 'private, no-cache' : 'private, max-age=31536000, immutable');
   return new Response(res.body, { status: res.status, headers });
 }
 
@@ -435,8 +495,28 @@ async function removeFiles(env: Env, files: FileRow[]): Promise<void> {
     workspaces.add(f.workspace_id);
   }
   await env.DB.prepare('DELETE FROM files WHERE id IN (SELECT value FROM json_each(?))').bind(idsJson).run();
+  for (const fid of fileIds) {
+    await env.DB.prepare("DELETE FROM web_clips WHERE kind = 'html' AND (instr(file_url, ?) > 0 OR file_url = ?)")
+      .bind(`/api/files/${fid}/`, `/api/files/${fid}`)
+      .run();
+  }
   for (const pid of touched) await tellRoom(env, pid, '/notify', { type: 'files' }).catch(() => undefined);
   for (const wid of workspaces) await syncWorkspaceManifest(env, wid).catch(() => undefined);
+}
+
+/** Deletes a single file (and its web_clips) if no other page outside `exceptPageId` uses it. */
+export async function removeUnsharedFile(env: Env, user: User, fid: string, exceptPageId?: string): Promise<void> {
+  const row = await env.DB.prepare(`SELECT ${FILE_COLS} FROM files f WHERE f.id = ?`).bind(fid).first<FileRow>();
+  if (!row || !(await canManage(env, user, row))) return;
+  const { results } = await env.DB.prepare(
+    exceptPageId
+      ? 'SELECT page_id FROM file_refs WHERE file_id = ?1 AND page_id != ?2 LIMIT 1'
+      : 'SELECT page_id FROM file_refs WHERE file_id = ?1 LIMIT 1'
+  )
+    .bind(...(exceptPageId ? [fid, exceptPageId] : [fid]))
+    .all<{ page_id: string }>();
+  if (results.length > 0) return;
+  await removeFiles(env, [row]);
 }
 
 /** Deletes a file. One that pages still use needs `?force=1`, and the answer lists them so the caller can warn. */
@@ -557,6 +637,16 @@ export async function syncFileRefs(env: Env, pageId: string, ids: string[]): Pro
          AND f.workspace_id = (SELECT pr.workspace_id FROM pages p JOIN projects pr ON pr.id = p.project_id WHERE p.id = ?1)`
     ).bind(pageId, json_ids),
   ]);
+  const { results: htmlClips } = await env.DB.prepare("SELECT id, file_url FROM web_clips WHERE page_id = ? AND kind = 'html'")
+    .bind(pageId)
+    .all<{ id: string; file_url: string }>();
+  const idSet = new Set(ids.map((x) => x.toLowerCase()));
+  for (const hc of htmlClips) {
+    const fid = /\/api\/files\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/|$)/i.exec(hc.file_url)?.[1]?.toLowerCase();
+    if (fid && !idSet.has(fid)) {
+      await env.DB.prepare('DELETE FROM web_clips WHERE id = ?').bind(hc.id).run();
+    }
+  }
 }
 
 /**
