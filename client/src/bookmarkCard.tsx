@@ -87,6 +87,12 @@ export function BookmarkCardView({ props, editable, onUpdate, onKeywordClick }: 
     if (!editable && editing) setEditing(false);
   }, [editable, editing]);
 
+  useEffect(() => {
+    if (!editing) return;
+    document.body.classList.add('is-editing-bookmark');
+    return () => document.body.classList.remove('is-editing-bookmark');
+  }, [editing]);
+
   const startEdit = () => {
     setDraftTitle(props.title);
     setDraftUrl(props.url);
@@ -123,6 +129,7 @@ export function BookmarkCardView({ props, editable, onUpdate, onKeywordClick }: 
       className={`bookmark-card${editing ? ' is-editing' : ''}`}
       contentEditable={false}
       onMouseDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
     >
       <div className="bookmark-card-callout-head">
         <div className="bookmark-card-badges">

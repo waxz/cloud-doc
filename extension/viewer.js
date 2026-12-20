@@ -521,7 +521,7 @@ function timeAgo(ts) {
 
 /** Matches Cloud Doc's `cleanRects` in client/src/blocks.tsx for 1:1 coordinate parity. */
 function cleanRects(rects) {
-  const boxes = rects.filter((r) => r.length === 4 && r[2] > 0.002 && r[3] > 0.002 && r[3] < 0.06 && r[2] < 0.98);
+  const boxes = rects.filter((r) => r.length === 4 && r[2] > 0.002 && r[3] > 0.002 && r[3] < 0.35 && r[2] < 0.98);
   const inside = (a, b) =>
     b[0] >= a[0] - 0.002 &&
     b[1] >= a[1] - 0.002 &&

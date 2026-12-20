@@ -781,6 +781,7 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
   });
   const meta = doc.getMap<string>('meta');
   const [title, setTitle] = useState('');
+  const titleRef = useRef<HTMLTextAreaElement>(null);
   const [icon, setIcon] = useState('');
   // How the page is typeset ('article': a serif reading layout), kept in the document so everyone sees it.
   const [layout, setLayout] = useState('');
@@ -796,6 +797,24 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
   const [selectedMemberId, setSelectedMemberId] = useState<number | null>(null);
   const [overflowOpen, setOverflowOpen] = useState(false);
   const [viewMode, setViewMode] = useState<'edit' | 'markdown' | 'read'>(() => (takeCreatedPageForEdit(pageId) ? 'edit' : 'read'));
+
+  useEffect(() => {
+    const el = titleRef.current;
+    if (!el) return;
+    const resize = () => {
+      el.style.height = 'auto';
+      el.style.height = `${el.scrollHeight}px`;
+    };
+    resize();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
+    ro?.observe(el);
+    window.addEventListener('orientationchange', resize);
+    void document.fonts?.ready?.then(resize);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('orientationchange', resize);
+    };
+  }, [title, viewMode, layout]);
   const [markdownOpen, setMarkdownOpen] = useState(false);
   const [markdownDraft, setMarkdownDraft] = useState('');
   const [markdownTab, setMarkdownTab] = useState<'edit' | 'preview'>('edit');
@@ -2357,7 +2376,7 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
       {workspaceStyle?.banner && workspaceStyle.banner !== 'none' && (
         <div className={`ws-banner ws-banner-${workspaceStyle.banner}`} aria-hidden="true" />
       )}
-      <Group justify="space-between" className="page-bar" wrap="nowrap" gap="xs">
+      <Group justify="space-between" className="page-bar" wrap={phone ? 'wrap' : 'nowrap'} gap="xs">
         <span className={`live-pill${!synced ? ' is-connecting' : editable ? ' is-editing' : !guest ? ' is-reading' : ''}`}>
           <span className="live-dot" aria-hidden="true" />
           <span className="live-pill-text">
@@ -2601,6 +2620,7 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
       <div className="title-row">
         <IconPicker icon={icon} editable={editable} onPick={(i) => (i ? meta.set('icon', i) : meta.delete('icon'))} />
         <textarea
+          ref={titleRef}
           className="title"
           placeholder="Untitled"
           rows={1}
@@ -2612,9 +2632,6 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
               e.preventDefault();
               editor.focus();
             }
-          }}
-          ref={(el) => {
-            if (el) (el.style.height = 'auto'), (el.style.height = `${el.scrollHeight}px`);
           }}
         />
       </div>

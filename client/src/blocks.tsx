@@ -5,6 +5,7 @@ import { IconArrowAutofitHeight, IconArrowAutofitWidth, IconChevronDown, IconChe
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { api, type Comment } from './api';
 import { createBookmarkBlockSpec } from './bookmarkCard';
 import { collectHtmlMediaUrls, fixHtmlBaseAndUrls, fixHtmlDocumentInPlace, rewriteHtmlResourceUrls } from './htmlMedia';
@@ -88,7 +89,7 @@ export const COMMENT_COLORS = [
  * drop any that merely contain others, and join neighbours on the same line.
  */
 export function cleanRects(rects: number[][]): number[][] {
-  const boxes = rects.filter((r) => r.length === 4 && r[2]! > 0.002 && r[3]! > 0.002 && r[3]! < 0.06 && r[2]! < 0.98);
+  const boxes = rects.filter((r) => r.length === 4 && r[2]! > 0.002 && r[3]! > 0.002 && r[3]! < 0.35 && r[2]! < 0.98);
   const inside = (a: number[], b: number[]) => b[0]! >= a[0]! - 0.002 && b[1]! >= a[1]! - 0.002 && b[0]! + b[2]! <= a[0]! + a[2]! + 0.002 && b[1]! + b[3]! <= a[1]! + a[3]! + 0.002;
   const lines = boxes.filter((a, i) => !boxes.some((b, j) => i !== j && inside(a, b) && (b[2]! * b[3]!) < (a[2]! * a[3]!) * 0.7));
   lines.sort((a, b) => a[1]! - b[1]! || a[0]! - b[0]!);
@@ -181,16 +182,26 @@ function SelectionHighlightToolbar({
   useLayoutEffect(() => {
     const el = toolbarRef.current;
     if (!el) return;
-    const w = el.offsetWidth;
-    const h = el.offsetHeight;
     const margin = 8;
-    const left = Math.min(Math.max(x, w / 2 + margin), window.innerWidth - w / 2 - margin);
+    const vw = window.visualViewport?.width ?? window.innerWidth;
+    const vh = window.visualViewport?.height ?? window.innerHeight;
+    const w = Math.min(el.offsetWidth, vw - 2 * margin);
+    const left = Math.min(Math.max(x, w / 2 + margin), vw - w / 2 - margin);
     el.style.left = `${left}px`;
-    const above = y - h - margin >= margin;
-    el.style.top = `${above ? y : (bottom ?? y) + h + 2 * margin}px`;
+    // Re-measure height after clamping left/width in case flex-wrap changed the toolbar height on narrow phones.
+    const h = el.offsetHeight;
+    const isCoarse = typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches;
+    const belowTop = (bottom ?? y) + h + 2 * margin;
+    const aboveFits = y - h - margin >= margin;
+    const belowFits = belowTop <= vh - margin;
+    // On touch devices (especially iOS Safari), prefer placing below the selection to stay clear of the native Copy menu.
+    const placeBelow = isCoarse ? (belowFits || !aboveFits) : !aboveFits;
+    const rawTop = placeBelow ? belowTop : y;
+    const clampedTop = Math.min(Math.max(rawTop, h + margin + 8), vh - margin);
+    el.style.top = `${clampedTop}px`;
   }, [x, y, bottom]);
 
-  return (
+  const toolbar = (
     <div ref={toolbarRef} className="pdf-comment-button" style={{ left: x, top: y }}>
       <div className="selection-shape-buttons" role="toolbar" aria-label="Highlight shape">
         {HIGHLIGHT_SHAPES.map((s) => (
@@ -233,6 +244,8 @@ function SelectionHighlightToolbar({
       </button>
     </div>
   );
+  // Render via portal so overflow: clip and scrolling transformed ancestors never clip or misplace the toolbar on iOS Safari.
+  return typeof document !== 'undefined' ? createPortal(toolbar, document.body) : toolbar;
 }
 
 function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentable }: { url: string; name: string; pageId: string; commentable: boolean }) {
@@ -447,13 +460,14 @@ function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentab
     container.addEventListener('mousedown', down);
     document.addEventListener('mouseup', up);
     window.addEventListener('blur', up);
-    window.addEventListener('selectionchange', guard, true);
+    // selectionchange fires on document (and does not bubble to window in Safari/WebKit).
+    document.addEventListener('selectionchange', guard, true);
     return () => {
       container.removeEventListener('click', click);
       container.removeEventListener('mousedown', down);
       document.removeEventListener('mouseup', up);
       window.removeEventListener('blur', up);
-      window.removeEventListener('selectionchange', guard, true);
+      document.removeEventListener('selectionchange', guard, true);
     };
   }, [url]);
 
@@ -461,7 +475,12 @@ function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentab
     if (!doc || !root.current || width < 80) return;
     let cancelled = false;
     const container = root.current;
-    const dpr = window.devicePixelRatio || 1;
+    const isCoarse = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches || window.matchMedia?.('(max-width: 48em)').matches);
+    // Cap backing-store DPR and pixels so iOS Safari does not hit its canvas memory limit and kill the tab.
+    const baseDpr = Math.min(window.devicePixelRatio || 1, isCoarse ? 1.5 : 2);
+    const maxCanvasPixels = isCoarse ? 4_000_000 : 16_000_000;
+    const renderRecycleDistance = isCoarse ? 4 : 12;
+    let observer: IntersectionObserver | null = null;
     // Drawing again starts with one page, which would shrink the document and make the browser pull the scroll position
     // back to the new end. So: hold the height while drawing, and afterwards put the same spot of the same page back under
     // the same line of the window.
@@ -483,9 +502,36 @@ function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentab
         scroller.scrollTop += r.top + a.fraction * r.height - line;
       }
     };
+    const renderTasks = new Map<number, { cancel: () => void }>();
+    const rendered = new Set<number>();
+    const visiblePages = new Set<number>();
+
+    const recycleDistantCanvases = () => {
+      if (!isCoarse || !visiblePages.size) return;
+      const activeList = [...visiblePages];
+      const minVis = Math.min(...activeList);
+      const maxVis = Math.max(...activeList);
+      for (const pageNum of [...rendered]) {
+        if (pageNum < minVis - renderRecycleDistance || pageNum > maxVis + renderRecycleDistance) {
+          const pageEl = container.querySelector<HTMLElement>(`.pdf-page[data-page="${pageNum}"]`);
+          const canvas = pageEl?.querySelector('canvas');
+          if (canvas) {
+            canvas.width = 0;
+            canvas.height = 0;
+          }
+          renderTasks.get(pageNum)?.cancel();
+          renderTasks.delete(pageNum);
+          rendered.delete(pageNum);
+        }
+      }
+    };
+
     (async () => {
+      const pdfjsLib = await loadPdfjs();
+      if (cancelled) return;
       const fresh = document.createDocumentFragment();
       setPageCount(doc.numPages);
+      const pageMeta: { number: number; el: HTMLElement; canvas: HTMLCanvasElement; text: HTMLElement; viewport: ReturnType<Awaited<ReturnType<PDFDocumentProxy['getPage']>>['getViewport']>; page: Awaited<ReturnType<PDFDocumentProxy['getPage']>> }[] = [];
       for (let number = 1; number <= doc.numPages; number++) {
         const page = await doc.getPage(number);
         if (cancelled) return;
@@ -504,8 +550,6 @@ function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentab
         pageEl.style.height = `${viewport.height}px`;
 
         const canvas = document.createElement('canvas');
-        canvas.width = Math.floor(viewport.width * dpr);
-        canvas.height = Math.floor(viewport.height * dpr);
         canvas.style.width = `${viewport.width}px`;
         canvas.style.height = `${viewport.height}px`;
         pageEl.appendChild(canvas);
@@ -522,28 +566,84 @@ function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentab
         const highlights = document.createElement('div');
         highlights.className = 'pdf-annotation-layer';
         pageEl.appendChild(highlights);
-        // the first page shows at once (replacing the old pages); the others are added as they are drawn
-        if (number === 1) {
-          fresh.appendChild(pageEl);
-          container.replaceChildren(fresh);
-          setLoading(false);
-        } else container.appendChild(pageEl);
-
-        const context = canvas.getContext('2d');
-        if (context) {
-          await page.render({ canvas, canvasContext: context, viewport, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined }).promise;
-        }
-        const textLayer = new (await loadPdfjs()).TextLayer({ textContentSource: await page.getTextContent(), container: text, viewport });
-        await textLayer.render();
-        // The strip PDF.js keeps at the end of a text layer: while the mouse is down it spreads over the layer, so a
-        // drag that crosses gaps between words keeps its place instead of jumping to the start or the end.
-        const end = document.createElement('div');
-        end.className = 'endOfContent';
-        text.appendChild(end);
+        fresh.appendChild(pageEl);
+        pageMeta.push({ number, el: pageEl, canvas, text, viewport, page });
       }
-      if (!cancelled) {
-        setScale((value) => value + 1);
-        settle();
+      if (cancelled) return;
+      container.replaceChildren(fresh);
+      setLoading(false);
+      settle();
+
+      const drawPage = async (meta: (typeof pageMeta)[number]) => {
+        if (cancelled || rendered.has(meta.number) || renderTasks.has(meta.number)) return;
+        const area = meta.viewport.width * meta.viewport.height;
+        const safeDpr = area > 0 ? Math.min(baseDpr, Math.sqrt(maxCanvasPixels / area)) : 1;
+        const cw = Math.max(1, Math.floor(meta.viewport.width * safeDpr));
+        const ch = Math.max(1, Math.floor(meta.viewport.height * safeDpr));
+        meta.canvas.width = cw;
+        meta.canvas.height = ch;
+        const context = meta.canvas.getContext('2d');
+        if (!context) return;
+        const task = meta.page.render({
+          canvas: meta.canvas,
+          canvasContext: context,
+          viewport: meta.viewport,
+          transform: safeDpr !== 1 ? [safeDpr, 0, 0, safeDpr, 0, 0] : undefined,
+        });
+        renderTasks.set(meta.number, task);
+        try {
+          await task.promise;
+        } catch {
+          renderTasks.delete(meta.number);
+          return;
+        }
+        renderTasks.delete(meta.number);
+        if (cancelled) return;
+        if (!meta.text.dataset.ready) {
+          const textLayer = new pdfjsLib.TextLayer({ textContentSource: await meta.page.getTextContent(), container: meta.text, viewport: meta.viewport });
+          await textLayer.render();
+          if (cancelled) return;
+          const end = document.createElement('div');
+          end.className = 'endOfContent';
+          meta.text.appendChild(end);
+          meta.text.dataset.ready = '1';
+        }
+        rendered.add(meta.number);
+      };
+
+      // Always render the first 2 pages eagerly for instant paint; lazy-render the rest near the viewport.
+      for (const meta of pageMeta.slice(0, isCoarse ? 2 : 4)) {
+        visiblePages.add(meta.number);
+        await drawPage(meta);
+      }
+      if (!cancelled) setScale((value) => value + 1);
+
+      if (typeof IntersectionObserver !== 'undefined') {
+        observer = new IntersectionObserver(
+          (entries) => {
+            for (const entry of entries) {
+              const num = Number((entry.target as HTMLElement).dataset.page);
+              const meta = pageMeta.find((m) => m.number === num);
+              if (!meta) continue;
+              if (entry.isIntersecting) {
+                visiblePages.add(num);
+                void drawPage(meta).then(() => {
+                  if (!cancelled) setScale((value) => value + 1);
+                });
+              } else {
+                visiblePages.delete(num);
+              }
+            }
+            recycleDistantCanvases();
+          },
+          { root: scroller, rootMargin: isCoarse ? '700px 0px' : '1200px 0px' }
+        );
+        for (const meta of pageMeta) observer.observe(meta.el);
+      } else {
+        for (const meta of pageMeta.slice(isCoarse ? 2 : 4)) {
+          await drawPage(meta);
+        }
+        if (!cancelled) setScale((value) => value + 1);
       }
     })().catch((e: Error) => {
       if (!cancelled) {
@@ -553,6 +653,13 @@ function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentab
     });
     return () => {
       cancelled = true;
+      observer?.disconnect();
+      for (const task of renderTasks.values()) task.cancel();
+      renderTasks.clear();
+      container.querySelectorAll('canvas').forEach((canvas) => {
+        canvas.width = 0;
+        canvas.height = 0;
+      });
       container.style.minHeight = '';
     };
   }, [doc, width, zoom]);
@@ -641,7 +748,16 @@ function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentab
       }
       const lines = cleanRects(rects);
       if (!lines.length) return null;
-      const first = range.getBoundingClientRect();
+      let first = range.getBoundingClientRect();
+      if (!first.width && !first.height) {
+        const valid = [...range.getClientRects()].filter((r) => r.width > 0 || r.height > 0);
+        if (!valid.length) return null;
+        const left = Math.min(...valid.map((r) => r.left));
+        const right = Math.max(...valid.map((r) => r.right));
+        const top = Math.min(...valid.map((r) => r.top));
+        const bottom = Math.max(...valid.map((r) => r.bottom));
+        first = new DOMRect(left, top, right - left, bottom - top);
+      }
       return {
         text: text.slice(0, 500),
         page: Number(pageEl.dataset.page),
@@ -651,35 +767,64 @@ function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentab
         bottom: first.bottom,
       };
     };
-    // The selection as it was while the mouse dragged: what the editor does to the browser's selection afterwards
-    // (it resets it, as it can't edit in this block) must not lose it.
+    let selTimer: ReturnType<typeof setTimeout> | undefined;
+    const commitSelection = (picked: (Omit<PdfSelection, 'color' | 'shape'> & { bottom?: number }) | null) => {
+      setSelection((previous) => (picked ? { ...picked, color: previous?.color || 'yellow', shape: previous?.shape || 'highlight' } : null));
+    };
+    // The selection as it was while the mouse dragged or touch handles moved: what the editor does to the browser's
+    // selection afterwards must not lose it.
     const watch = () => {
       if (!commentable) return;
       const selection = window.getSelection();
       if (selection && ((selection.anchorNode && root.current?.contains(selection.anchorNode)) || (selection.focusNode && root.current?.contains(selection.focusNode)))) {
-        latest.current = readSelection();
+        const picked = readSelection();
+        latest.current = picked;
+        clearTimeout(selTimer);
+        // On iOS Safari, long-press text selection fires selectionchange rather than mouseup.
+        selTimer = setTimeout(() => {
+          const current = readSelection() ?? picked;
+          if (current) commitSelection(current);
+        }, 160);
       }
     };
     window.addEventListener('cloud-doc-pdf-selection', watch);
-    // Read the selection when the mouse is released, and keep what was read: the editor around this block resets the
-    // browser's own selection a moment later (it can't edit inside it), so the toolbar and the marking below must
-    // not depend on the live selection.
+    document.addEventListener('selectionchange', watch);
+    // Read the selection when the mouse or touch ends, and keep what was read.
     const onMouseUp = (event: MouseEvent) => {
       if ((event.target as Element | null)?.closest?.('.pdf-comment-button')) return;
-      const picked = commentable ? latest.current : null;
+      clearTimeout(selTimer);
+      const picked = commentable ? (readSelection() ?? latest.current) : null;
       latest.current = null;
-      setSelection((previous) => (picked ? { ...picked, color: previous?.color || 'yellow', shape: previous?.shape || 'highlight' } : null));
+      commitSelection(picked);
     };
-    const onMouseDown = (event: MouseEvent) => {
+    const onTouchEnd = (event: TouchEvent) => {
+      if ((event.target as Element | null)?.closest?.('.pdf-comment-button')) return;
+      clearTimeout(selTimer);
+      selTimer = setTimeout(() => {
+        const picked = commentable ? (readSelection() ?? latest.current) : null;
+        if (picked) commitSelection(picked);
+      }, 120);
+    };
+    const onOutsideDown = (event: MouseEvent | TouchEvent) => {
       const target = event.target as Element | null;
-      if (!target?.closest?.('.pdf-comment-button') && !root.current?.contains(target)) setSelection(null);
+      if (!target?.closest?.('.pdf-comment-button') && !root.current?.contains(target)) {
+        clearTimeout(selTimer);
+        latest.current = null;
+        setSelection(null);
+      }
     };
     document.addEventListener('mouseup', onMouseUp);
-    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('touchend', onTouchEnd, { passive: true });
+    document.addEventListener('mousedown', onOutsideDown);
+    document.addEventListener('touchstart', onOutsideDown, { passive: true });
     return () => {
+      clearTimeout(selTimer);
       window.removeEventListener('cloud-doc-pdf-selection', watch);
+      document.removeEventListener('selectionchange', watch);
       document.removeEventListener('mouseup', onMouseUp);
-      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('touchend', onTouchEnd);
+      document.removeEventListener('mousedown', onOutsideDown);
+      document.removeEventListener('touchstart', onOutsideDown);
     };
   }, [commentable]);
 
@@ -797,6 +942,11 @@ interface HtmlSelection {
 }
 
 const HTML_MARK_STYLE = `
+html, body {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
 mark.cloud-doc-html-mark {
   color: inherit;
   border-radius: 2px;
@@ -1146,13 +1296,14 @@ function HtmlReader({ url, name, sourceUrl, keywords }: { url: string; name: str
     document.addEventListener('mousedown', outerDown);
     document.addEventListener('mouseup', up);
     window.addEventListener('blur', up);
-    window.addEventListener('selectionchange', guard, true);
+    // selectionchange fires on document (and does not bubble to window in Safari/WebKit).
+    document.addEventListener('selectionchange', guard, true);
     return () => {
       container.removeEventListener('mousedown', down);
       document.removeEventListener('mousedown', outerDown);
       document.removeEventListener('mouseup', up);
       window.removeEventListener('blur', up);
-      window.removeEventListener('selectionchange', guard, true);
+      document.removeEventListener('selectionchange', guard, true);
     };
   }, [url]);
 
@@ -1389,8 +1540,16 @@ function HtmlReader({ url, name, sourceUrl, keywords }: { url: string; name: str
       if (!body.contains(range.startContainer) || !body.contains(range.endContainer)) return null;
       const offsets = rangeToHtmlOffsets(body, range);
       if (!offsets) return null;
-      const mr = range.getBoundingClientRect();
-      if (!mr.width && !mr.height) return null;
+      let mr = range.getBoundingClientRect();
+      if (!mr.width && !mr.height) {
+        const rects = [...range.getClientRects()].filter((r) => r.width > 0 || r.height > 0);
+        if (!rects.length) return null;
+        const left = Math.min(...rects.map((r) => r.left));
+        const right = Math.max(...rects.map((r) => r.right));
+        const top = Math.min(...rects.map((r) => r.top));
+        const bottom = Math.max(...rects.map((r) => r.bottom));
+        mr = new DOMRect(left, top, right - left, bottom - top);
+      }
       const iframeRect = iframe.getBoundingClientRect();
       const scaleX = iframe.offsetWidth > 0 ? iframeRect.width / iframe.offsetWidth : 1;
       const scaleY = iframe.offsetHeight > 0 ? iframeRect.height / iframe.offsetHeight : 1;
@@ -1404,25 +1563,54 @@ function HtmlReader({ url, name, sourceUrl, keywords }: { url: string; name: str
       };
     };
 
+    let selTimer: ReturnType<typeof setTimeout> | undefined;
+    const commitSelection = (picked: Omit<HtmlSelection, 'color' | 'shape'> | null) => {
+      setSelection((previous) => (picked ? { ...picked, color: previous?.color || 'yellow', shape: previous?.shape || 'highlight' } : null));
+    };
+
     const onDown = () => {
-      setSelection(null);
-      latest.current = null;
+      clearTimeout(selTimer);
       syncOuterEditorSelection(root.current);
       setTimeout(() => {
         const active = document.activeElement;
         if (active instanceof HTMLElement && active.closest('.bn-editor[contenteditable="true"]')) active.blur();
       }, 0);
     };
+    const onOutsideDown = (event: MouseEvent | TouchEvent) => {
+      const target = event.target as Element | null;
+      if (target?.closest?.('.pdf-comment-button') || root.current?.contains(target)) return;
+      clearTimeout(selTimer);
+      latest.current = null;
+      setSelection(null);
+    };
     const onSelChange = () => {
-      if (!commentable) return;
-      latest.current = readSelection();
+      if (!commentable || inspecting) return;
+      const picked = readSelection();
+      latest.current = picked;
+      clearTimeout(selTimer);
+      // On iOS Safari, finishing a touch text selection fires selectionchange rather than mouseup.
+      selTimer = setTimeout(() => {
+        const current = readSelection() ?? (picked ? latest.current : null);
+        if (current) commitSelection(current);
+        else commitSelection(null);
+      }, 160);
     };
     const onMouseUp = (event: MouseEvent) => {
       if (inspecting) return;
       if ((event.target as Element | null)?.closest?.('.pdf-comment-button')) return;
+      clearTimeout(selTimer);
       const picked = commentable ? (readSelection() ?? latest.current) : null;
       latest.current = null;
-      setSelection((previous) => (picked ? { ...picked, color: previous?.color || 'yellow', shape: previous?.shape || 'highlight' } : null));
+      commitSelection(picked);
+    };
+    const onTouchEnd = () => {
+      if (!commentable || inspecting) return;
+      clearTimeout(selTimer);
+      // Let iOS Safari finalize its selection range/handles right after touchend.
+      selTimer = setTimeout(() => {
+        const picked = readSelection() ?? latest.current;
+        if (picked) commitSelection(picked);
+      }, 120);
     };
     const onMove = (event: MouseEvent) => {
       if (!inspecting || !pickMode || !frameWrapRef.current) return;
@@ -1483,6 +1671,9 @@ function HtmlReader({ url, name, sourceUrl, keywords }: { url: string; name: str
     };
 
     iframeDoc.addEventListener('mousedown', onDown);
+    iframeDoc.addEventListener('touchend', onTouchEnd, { passive: true });
+    document.addEventListener('mousedown', onOutsideDown);
+    document.addEventListener('touchstart', onOutsideDown, { passive: true });
     iframeDoc.addEventListener('mousemove', onMove);
     iframeDoc.addEventListener('mouseleave', onLeave);
     iframeDoc.addEventListener('selectionchange', onSelChange);
@@ -1491,8 +1682,12 @@ function HtmlReader({ url, name, sourceUrl, keywords }: { url: string; name: str
     iframeDoc.addEventListener('click', onClick, true);
     iframeDoc.addEventListener('scroll', onScroll, { passive: true });
     return () => {
+      clearTimeout(selTimer);
       cancelAnimationFrame(scrollFrame);
       iframeDoc.removeEventListener('mousedown', onDown);
+      iframeDoc.removeEventListener('touchend', onTouchEnd);
+      document.removeEventListener('mousedown', onOutsideDown);
+      document.removeEventListener('touchstart', onOutsideDown);
       iframeDoc.removeEventListener('mousemove', onMove);
       iframeDoc.removeEventListener('mouseleave', onLeave);
       iframeDoc.removeEventListener('selectionchange', onSelChange);

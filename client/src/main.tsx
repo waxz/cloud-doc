@@ -2,7 +2,7 @@ import '@mantine/core/styles.css';
 import '@blocknote/core/fonts/inter.css';
 import '@blocknote/mantine/style.css';
 import './styles.css';
-import { MantineProvider, createTheme } from '@mantine/core';
+import { MantineProvider, createTheme, type MantineColorsTuple } from '@mantine/core';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { syncVisualViewport } from './viewport';
@@ -11,13 +11,46 @@ syncVisualViewport();
 
 const UI_FONT = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
 
+// Signature Electric Indigo accent ramp (crisp studio feel in both light and dark modes).
+const studioIndigo: MantineColorsTuple = [
+  '#eef2ff',
+  '#e0e7ff',
+  '#c7d2fe',
+  '#a5b4fc',
+  '#818cf8',
+  '#6366f1',
+  '#4f46e5',
+  '#4338ca',
+  '#3730a3',
+  '#312e81',
+];
+
+// Deep Obsidian-Slate dark surfaces (replaces flat charcoal Mantine defaults).
+const obsidianDark: MantineColorsTuple = [
+  '#e2e8f0',
+  '#cbd5e1',
+  '#94a3b8',
+  '#64748b',
+  '#334155',
+  '#232b3b',
+  '#19202e',
+  '#131823',
+  '#0f131b',
+  '#0b0e14',
+];
+
 const theme = createTheme({
   fontFamily: UI_FONT,
   headings: {
     fontFamily: UI_FONT,
     fontWeight: '650',
   },
-  primaryColor: 'blue',
+  colors: {
+    indigo: studioIndigo,
+    dark: obsidianDark,
+  },
+  primaryColor: 'indigo',
+  primaryShade: { light: 6, dark: 5 },
   defaultRadius: 'md',
   components: {
     Button: { defaultProps: { radius: 'md' } },
@@ -26,7 +59,7 @@ const theme = createTheme({
     Modal: {
       defaultProps: {
         radius: 'lg',
-        overlayProps: { backgroundOpacity: 0.35, blur: 3 },
+        overlayProps: { backgroundOpacity: 0.42, blur: 5 },
       },
     },
     Menu: { defaultProps: { shadow: 'md', radius: 'md' } },

@@ -122,6 +122,27 @@ export function PageView({ workspaceId, workspaceName, workspaceHref, workspaceS
     return () => window.removeEventListener('cloud-doc-insert-file', add);
   }, [editor, pageId, me, info?.role]);
 
+  // Sync mobile right-drawer state with horizontal swipe gestures in Shell.
+  useEffect(() => {
+    const openRight = () => {
+      if (!phone) return;
+      const canShowComments = !info?.viaShare || atLeast(info?.role, 'commenter');
+      setPanel((cur) => cur ?? (canShowComments ? 'highlights' : 'outline'));
+    };
+    const closeRight = () => setPanel(null);
+    window.addEventListener('cloud-doc-open-right-panel', openRight);
+    window.addEventListener('cloud-doc-close-right-panel', closeRight);
+    return () => {
+      window.removeEventListener('cloud-doc-open-right-panel', openRight);
+      window.removeEventListener('cloud-doc-close-right-panel', closeRight);
+    };
+  }, [phone, info?.viaShare, info?.role]);
+
+  useEffect(() => {
+    document.body.classList.toggle('is-right-drawer-open', Boolean(phone && panel));
+    return () => document.body.classList.remove('is-right-drawer-open');
+  }, [phone, panel]);
+
   const goToComment = useCallback(async (id: string) => {
     setQuoteRequest(null);
     const list = await api.comments(pageId).catch(() => []);
@@ -329,7 +350,7 @@ export function PageView({ workspaceId, workspaceName, workspaceHref, workspaceS
       .document { width: min(100%, 860px); margin: 0 auto; padding: clamp(28px, 6vw, 72px); background: #fff; border: 1px solid #e6e9ef; border-radius: 12px; box-shadow: 0 12px 40px rgb(24 39 75 / 8%); }
       .document-header { margin-bottom: 36px; padding-bottom: 24px; border-bottom: 1px solid #e6e9ef; }
       h1, h2, h3, h4 { color: #171c25; line-height: 1.25; letter-spacing: -0.025em; }
-      h1 { margin: 0; font-size: clamp(1.5rem, 3.4vw, 2.375rem); font-weight: 720; }
+      h1 { margin: 0; font-size: clamp(1.5rem, 1.3rem + 0.6vw, 1.875rem); font-weight: 720; }
       h2, h3, h4 { margin: 1.8em 0 0.6em; }
       p { margin: 0.8em 0; }
       a { color: #245fcb; text-decoration-thickness: 1px; text-underline-offset: 3px; overflow-wrap: anywhere; }
@@ -611,7 +632,16 @@ export function PageView({ workspaceId, workspaceName, workspaceHref, workspaceS
         />
       </div>
       {phone ? (
-        <Drawer opened={!!panel} onClose={() => setPanel(null)} position="bottom" size="85%" title={panel && PANEL_TITLE[panel]} radius="lg" closeButtonProps={{ size: 'lg', 'aria-label': 'Close panel' }} classNames={{ body: 'reader-drawer-body', header: 'reader-drawer-head' }}>
+        <Drawer
+          opened={!!panel}
+          onClose={() => setPanel(null)}
+          position="right"
+          size="min(92vw, 400px)"
+          title={panel && PANEL_TITLE[panel]}
+          transitionProps={{ transition: 'slide-left', duration: 220 }}
+          closeButtonProps={{ size: 'lg', 'aria-label': 'Close panel' }}
+          classNames={{ body: 'reader-drawer-body', header: 'reader-drawer-head' }}
+        >
           <div className="reader-panel reader-drawer-content">
             {annotationTabs}
             {body}

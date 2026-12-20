@@ -60,6 +60,7 @@ import { PageTree } from './PageTree';
 import { href, navigate } from './route';
 import { colorFor, errorText, pollWhenVisible, readStoredWidth, saveStoredWidth, startWidthDrag, timeAgo } from './util';
 import { GraphPanel } from './GraphPanel';
+import { attachMobileSwipeNav } from './viewport';
 import { clearFinishedBackgroundTasks, dismissBackgroundTask, useBackgroundTasks } from './tasks';
 
 interface Props {
@@ -77,6 +78,20 @@ interface Props {
 
 export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeChanged, onSignOut, onError }: Props) {
   const [navOpen, nav] = useDisclosure(false);
+  const navOpenRef = useRef(navOpen);
+  navOpenRef.current = navOpen;
+  useEffect(() => {
+    return attachMobileSwipeNav({
+      isLeftOpen: () => navOpenRef.current,
+      isRightOpen: () => document.body.classList.contains('is-right-drawer-open'),
+      onOpenLeft: () => nav.open(),
+      onCloseLeft: () => nav.close(),
+      onOpenRight: () => window.dispatchEvent(new CustomEvent('cloud-doc-open-right-panel')),
+      onCloseRight: () => window.dispatchEvent(new CustomEvent('cloud-doc-close-right-panel')),
+    });
+    // nav helpers are stable from useDisclosure.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // On a computer the sidebar can be hidden to give the page the whole window (remembered per browser).
   const [navHidden, setNavHidden] = useState(() => {
     try { return localStorage.getItem('cloud-doc-nav-hidden') === '1'; } catch { return false; }
@@ -950,19 +965,21 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
                       <div className="workspace-hub-hero">
                         <Group justify="space-between" align="center" wrap="wrap" gap="md">
                           <Group gap="md" wrap="nowrap" style={{ minWidth: 0 }}>
-                            <Avatar size={50} radius="md" color={colorFor(wid)} variant="filled">
+                            <Avatar size={52} radius="lg" color={colorFor(wid)} variant="filled" className="workspace-hero-avatar">
                               {workspaceName.slice(0, 1).toUpperCase()}
                             </Avatar>
                             <div style={{ minWidth: 0 }}>
-                              <Title order={2} lh={1.2} style={{ overflowWrap: 'anywhere' }}>{workspaceName}</Title>
-                              <Text size="sm" c="dimmed" mt={3}>
-                                {projects.length} {projects.length === 1 ? 'project' : 'projects'} · {totalPages} {totalPages === 1 ? 'note' : 'notes'} · {members.current} {members.current === 1 ? 'member' : 'members'}
-                              </Text>
+                              <Title order={2} lh={1.15} style={{ overflowWrap: 'anywhere' }}>{workspaceName}</Title>
+                              <Group gap={6} mt={6} wrap="wrap" className="workspace-hero-stats">
+                                <span className="studio-stat-pill"><strong>{projects.length}</strong> {projects.length === 1 ? 'project' : 'projects'}</span>
+                                <span className="studio-stat-pill"><strong>{totalPages}</strong> {totalPages === 1 ? 'note' : 'notes'}</span>
+                                <span className="studio-stat-pill"><strong>{members.current}</strong> {members.current === 1 ? 'member' : 'members'}</span>
+                              </Group>
                             </div>
                           </Group>
                           <Group gap="xs" wrap="wrap" className="workspace-hub-actions">
                             {projects[0] && atLeast(projects[0].role, 'editor') && (
-                              <Button leftSection={<IconPlus size={16} />} onClick={() => createPage(projects[0]!.id, null)} maw="100%">
+                              <Button className="studio-primary-btn" leftSection={<IconPlus size={16} />} onClick={() => createPage(projects[0]!.id, null)} maw="100%">
                                 <Text span truncate="end">New page in {projects[0].name}</Text>
                               </Button>
                             )}
@@ -994,8 +1011,8 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
                                 <Group gap="sm" wrap="nowrap" align="flex-start" style={{ minWidth: 0, width: '100%' }}>
                                   <span className="workspace-recent-icon">{p.icon || <IconFileText size={16} stroke={1.6} />}</span>
                                   <div style={{ minWidth: 0, flex: 1 }}>
-                                    <Group gap={6} wrap="nowrap">
-                                      <Text size="sm" fw={600} truncate="end">
+                                    <Group gap={6} wrap="nowrap" align="flex-start">
+                                      <Text size="sm" fw={600} truncate={phone ? undefined : 'end'} style={{ overflowWrap: 'anywhere', lineHeight: 1.35 }}>
                                         {p.title || 'Untitled'}
                                       </Text>
                                       {p.link_page_id && (
@@ -1033,6 +1050,7 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
                         </Button>
                       )}
                     </Group>
+                    <div className="workspace-projects-grid">
                     {displayedProjects.map((project) => {
                       const flatNotes = flattenProjectNotes(pages[project.id] ?? []);
                       return (
@@ -1058,7 +1076,7 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
                                   Read only
                                 </Badge>
                               )}
-                              <Badge size="xs" variant="light" color="blue">
+                              <Badge size="xs" variant="light" color="indigo">
                                 {flatNotes.length} {flatNotes.length === 1 ? 'note' : 'notes'}
                               </Badge>
                             </Group>
@@ -1120,6 +1138,7 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
                         </div>
                       );
                     })}
+                    </div>
                   </Stack>
                 </Stack>
               )}
@@ -1128,6 +1147,12 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
           );
         })()}
       </AppShell.Main>
+      {phone && (
+        <>
+          <div className="mobile-edge-hint is-left" aria-hidden="true" />
+          {pageId && <div className="mobile-edge-hint is-right" aria-hidden="true" />}
+        </>
+      )}
       <input
         ref={fileInput}
         type="file"
