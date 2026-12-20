@@ -273,10 +273,32 @@ function captureActiveDocumentHtml(options) {
     }
   }
 
+  const mediaSeen = new Set();
+  const addMedia = (u) => {
+    const clean = String(u || '').trim();
+    if (/^https?:\/\//i.test(clean) && !mediaSeen.has(clean) && mediaSeen.size < 100) mediaSeen.add(clean);
+  };
+  for (const el of clone.querySelectorAll('img, audio, video, source, track')) {
+    if (el.getAttribute('src')) addMedia(toAbs(el.getAttribute('src')));
+    if (el.getAttribute('poster')) addMedia(toAbs(el.getAttribute('poster')));
+    const ss = el.getAttribute('srcset');
+    if (ss && !/^\s*data:/i.test(ss)) {
+      for (const part of ss.split(',')) {
+        const m = /^\s*(\S+)/.exec(part);
+        if (m) addMedia(toAbs(m[1]));
+      }
+    }
+  }
+  for (const el of clone.querySelectorAll('image')) {
+    const href = el.getAttribute('href') || el.getAttribute('xlink:href');
+    if (href) addMedia(toAbs(href));
+  }
+
   return {
     title: pageTitle,
     url: pageUrl,
     html: `<!doctype html>\n${clone.outerHTML}`,
+    mediaUrls: [...mediaSeen],
   };
 }
 
@@ -302,8 +324,10 @@ function guessAssetName(assetUrl, contentType) {
  * Downloads external image/audio/video resources into Cloud Doc storage for `pageId`
  * and rewrites HTML URLs to `/api/files/...`.
  */
-export async function localizeHtmlMedia(pageId, rawHtml, sourceUrl = '', onProgress) {
-  const urls = collectHtmlMediaUrls(rawHtml, sourceUrl);
+export async function localizeHtmlMedia(pageId, rawHtml, sourceUrl = '', onProgress, precollectedUrls = null) {
+  const urls = Array.isArray(precollectedUrls) && precollectedUrls.length
+    ? precollectedUrls
+    : collectHtmlMediaUrls(rawHtml, sourceUrl);
   if (!urls.length) {
     return { html: rawHtml, total: 0, savedCount: 0, replacedCount: 0, failedCount: 0 };
   }
@@ -384,7 +408,7 @@ export async function scrapeAndSaveTab({ tabId, url = '', title = '', keywords =
   let finalHtml = scraped.html;
   let mediaStats = null;
   if (useDownloadMedia) {
-    mediaStats = await localizeHtmlMedia(created.id, finalHtml, sourceUrl, onProgress);
+    mediaStats = await localizeHtmlMedia(created.id, finalHtml, sourceUrl, onProgress, scraped.mediaUrls);
     finalHtml = mediaStats.html;
   }
   const filename = sanitizeHtmlFileName(pageTitle, sourceUrl);

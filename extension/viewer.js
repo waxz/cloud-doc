@@ -7,17 +7,21 @@ import {
   ensureHostPermission,
   extractCloudDocFileId,
   extractCloudDocFilePath,
+  filenameFromContentDisposition,
   getCachedLocalPdf,
   getPrefs,
   getReadingProgress,
   getSession,
   groupRepliesByParent,
+  hasPdfMagicBytes,
   hideManagerKey,
   isHtmlUrl,
+  isPdfUrl,
   listHiddenManagerKeys,
   listPdfSessions,
   matchCloudPdfFile,
   openNoteEditorTab,
+  pdfDisplayNameFromUrl,
   pdfSessionIdFor,
   removeCachedLocalPdf,
   removePdfSession,
@@ -29,7 +33,7 @@ import {
   unhideManagerKeys,
   upsertPdfSession,
 } from './api.js';
-import { localizeHtmlMedia } from './clipper.js';
+import { dispatchBackgroundTask, mountBackgroundTasksBar } from './tasks.js';
 import {
   applyHtmlMark,
   clearHtmlMarks,
@@ -220,6 +224,7 @@ const clipsSearch = document.getElementById('clips-search');
 const clipsKindSelect = document.getElementById('clips-kind');
 const clipsKeywordsEl = document.getElementById('clips-keywords');
 const clipsList = document.getElementById('clips-list');
+const viewerBgTasks = document.getElementById('viewer-bg-tasks');
 const settingsBtn = document.getElementById('settings-btn');
 const settingsModal = document.getElementById('settings-modal');
 const closeSettingsModalBtn = document.getElementById('close-settings-modal-btn');
@@ -576,13 +581,13 @@ function updatePdfControls() {
     }
     const canSaveCloud = Boolean(session?.token && extractCloudDocFileId(currentHtmlUrl));
     if (htmlFixUrlsBtn) {
-      htmlFixUrlsBtn.disabled = !canSaveCloud || htmlAssetBusy;
+      htmlFixUrlsBtn.disabled = !canSaveCloud || htmlFixBusy;
       htmlFixUrlsBtn.title = canSaveCloud
         ? 'Resolve relative/lazy image & media URLs and strip <base>'
         : 'Only saved Cloud Doc HTML files can be updated on server';
     }
     if (htmlSaveMediaBtn) {
-      htmlSaveMediaBtn.disabled = !canSaveCloud || !pageSelect?.value || htmlAssetBusy;
+      htmlSaveMediaBtn.disabled = !canSaveCloud || !pageSelect?.value;
       htmlSaveMediaBtn.title = canSaveCloud && pageSelect?.value
         ? 'Download attached images/audio/video to Cloud Doc & replace links'
         : 'Select a Cloud Doc page holding this HTML to localize its media';
@@ -1939,7 +1944,7 @@ async function saveHtmlInspectChanges() {
   }
 }
 
-let htmlAssetBusy = false;
+let htmlFixBusy = false;
 const htmlMediaBlobCache = new Map();
 
 async function resolveBlobUrlForCloudPath(cloudPathOrUrl) {
@@ -1988,8 +1993,8 @@ async function hydrateCloudMediaInHtmlFrame() {
 
 async function fixHtmlUrlsFromViewer() {
   const fid = extractCloudDocFileId(currentHtmlUrl);
-  if (!fid || !currentHtmlRaw || htmlAssetBusy) return;
-  htmlAssetBusy = true;
+  if (!fid || !currentHtmlRaw || htmlFixBusy) return;
+  htmlFixBusy = true;
   if (htmlFixUrlsBtn) htmlFixUrlsBtn.textContent = 'Fixing…';
   updatePdfControls();
   try {
@@ -2003,7 +2008,7 @@ async function fixHtmlUrlsFromViewer() {
   } catch (err) {
     setSyncState('error', err?.message || 'Could not fix URLs');
   } finally {
-    htmlAssetBusy = false;
+    htmlFixBusy = false;
     if (htmlFixUrlsBtn) htmlFixUrlsBtn.textContent = 'Fix URLs';
     updatePdfControls();
   }
@@ -2012,38 +2017,47 @@ async function fixHtmlUrlsFromViewer() {
 async function downloadMediaFromViewer() {
   const fid = extractCloudDocFileId(currentHtmlUrl);
   const pid = pageSelect?.value;
-  if (!fid || !pid || !currentHtmlRaw || htmlAssetBusy) return;
-  htmlAssetBusy = true;
-  if (htmlSaveMediaBtn) htmlSaveMediaBtn.textContent = 'Saving…';
-  updatePdfControls();
+  if (!fid || !pid || !currentHtmlRaw) return;
   try {
-    const stats = await localizeHtmlMedia(pid, currentHtmlRaw, currentHtmlSourceUrl, (done, total) => {
-      if (htmlSaveMediaBtn) htmlSaveMediaBtn.textContent = `${done}/${total}`;
-      setSyncState('syncing', `Media ${done}/${total}…`);
+    await dispatchBackgroundTask('media', {
+      title: currentHtmlName || 'HTML media',
+      pageId: pid,
+      fileId: fid,
+      rawHtml: currentHtmlRaw,
+      sourceUrl: currentHtmlSourceUrl,
     });
-    if (!stats.total) {
-      setSyncState('ok', 'No external media found');
-      return;
-    }
-    if (!stats.savedCount) {
-      setSyncState('error', 'Could not download external media');
-      return;
-    }
-    await api.updateFileHtml(fid, stats.html);
-    currentHtmlRaw = stats.html;
-    currentHtmlFingerprint = await computeSha256Text(stats.html);
-    htmlUndoStack = [];
-    htmlFrame.srcdoc = sanitizeHtmlForViewer(stats.html, currentHtmlSourceUrl);
-    setSyncState('ok', `Saved ${stats.savedCount}/${stats.total} media (${stats.replacedCount} links)`);
-    if (activeTab === 'files') void loadCloudPdfs();
+    setSyncState('ok', 'Media download running in background');
   } catch (err) {
-    setSyncState('error', err?.message || 'Could not save media');
-  } finally {
-    htmlAssetBusy = false;
-    if (htmlSaveMediaBtn) htmlSaveMediaBtn.textContent = 'Save Media';
-    updatePdfControls();
+    setSyncState('error', err?.message || 'Could not queue media task');
   }
 }
+
+mountBackgroundTasksBar(viewerBgTasks, {
+  onTasksUpdated: (_tasks, completed) => {
+    const doneTasks = completed.filter((t) => t.status === 'done');
+    if (!doneTasks.length) return;
+    if (doneTasks.some((t) => t.kind === 'bookmark' || t.kind === 'scrape')) {
+      if (activeTab === 'clips') void loadClips();
+      if (activeTab === 'files') void loadCloudPdfs();
+      if (overviewActive) void renderWelcomeClips();
+    }
+    if (doneTasks.some((t) => t.kind === 'media') && docMode === 'html' && currentHtmlUrl) {
+      void (async () => {
+        try {
+          const latestBytes = await api.fetchFileBytes(currentHtmlUrl);
+          const latestText = new TextDecoder().decode(latestBytes);
+          if (latestText && latestText !== currentHtmlRaw) {
+            currentHtmlRaw = latestText;
+            currentHtmlFingerprint = await computeSha256Text(latestText);
+            htmlFrame.srcdoc = sanitizeHtmlForViewer(latestText, currentHtmlSourceUrl);
+          }
+        } catch {
+          /* viewer may have navigated away */
+        }
+      })();
+    }
+  },
+});
 
 function bindHtmlFrameEvents() {
   if (htmlDetachFrameListeners) {
@@ -2403,7 +2417,9 @@ async function openPdfFromUrl(rawUrl, explicitName, opts = {}) {
   pdfLoading.classList.remove('hidden');
   pdfPages.innerHTML = '';
 
-  const fallbackName = explicitName || safeDecodeURIComponent(cleanUrl.split('?')[0].split('/').pop() || (preferHtml ? 'page.html' : 'document.pdf'));
+  const fallbackName = explicitName || (preferHtml
+    ? safeDecodeURIComponent(cleanUrl.split('?')[0].split('/').pop() || 'page.html')
+    : pdfDisplayNameFromUrl(cleanUrl));
   try {
     let bytes;
     if (cloudPath) {
@@ -2415,7 +2431,7 @@ async function openPdfFromUrl(rawUrl, explicitName, opts = {}) {
         return;
       }
       bytes = await api.fetchFileBytes(cloudPath);
-      if (preferHtml) {
+      if (preferHtml && !hasPdfMagicBytes(bytes)) {
         await openHtmlFromText(new TextDecoder().decode(bytes), fallbackName, cloudPath, {
           cloudFile: true,
           sourceUrl: opts.sourceUrl || '',
@@ -2428,15 +2444,21 @@ async function openPdfFromUrl(rawUrl, explicitName, opts = {}) {
       const res = await fetch(cleanUrl);
       if (!res.ok) throw new Error(`Server returned HTTP ${res.status}`);
       const ctype = (res.headers.get('content-type') || '').toLowerCase();
-      if (preferHtml || ctype.includes('text/html') || ctype.includes('application/xhtml+xml')) {
-        const htmlText = await res.text();
+      const dispName = filenameFromContentDisposition(res.headers.get('content-disposition'));
+      const rawBytes = new Uint8Array(await res.arrayBuffer());
+      const isHtmlCtype = ctype.includes('text/html') || ctype.includes('application/xhtml+xml');
+      const looksLikePdf = ctype.includes('application/pdf') || ctype.includes('application/x-pdf') || hasPdfMagicBytes(rawBytes) || (isPdfUrl(cleanUrl) && !isHtmlCtype);
+      if (looksLikePdf) {
+        const pdfName = explicitName || (dispName ? (/\.pdf$/i.test(dispName) ? dispName : `${dispName}.pdf`) : pdfDisplayNameFromUrl(cleanUrl));
+        await openPdfFromBytes(rawBytes, pdfName, cleanUrl, false);
+      } else if (preferHtml || isHtmlCtype) {
+        const htmlText = new TextDecoder().decode(rawBytes);
         await openHtmlFromText(htmlText, fallbackName, cleanUrl, {
           cloudFile: false,
           sourceUrl: opts.sourceUrl || cleanUrl,
         });
       } else {
-        bytes = new Uint8Array(await res.arrayBuffer());
-        await openPdfFromBytes(bytes, fallbackName, cleanUrl, false);
+        await openPdfFromBytes(rawBytes, fallbackName, cleanUrl, false);
       }
     }
   } catch (err) {

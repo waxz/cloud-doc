@@ -964,6 +964,24 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Flush quiet-mode Yjs edits and D1 web_clips right away when a bookmark card is saved.
+  useEffect(() => {
+    if (!canEdit || guest) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onBookmarkUpdated = () => {
+      liveMode.flush();
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        void api.syncPageClips(pageId).catch(() => undefined);
+      }, 150);
+    };
+    window.addEventListener('cloud-doc-bookmark-updated', onBookmarkUpdated);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('cloud-doc-bookmark-updated', onBookmarkUpdated);
+    };
+  }, [liveMode, canEdit, guest, pageId]);
+
   useEffect(() => {
     if (guest && 'checkVersion' in provider) {
       (provider as { checkVersion: () => void }).checkVersion();

@@ -1497,8 +1497,17 @@ button.page-icon:hover { background: var(--hover); }
 .page .bn-editor [data-content-type="table"] td p + p,
 .page .bn-editor [data-content-type="table"] th p + p { margin-top: 4px; }
 
-/* Sidebar background tasks widget */
-.bg-tasks { border-top: 1px solid var(--line); padding-top: 8px; max-height: 220px; overflow-y: auto; }
+/* Sidebar background tasks collapsible progress bar */
+.bg-tasks { border-top: 1px solid var(--line); padding-top: 8px; }
+.bg-tasks-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.bg-tasks-toggle {
+  flex: 1; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 2px 0; border: 0; background: transparent; color: inherit; cursor: pointer; text-align: left;
+}
+.bg-tasks-summary { min-width: 0; flex: 1; }
+.bg-tasks-caret { flex: none; color: var(--muted); transition: transform .15s ease; }
+.bg-tasks-caret.is-open { transform: rotate(180deg); }
+.bg-tasks-list { max-height: 200px; overflow-y: auto; }
 .bg-task-item {
   padding: 6px 8px;
   border-radius: 8px;

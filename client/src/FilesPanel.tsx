@@ -54,10 +54,8 @@ export async function uploadInto(pageId: string, editor: Editor | null, files: F
 /** The files this page uses: upload more, put one in the page, remove. All the workspace's files are in its Files list. */
 export function FilesPanel({ pageId, role, me, editor, refreshKey, onError }: Props) {
   const [files, setFiles] = useState<FileInfo[] | null>(null);
-  const [busy, setBusy] = useState(false);
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [remoteUrl, setRemoteUrl] = useState('');
-  const [remoteBusy, setRemoteBusy] = useState(false);
   const canEdit = atLeast(role, 'editor');
   const canComment = atLeast(role, 'commenter');
 
@@ -66,30 +64,23 @@ export function FilesPanel({ pageId, role, me, editor, refreshKey, onError }: Pr
     load();
   }, [load, refreshKey]);
 
-  const fetchRemote = async () => {
+  const fetchRemote = () => {
     const clean = remoteUrl.trim();
-    if (!clean || remoteBusy) return;
-    setRemoteBusy(true);
-    try {
-      const f = await startBackgroundTask(
-        'Downloading remote file',
-        async ({ update }) => {
-          update({ detail: clean, progress: 35 });
-          const downloaded = await api.downloadRemoteFile(pageId, clean);
-          update({ detail: `Saved ${downloaded.name}`, progress: 100 });
-          return downloaded;
-        },
-        { detail: clean, progress: 15 }
-      );
-      if (editor) insertFile(editor, f, pageId, canComment);
-      setRemoteUrl('');
-      setRemoteOpen(false);
-      load();
-    } catch (e) {
-      onError(errorText(e));
-    } finally {
-      setRemoteBusy(false);
-    }
+    if (!clean) return;
+    setRemoteUrl('');
+    setRemoteOpen(false);
+    void startBackgroundTask(
+      'Downloading remote file',
+      async ({ update }) => {
+        update({ detail: clean, progress: 35 });
+        const downloaded = await api.downloadRemoteFile(pageId, clean);
+        update({ detail: `Saved ${downloaded.name}`, progress: 100 });
+        if (editor) insertFile(editor, downloaded, pageId, canComment);
+        load();
+        return `Saved ${downloaded.name}`;
+      },
+      { detail: clean, progress: 15 }
+    ).catch((e) => onError(errorText(e)));
   };
 
   return (
@@ -98,15 +89,12 @@ export function FilesPanel({ pageId, role, me, editor, refreshKey, onError }: Pr
         {canEdit && (
           <FileButton
             multiple
-            onChange={async (list) => {
-              setBusy(true);
-              await uploadInto(pageId, editor, list, onError, canComment);
-              setBusy(false);
-              load();
+            onChange={(list) => {
+              void uploadInto(pageId, editor, list, onError, canComment).then(() => load());
             }}
           >
             {(props) => (
-              <Button {...props} size="xs" variant="light" leftSection={<IconUpload size={15} />} loading={busy}>
+              <Button {...props} size="xs" variant="light" leftSection={<IconUpload size={15} />}>
                 Upload files
               </Button>
             )}
@@ -137,7 +125,7 @@ export function FilesPanel({ pageId, role, me, editor, refreshKey, onError }: Pr
               }
             }}
           />
-          <Button size="xs" loading={remoteBusy} disabled={!remoteUrl.trim()} onClick={fetchRemote}>
+          <Button size="xs" disabled={!remoteUrl.trim()} onClick={fetchRemote}>
             Save
           </Button>
           <ActionIcon size="md" variant="default" aria-label="Close URL input" onClick={() => setRemoteOpen(false)}>

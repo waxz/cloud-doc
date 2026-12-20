@@ -25,18 +25,24 @@ export function isSafeBookmarkUrl(raw: string): boolean {
   return /^https?:\/\//i.test(raw.trim());
 }
 
-/** Splits comma- or space-separated keyword strings into deduplicated tag labels (without `#`). */
+/** Splits comma- or space-separated keyword strings into deduplicated normalized tags (without `#`). */
 export function parseBookmarkKeywords(raw: string): string[] {
   if (!raw.trim()) return [];
+  const parts = raw.includes(',') ? raw.split(',') : raw.split(/\s+/);
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const part of raw.split(/[,\s]+/)) {
-    const clean = part.replace(/^#+/, '').trim();
-    if (!clean) continue;
-    const key = clean.toLocaleLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
+  for (const part of parts) {
+    const clean = part
+      .trim()
+      .replace(/^#+/, '')
+      .replace(/\s+/g, '-')
+      .replace(/[^\p{L}\p{N}_-]+/gu, '')
+      .slice(0, 48)
+      .toLocaleLowerCase();
+    if (!clean || !/\p{L}|\p{N}/u.test(clean) || seen.has(clean)) continue;
+    seen.add(clean);
     out.push(clean);
+    if (out.length >= 20) break;
   }
   return out;
 }
@@ -99,6 +105,7 @@ export function BookmarkCardView({ props, editable, onUpdate, onKeywordClick }: 
       keywords: parseBookmarkKeywords(draftKeywords).join(', '),
       host: nextHost,
     });
+    window.dispatchEvent(new CustomEvent('cloud-doc-bookmark-updated'));
     setEditing(false);
   };
 

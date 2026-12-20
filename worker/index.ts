@@ -138,6 +138,7 @@ route('GET', '/api/pages/:id', (r, e, u, [id]) => pages.getPage(r, e, u, id!));
 route('GET', '/api/pages/:id/body', (r, e, u, [id]) => pages.getPageBody(r, e, u, id!));
 route('PUT', '/api/pages/:id/body', (r, e, u, [id]) => pages.updatePageBody(r, e, u, id!));
 route('POST', '/api/pages/:id/sync', (r, e, u, [id]) => pages.syncPageDoc(r, e, u, id!));
+route('POST', '/api/pages/:id/sync-clips', (r, e, u, [id]) => pages.syncPageClips(r, e, u, id!));
 route('PATCH', '/api/pages/:id', (r, e, u, [id]) => pages.movePage(r, e, u, id!));
 route('POST', '/api/pages/:id/append', (r, e, u, [id]) => pages.appendNote(r, e, u, id!));
 route('POST', '/api/pages/:id/blocks/pdf', (r, e, u, [id]) => pages.insertPdfBlock(r, e, u, id!));

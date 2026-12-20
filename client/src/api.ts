@@ -607,6 +607,7 @@ export const api = {
     );
   },
   deleteClip: (clipId: string) => call<void>('DELETE', `/api/clips/${enc(clipId)}`),
+  syncPageClips: (pageId: string) => call<{ synced: boolean }>('POST', `/api/pages/${enc(pageId)}/sync-clips`),
   graph: (wid: string) => call<WorkspaceGraph>('GET', `/api/workspaces/${wid}/graph`),
 
   /** The page tree. For a big workspace `partial` is true: only the top level plus the children of `open`, and the way down to `focus`. */

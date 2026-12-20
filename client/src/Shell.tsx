@@ -1196,55 +1196,99 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
 
 function SidebarTasks() {
   const tasks = useBackgroundTasks();
+  const [expanded, setExpanded] = useState(false);
   if (!tasks.length) return null;
-  const running = tasks.filter((t) => t.status === 'running').length;
+  const runningTasks = tasks.filter((t) => t.status === 'running');
+  const running = runningTasks.length;
+  const errors = tasks.filter((t) => t.status === 'error').length;
   const finished = tasks.length - running;
+  const withPct = runningTasks.filter((t) => t.progress !== null);
+  const aggregatePct = withPct.length
+    ? Math.round(withPct.reduce((sum, t) => sum + (t.progress ?? 0), 0) / withPct.length)
+    : 100;
+  const lead = runningTasks[0] ?? tasks[0]!;
+  const summary = running > 0
+    ? lead.detail || lead.title
+    : errors > 0
+      ? `${errors} failed`
+      : `${finished} done`;
   return (
-    <AppShell.Section px="xs" pb="xs" className="bg-tasks" aria-label="Background tasks">
-      <Group justify="space-between" mb={4} wrap="nowrap">
-        <Group gap={6} wrap="nowrap">
-          <Text size="xs" fw={650} tt="uppercase" c="dimmed" style={{ letterSpacing: '0.05em' }}>
-            Background tasks
-          </Text>
-          {running > 0 && <Badge size="xs" variant="light">{running}</Badge>}
-        </Group>
+    <AppShell.Section px="xs" pb="xs" className={`bg-tasks${expanded ? ' is-expanded' : ''}${running > 0 ? ' is-running' : errors > 0 ? ' has-error' : ''}`} aria-label="Background tasks">
+      <div className="bg-tasks-head">
+        <button
+          type="button"
+          className="bg-tasks-toggle"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((v) => !v)}
+        >
+          <Group gap={6} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
+            {running > 0 ? (
+              <Loader size={12} style={{ flex: 'none' }} />
+            ) : errors > 0 ? (
+              <IconAlertCircle size={13} color="var(--mantine-color-red-6)" style={{ flex: 'none' }} />
+            ) : (
+              <IconCheck size={13} color="var(--mantine-color-teal-6)" style={{ flex: 'none' }} />
+            )}
+            <Text size="xs" fw={650} tt="uppercase" c="dimmed" style={{ letterSpacing: '0.04em', flex: 'none' }}>
+              Background tasks
+            </Text>
+            <Badge size="xs" variant="light" color={running === 0 && errors > 0 ? 'red' : undefined} style={{ flex: 'none' }}>
+              {running > 0 ? running : tasks.length}
+            </Badge>
+            <Text size="xs" c={running === 0 && errors > 0 ? 'red' : 'dimmed'} truncate="end" className="bg-tasks-summary">
+              {summary}
+            </Text>
+          </Group>
+          <IconChevronDown size={13} className={`bg-tasks-caret${expanded ? ' is-open' : ''}`} />
+        </button>
         {finished > 0 && (
-          <Button size="xs" variant="default" onClick={clearFinishedBackgroundTasks}>
+          <Button size="compact-xs" variant="default" onClick={clearFinishedBackgroundTasks}>
             Clear
           </Button>
         )}
-      </Group>
-      <Stack gap={6}>
-        {tasks.map((task) => (
-          <div key={task.id} className={`bg-task-item is-${task.status}`}>
-            <Group justify="space-between" wrap="nowrap" gap={6}>
-              <Group gap={6} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
-                {task.status === 'running' ? (
-                  <Loader size={12} style={{ flex: 'none' }} />
-                ) : task.status === 'done' ? (
-                  <IconCheck size={13} color="var(--mantine-color-teal-6)" style={{ flex: 'none' }} />
-                ) : (
-                  <IconAlertCircle size={13} color="var(--mantine-color-red-6)" style={{ flex: 'none' }} />
+      </div>
+      {(running > 0 || errors > 0) && (
+        <Progress
+          size={4}
+          mt={5}
+          color={running === 0 && errors > 0 ? 'red' : undefined}
+          value={running > 0 ? aggregatePct : 100}
+          animated={running > 0}
+        />
+      )}
+      {expanded && (
+        <Stack gap={6} mt={6} className="bg-tasks-list">
+          {tasks.map((task) => (
+            <div key={task.id} className={`bg-task-item is-${task.status}`}>
+              <Group justify="space-between" wrap="nowrap" gap={6}>
+                <Group gap={6} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
+                  {task.status === 'running' ? (
+                    <Loader size={12} style={{ flex: 'none' }} />
+                  ) : task.status === 'done' ? (
+                    <IconCheck size={13} color="var(--mantine-color-teal-6)" style={{ flex: 'none' }} />
+                  ) : (
+                    <IconAlertCircle size={13} color="var(--mantine-color-red-6)" style={{ flex: 'none' }} />
+                  )}
+                  <Text size="xs" fw={600} truncate="end">{task.title}</Text>
+                </Group>
+                {task.status !== 'running' && (
+                  <ActionIcon size="sm" variant="default" aria-label={`Dismiss ${task.title}`} onClick={() => dismissBackgroundTask(task.id)}>
+                    <IconX size={14} />
+                  </ActionIcon>
                 )}
-                <Text size="xs" fw={600} truncate="end">{task.title}</Text>
               </Group>
-              {task.status !== 'running' && (
-                <ActionIcon size="sm" variant="default" aria-label={`Dismiss ${task.title}`} onClick={() => dismissBackgroundTask(task.id)}>
-                  <IconX size={14} />
-                </ActionIcon>
+              {task.detail && (
+                <Text size="xs" c={task.status === 'error' ? 'red' : 'dimmed'} className="bg-task-detail">
+                  {task.detail}
+                </Text>
               )}
-            </Group>
-            {task.detail && (
-              <Text size="xs" c={task.status === 'error' ? 'red' : 'dimmed'} className="bg-task-detail">
-                {task.detail}
-              </Text>
-            )}
-            {task.status === 'running' && (
-              <Progress size={4} mt={4} value={task.progress ?? 100} animated />
-            )}
-          </div>
-        ))}
-      </Stack>
+              {task.status === 'running' && (
+                <Progress size={4} mt={4} value={task.progress ?? 100} animated />
+              )}
+            </div>
+          ))}
+        </Stack>
+      )}
     </AppShell.Section>
   );
 }

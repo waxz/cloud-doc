@@ -203,6 +203,27 @@ export function fixHtmlBaseAndUrls(rawHtml, sourceUrl = '') {
 }
 
 export function collectHtmlMediaUrls(rawHtml, sourceUrl = '', limit = 100) {
+  if (typeof DOMParser === 'undefined') {
+    const seen = new Set();
+    const baseUrl = resolveUrlAgainstBase(sourceUrl, sourceUrl);
+    const addCandidate = (raw) => {
+      const clean = resolveUrlAgainstBase(String(raw || '').replace(/&amp;/g, '&').trim(), baseUrl);
+      if (!/^https?:\/\//i.test(clean) || seen.has(clean)) return;
+      if (seen.size < limit) seen.add(clean);
+    };
+    const srcAttrRe = /\b(?:src|poster|data-src|data-original)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+    let m;
+    while ((m = srcAttrRe.exec(rawHtml)) !== null) addCandidate(m[1] ?? m[2]);
+    const srcsetRe = /\bsrcset\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+    while ((m = srcsetRe.exec(rawHtml)) !== null) {
+      mapSrcsetUrls(m[1] ?? m[2], (u) => { addCandidate(u); return u; });
+    }
+    CSS_URL_RE.lastIndex = 0;
+    while ((m = CSS_URL_RE.exec(rawHtml)) !== null) {
+      if (MEDIA_EXT_RE.test(m[2] || '')) addCandidate(m[2]);
+    }
+    return [...seen];
+  }
   const parsed = new DOMParser().parseFromString(String(rawHtml || ''), 'text/html');
   fixHtmlDocumentInPlace(parsed, sourceUrl, { fixLazy: true });
   const seen = new Set();
@@ -243,6 +264,22 @@ export function collectHtmlMediaUrls(rawHtml, sourceUrl = '', limit = 100) {
 
 export function rewriteHtmlResourceUrls(rawHtml, urlMap, sourceUrl = '') {
   if (!urlMap || !urlMap.size) return { html: rawHtml, replacedCount: 0 };
+  if (typeof DOMParser === 'undefined') {
+    let html = String(rawHtml || '');
+    let replacedCount = 0;
+    for (const [remoteUrl, localUrl] of urlMap.entries()) {
+      const variants = [remoteUrl, remoteUrl.replace(/&/g, '&amp;')];
+      for (const variant of variants) {
+        if (!variant || !html.includes(variant)) continue;
+        const parts = html.split(variant);
+        if (parts.length > 1) {
+          replacedCount += parts.length - 1;
+          html = parts.join(localUrl);
+        }
+      }
+    }
+    return { html, replacedCount };
+  }
   const parsed = new DOMParser().parseFromString(String(rawHtml || ''), 'text/html');
   fixHtmlDocumentInPlace(parsed, sourceUrl, { fixLazy: true });
   let replacedCount = 0;

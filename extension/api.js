@@ -352,10 +352,101 @@ export function isPdfUrl(rawUrl) {
     const u = new URL(trimmed);
     if (u.protocol !== 'http:' && u.protocol !== 'https:' && u.protocol !== 'file:') return false;
     const p = safeDecodeURIComponent(u.pathname).toLowerCase();
-    return p.endsWith('.pdf') || (p.includes('/api/files/') && p.includes('.pdf'));
+    if (p.endsWith('.pdf') || (p.includes('/api/files/') && p.includes('.pdf'))) return true;
+    // Extensionless PDF endpoints (e.g. https://arxiv.org/pdf/2407.21781, https://dl.acm.org/doi/pdf/..., https://openreview.net/pdf?id=...)
+    if (/(?:^|\/)pdf(?:\/|$)/i.test(p)) return true;
+    for (const [k, v] of u.searchParams.entries()) {
+      const kl = k.toLowerCase();
+      const vl = safeDecodeURIComponent(v).toLowerCase();
+      if ((kl === 'format' || kl === 'type' || kl === 'output' || kl === 'download') && vl === 'pdf') return true;
+      if ((kl === 'file' || kl === 'filename' || kl === 'doc' || kl === 'name') && vl.endsWith('.pdf')) return true;
+    }
+    return false;
   } catch {
     return false;
   }
+}
+
+/** Derives a clean `.pdf` filename from a URL (handles extensionless paths like arXiv `/pdf/2407.21781`). */
+export function pdfDisplayNameFromUrl(rawUrl, fallback = 'document.pdf') {
+  if (!rawUrl || typeof rawUrl !== 'string') return fallback;
+  try {
+    const u = new URL(rawUrl.trim());
+    const segs = u.pathname.split('/').filter(Boolean);
+    let base = segs.length ? safeDecodeURIComponent(segs[segs.length - 1]) : '';
+    if (!base || base.toLowerCase() === 'pdf') {
+      const param = u.searchParams.get('filename') || u.searchParams.get('file') || u.searchParams.get('id') || u.searchParams.get('paper');
+      if (param) base = safeDecodeURIComponent(param);
+    }
+    base = String(base || '').replace(/[\\/:*?"<>|]+/g, '_').trim();
+    if (!base || base.toLowerCase() === 'pdf') return fallback;
+    return /\.pdf$/i.test(base) ? base : `${base}.pdf`;
+  } catch {
+    const rawLast = safeDecodeURIComponent(rawUrl.split('?')[0].split('#')[0].split('/').pop() || '');
+    if (!rawLast) return fallback;
+    return /\.pdf$/i.test(rawLast) ? rawLast : `${rawLast}.pdf`;
+  }
+}
+
+/** Checks whether raw bytes start with a `%PDF-` header (within the first 1024 bytes per spec). */
+export function hasPdfMagicBytes(bytes) {
+  if (!bytes || bytes.byteLength < 5) return false;
+  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const limit = Math.min(view.byteLength - 5, 1024);
+  for (let i = 0; i <= limit; i++) {
+    if (
+      view[i] === 0x25 && // %
+      view[i + 1] === 0x50 && // P
+      view[i + 2] === 0x44 && // D
+      view[i + 3] === 0x46 && // F
+      view[i + 4] === 0x2d // -
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Parses filename from a `Content-Disposition` header if present. */
+export function filenameFromContentDisposition(header) {
+  if (!header || typeof header !== 'string') return '';
+  const utf8 = /filename\*\s*=\s*UTF-8''([^;\s]+)/i.exec(header);
+  if (utf8?.[1]) return safeDecodeURIComponent(utf8[1].replace(/^["']|["']$/g, '')).trim();
+  const basic = /filename\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(header);
+  return String(basic?.[1] || basic?.[2] || '').trim();
+}
+
+/** Lightweight HEAD / Range probe to detect PDF URLs served without `.pdf` in the URL path. */
+export async function probePdfUrl(rawUrl, { timeoutMs = 2000 } = {}) {
+  if (!isHttpUrl(rawUrl)) return false;
+  const hasPdfHeaders = (res) => {
+    const ctype = (res.headers.get('content-type') || '').toLowerCase();
+    if (ctype.includes('application/pdf') || ctype.includes('application/x-pdf')) return true;
+    const cd = filenameFromContentDisposition(res.headers.get('content-disposition'));
+    return /\.pdf$/i.test(cd);
+  };
+  const tryFetch = async (init) => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      return await fetch(rawUrl, { credentials: 'omit', signal: ctrl.signal, ...init });
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const head = await tryFetch({ method: 'HEAD' });
+  if (head) {
+    if (hasPdfHeaders(head)) return true;
+    const ctype = (head.headers.get('content-type') || '').toLowerCase();
+    if (head.ok && (ctype.includes('text/html') || ctype.includes('application/xhtml'))) return false;
+  }
+  const ranged = await tryFetch({ method: 'GET', headers: { Range: 'bytes=0-1023' } });
+  if (!ranged || (!ranged.ok && ranged.status !== 206)) return false;
+  if (hasPdfHeaders(ranged)) return true;
+  const bytes = new Uint8Array(await ranged.arrayBuffer().catch(() => new ArrayBuffer(0)));
+  return hasPdfMagicBytes(bytes);
 }
 
 export function isHtmlUrl(rawUrl) {

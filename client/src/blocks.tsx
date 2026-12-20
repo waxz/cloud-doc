@@ -9,6 +9,7 @@ import { api, type Comment } from './api';
 import { createBookmarkBlockSpec } from './bookmarkCard';
 import { collectHtmlMediaUrls, fixHtmlBaseAndUrls, fixHtmlDocumentInPlace, rewriteHtmlResourceUrls } from './htmlMedia';
 import { loadPdfjs, type PDFDocumentLoadingTask, type PDFDocumentProxy } from './pdf';
+import { startBackgroundTask } from './tasks';
 
 /**
  * A PDF shown inline, like BlockNote's image and video blocks: upload or
@@ -1027,7 +1028,6 @@ function HtmlReader({ url, name, sourceUrl, keywords }: { url: string; name: str
   const [inspecting, setInspecting] = useState(false);
   const [pickMode, setPickMode] = useState(true);
   const [savingHtml, setSavingHtml] = useState(false);
-  const [assetBusy, setAssetBusy] = useState<'fix' | 'media' | null>(null);
   const [assetStatus, setAssetStatus] = useState<{ text: string; isError?: boolean } | null>(null);
   const [inspectError, setInspectError] = useState('');
   const [inspectStatus, setInspectStatus] = useState('');
@@ -1294,83 +1294,82 @@ function HtmlReader({ url, name, sourceUrl, keywords }: { url: string; name: str
     }
   };
 
-  const fixHtmlLinksAndSave = async () => {
+  const fixHtmlLinksAndSave = () => {
     const fid = cloudFileId(url);
-    if (!fid || !rawHtmlRef.current || assetBusy) return;
-    setAssetBusy('fix');
-    setAssetStatus({ text: 'Fixing base & relative media links…' });
-    try {
-      const { html: fixedHtml, fixedCount } = fixHtmlBaseAndUrls(rawHtmlRef.current, sourceUrl);
-      await api.updateFileHtml(fid, fixedHtml);
-      rawHtmlRef.current = fixedHtml;
-      const fp = await computeSha256(new TextEncoder().encode(fixedHtml));
-      setHtmlFingerprint(fp);
-      undoStackRef.current = [];
-      setUndoCount(0);
-      setSrcDoc(sanitizeHtmlForSandbox(fixedHtml, sourceUrl));
-      setAssetStatus({
-        text: fixedCount > 0 ? `Fixed ${fixedCount} link/base attribute(s) and saved HTML.` : 'Links resolved and <base> stripped.',
-      });
-    } catch (err) {
-      setAssetStatus({ text: err instanceof Error ? err.message : 'Failed to fix HTML links', isError: true });
-    } finally {
-      setAssetBusy(null);
-    }
+    if (!fid || !rawHtmlRef.current) return;
+    const snapshot = rawHtmlRef.current;
+    void startBackgroundTask(
+      `Fix links · ${name || 'HTML'}`,
+      async (ctrl) => {
+        ctrl.update({ detail: 'Resolving base & relative links…', progress: 30 });
+        const { html: fixedHtml, fixedCount } = fixHtmlBaseAndUrls(snapshot, sourceUrl);
+        ctrl.update({ detail: 'Saving updated HTML…', progress: 75 });
+        await api.updateFileHtml(fid, fixedHtml);
+        rawHtmlRef.current = fixedHtml;
+        const fp = await computeSha256(new TextEncoder().encode(fixedHtml));
+        setHtmlFingerprint(fp);
+        undoStackRef.current = [];
+        setUndoCount(0);
+        setSrcDoc(sanitizeHtmlForSandbox(fixedHtml, sourceUrl));
+        return fixedCount > 0 ? `Fixed ${fixedCount} link/base attribute(s) and saved HTML.` : 'Links resolved and <base> stripped.';
+      },
+      { detail: 'Resolving links…', progress: 10 }
+    ).catch(() => undefined);
   };
 
-  const downloadMediaAssetsAndSave = async () => {
+  const downloadMediaAssetsAndSave = () => {
     const fid = cloudFileId(url);
-    if (!fid || !pageId || !rawHtmlRef.current || assetBusy) return;
-    const urls = collectHtmlMediaUrls(rawHtmlRef.current, sourceUrl);
+    if (!fid || !pageId || !rawHtmlRef.current) return;
+    const snapshot = rawHtmlRef.current;
+    const urls = collectHtmlMediaUrls(snapshot, sourceUrl);
     if (!urls.length) {
       setAssetStatus({ text: 'No external image, audio, or video URLs found in this HTML.' });
       return;
     }
-    setAssetBusy('media');
-    setAssetStatus({ text: `Downloading media 0/${urls.length}…` });
-    const urlMap = new Map<string, string>();
-    let done = 0;
-    let failed = 0;
-    try {
-      const queue = [...urls];
-      const workerCount = Math.min(4, queue.length);
-      await Promise.all(
-        Array.from({ length: workerCount }, async () => {
-          while (queue.length) {
-            const nextUrl = queue.shift()!;
-            try {
-              const saved = await api.downloadRemoteFile(pageId, nextUrl, undefined, sourceUrl || undefined);
-              if (saved?.url) urlMap.set(nextUrl, saved.url);
-              else failed++;
-            } catch {
-              failed++;
-            } finally {
-              done++;
-              setAssetStatus({ text: `Downloading media ${done}/${urls.length}…` });
+    void startBackgroundTask(
+      `Save media · ${name || 'HTML'}`,
+      async (ctrl) => {
+        const urlMap = new Map<string, string>();
+        let done = 0;
+        let failed = 0;
+        const queue = [...urls];
+        const workerCount = Math.min(4, queue.length);
+        await Promise.all(
+          Array.from({ length: workerCount }, async () => {
+            while (queue.length) {
+              const nextUrl = queue.shift()!;
+              try {
+                const saved = await api.downloadRemoteFile(pageId, nextUrl, undefined, sourceUrl || undefined);
+                if (saved?.url) urlMap.set(nextUrl, saved.url);
+                else failed++;
+              } catch {
+                failed++;
+              } finally {
+                done++;
+                ctrl.update({
+                  detail: `Downloading media ${done}/${urls.length}…`,
+                  progress: Math.round((done / urls.length) * 90),
+                });
+              }
             }
-          }
-        })
-      );
-      if (!urlMap.size) {
-        setAssetStatus({ text: `Could not download ${failed} external media resource(s) (blocked or unavailable).`, isError: true });
-        return;
-      }
-      const { html: nextHtml, replacedCount } = rewriteHtmlResourceUrls(rawHtmlRef.current, urlMap, sourceUrl);
-      await api.updateFileHtml(fid, nextHtml);
-      rawHtmlRef.current = nextHtml;
-      const fp = await computeSha256(new TextEncoder().encode(nextHtml));
-      setHtmlFingerprint(fp);
-      undoStackRef.current = [];
-      setUndoCount(0);
-      setSrcDoc(sanitizeHtmlForSandbox(nextHtml, sourceUrl));
-      setAssetStatus({
-        text: `Saved ${urlMap.size}/${urls.length} media resource(s) into Cloud Doc (${replacedCount} link(s) replaced)${failed ? `; ${failed} failed` : ''}.`,
-      });
-    } catch (err) {
-      setAssetStatus({ text: err instanceof Error ? err.message : 'Failed to localize media', isError: true });
-    } finally {
-      setAssetBusy(null);
-    }
+          })
+        );
+        if (!urlMap.size) {
+          throw new Error(`Could not download ${failed} external media resource(s) (blocked or unavailable).`);
+        }
+        ctrl.update({ detail: 'Rewriting HTML links…', progress: 95 });
+        const { html: nextHtml, replacedCount } = rewriteHtmlResourceUrls(snapshot, urlMap, sourceUrl);
+        await api.updateFileHtml(fid, nextHtml);
+        rawHtmlRef.current = nextHtml;
+        const fp = await computeSha256(new TextEncoder().encode(nextHtml));
+        setHtmlFingerprint(fp);
+        undoStackRef.current = [];
+        setUndoCount(0);
+        setSrcDoc(sanitizeHtmlForSandbox(nextHtml, sourceUrl));
+        return `Saved ${urlMap.size}/${urls.length} media resource(s) into Cloud Doc (${replacedCount} link(s) replaced)${failed ? `; ${failed} failed` : ''}.`;
+      },
+      { detail: `Downloading media 0/${urls.length}…`, progress: 0 }
+    ).catch(() => undefined);
   };
 
   // Selection, highlight-click, inspector picker, and scroll tracking inside the sandboxed HTML iframe.
@@ -1576,7 +1575,6 @@ function HtmlReader({ url, name, sourceUrl, keywords }: { url: string; name: str
                   className="pdf-tool"
                   aria-label="Fix base & relative URLs"
                   title="Fix image/media URLs (resolve relative/lazy links & remove <base>)"
-                  disabled={assetBusy !== null}
                   onClick={() => void fixHtmlLinksAndSave()}
                 >
                   <IconLink size={16} />
@@ -1587,7 +1585,6 @@ function HtmlReader({ url, name, sourceUrl, keywords }: { url: string; name: str
                     className="pdf-tool"
                     aria-label="Download media to Cloud Doc"
                     title="Download attached images, audio, and video into Cloud Doc & replace links"
-                    disabled={assetBusy !== null}
                     onClick={() => void downloadMediaAssetsAndSave()}
                   >
                     <IconCloudDownload size={16} />
@@ -1715,11 +1712,9 @@ function HtmlReader({ url, name, sourceUrl, keywords }: { url: string; name: str
       {assetStatus && (
         <div className={`html-inspect-msg html-asset-banner${assetStatus.isError ? ' is-error' : ''}`}>
           <span>{assetStatus.text}</span>
-          {assetBusy === null && (
-            <button type="button" className="html-asset-dismiss" aria-label="Dismiss" onClick={() => setAssetStatus(null)}>
-              <IconX size={13} />
-            </button>
-          )}
+          <button type="button" className="html-asset-dismiss" aria-label="Dismiss" onClick={() => setAssetStatus(null)}>
+            <IconX size={13} />
+          </button>
         </div>
       )}
       {keywordList.length > 0 && (

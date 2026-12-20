@@ -9,6 +9,10 @@ export interface PageGraphData {
   tags: string[];
 }
 
+export type DocumentClipMeta =
+  | { kind: 'bookmark'; url: string; title: string; note: string; keywords: string[] }
+  | { kind: 'html'; fileUrl: string; sourceUrl: string; fileName: string; caption: string; keywords: string[] };
+
 export const GRAPH_TEXT_LIMIT = 200_000;
 const TAG_RE = /(?<![\p{L}\p{N}_:/&=#])#([\p{L}\p{N}_-]{1,48})(?![\p{L}\p{N}_-])/gu;
 const HAS_LETTER_RE = /\p{L}/u;
@@ -32,6 +36,34 @@ export function normalizeCitationTitle(raw: string): string {
   if (slash >= 0) clean = clean.slice(slash + 1);
   clean = clean.replace(/^\.{1,2}/, '').replace(/\.md$/i, '').trim().toLocaleLowerCase();
   return clean;
+}
+
+/** Normalizes user-supplied keywords (comma/space separated or string array) into clean lowercase tags. */
+export function normalizeKeywords(raw: unknown): string[] {
+  const tokens: string[] = [];
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item === 'string') tokens.push(...item.split(','));
+    }
+  } else if (typeof raw === 'string') {
+    tokens.push(...(raw.includes(',') ? raw.split(',') : raw.split(/\s+/)));
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of tokens) {
+    const clean = part
+      .trim()
+      .replace(/^#+/, '')
+      .replace(/\s+/g, '-')
+      .replace(/[^\p{L}\p{N}_-]+/gu, '')
+      .slice(0, 48)
+      .toLocaleLowerCase();
+    if (!clean || !/\p{L}|\p{N}/u.test(clean) || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= 20) break;
+  }
+  return out;
 }
 
 /** Formats comma/whitespace-separated keyword metadata into `#keyword` tokens. */
@@ -137,12 +169,14 @@ export function extractDocumentData(fragment: Y.XmlFragment, ftsMax: number): {
   body: string;
   fileIds: string[];
   graph: PageGraphData;
+  clips: DocumentClipMeta[];
 } {
   const lines: string[] = [];
   const graphChunks: string[] = [];
   let graphLen = 0;
   const urls: string[] = [];
   const fileIds = new Set<string>();
+  const clips: DocumentClipMeta[] = [];
 
   const scanFileIds = (text: string) => {
     for (const m of text.matchAll(FILE_URL_RE)) fileIds.add(m[1]!);
@@ -186,16 +220,38 @@ export function extractDocumentData(fragment: Y.XmlFragment, ftsMax: number): {
         const tags = formatHashtags(attrs.keywords);
         if (tags) metaParts.push(tags);
         if (metaParts.length) parts.push(metaParts.join(' '));
+        if (node.nodeName === 'html' && typeof attrs.url === 'string' && attrs.url.trim()) {
+          clips.push({
+            kind: 'html',
+            fileUrl: attrs.url.trim().slice(0, 2000),
+            sourceUrl: typeof attrs.sourceUrl === 'string' ? attrs.sourceUrl.trim().slice(0, 2000) : '',
+            fileName: typeof attrs.name === 'string' ? attrs.name.trim().slice(0, 240) : '',
+            caption: typeof attrs.caption === 'string' ? attrs.caption.trim().slice(0, 1000) : '',
+            keywords: normalizeKeywords(attrs.keywords),
+          });
+        }
       } else if (node.nodeName === 'bookmark') {
         const metaParts: string[] = [];
-        if (typeof attrs.title === 'string' && attrs.title) metaParts.push(attrs.title);
-        if (typeof attrs.url === 'string' && attrs.url) metaParts.push(attrs.url);
+        const bmUrl = typeof attrs.url === 'string' ? attrs.url.trim().slice(0, 2000) : '';
+        const bmTitle = typeof attrs.title === 'string' ? attrs.title.trim().slice(0, 300) : '';
+        const bmNote = typeof attrs.note === 'string' ? attrs.note.trim().slice(0, 1000) : '';
+        if (bmTitle) metaParts.push(bmTitle);
+        if (bmUrl) metaParts.push(bmUrl);
         if (typeof attrs.host === 'string' && attrs.host) metaParts.push(attrs.host);
         if (typeof attrs.savedAt === 'string' && attrs.savedAt) metaParts.push(attrs.savedAt);
         const tags = formatHashtags(attrs.keywords);
         if (tags) metaParts.push(tags);
-        if (typeof attrs.note === 'string' && attrs.note) metaParts.push(attrs.note);
+        if (bmNote) metaParts.push(bmNote);
         if (metaParts.length) parts.push(metaParts.join(' '));
+        if (/^https?:\/\//i.test(bmUrl)) {
+          clips.push({
+            kind: 'bookmark',
+            url: bmUrl,
+            title: bmTitle || bmUrl,
+            note: bmNote,
+            keywords: normalizeKeywords(attrs.keywords),
+          });
+        }
       }
     }
     for (const child of node.toArray()) {
@@ -228,5 +284,6 @@ export function extractDocumentData(fragment: Y.XmlFragment, ftsMax: number): {
     body,
     fileIds: [...fileIds].sort(),
     graph,
+    clips,
   };
 }

@@ -13,12 +13,14 @@ import {
   matchCloudPdfFile,
   openNoteEditorTab,
   openViewerTab,
+  pdfDisplayNameFromUrl,
+  probePdfUrl,
   removePdfSession,
   safeDecodeURIComponent,
   samePdfSessionTarget,
   savePrefs,
 } from './api.js';
-import { saveUrlAsBookmark, scrapeAndSaveTab } from './clipper.js';
+import { dispatchBackgroundTask, mountBackgroundTasksBar } from './tasks.js';
 
 const loginView = document.getElementById('login-view');
 const appView = document.getElementById('app-view');
@@ -59,6 +61,7 @@ const optScrapeDownloadMedia = document.getElementById('opt-scrape-download-medi
 const clipConfigureBtn = document.getElementById('clip-configure-btn');
 const clipTargetHint = document.getElementById('clip-target-hint');
 const clipStatus = document.getElementById('clip-status');
+const bgTasksSection = document.getElementById('bg-tasks-section');
 
 const settingPdfWorkspace = document.getElementById('setting-pdf-workspace');
 const settingPdfProject = document.getElementById('setting-pdf-project');
@@ -113,14 +116,25 @@ function formatBytes(n) {
 async function detectActiveTabPdf() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   const rawUrl = tab?.url || '';
-  if (isPdfUrl(rawUrl)) {
-    activeTabPdfUrl = rawUrl;
-    const cleanName = safeDecodeURIComponent(rawUrl.split('?')[0].split('#')[0].split('/').pop() || 'document.pdf');
-    tabPdfName.textContent = cleanName;
+  const showDetectedPdf = (url) => {
+    activeTabPdfUrl = url;
+    tabPdfName.textContent = pdfDisplayNameFromUrl(url);
     tabPdfCard.classList.remove('hidden');
+  };
+  if (isPdfUrl(rawUrl)) {
+    showDetectedPdf(rawUrl);
   } else {
     activeTabPdfUrl = '';
     tabPdfCard.classList.add('hidden');
+    if (isHttpUrl(rawUrl)) {
+      void probePdfUrl(rawUrl).then((detected) => {
+        if (!detected || activeTabInfo?.url !== rawUrl || activeTabPdfUrl) return;
+        showDetectedPdf(rawUrl);
+        if (workspaceSelect.value) {
+          void loadWorkspacePdfs(workspaceSelect.value);
+        }
+      });
+    }
   }
 
   if (tab?.id && isHttpUrl(rawUrl)) {
@@ -951,27 +965,20 @@ settingScrapeFolder?.addEventListener('change', async () => {
 
 saveBookmarkBtn.addEventListener('click', async () => {
   if (!activeTabInfo) return;
-  saveBookmarkBtn.disabled = true;
-  scrapeHtmlBtn.disabled = true;
-  saveBookmarkBtn.textContent = 'Saving…';
+  const payload = {
+    tabId: activeTabInfo.id,
+    url: activeTabInfo.url,
+    title: activeTabInfo.title,
+    note: bookmarkNoteInput.value.trim(),
+    keywords: clipKeywordsInput.value.trim(),
+  };
+  bookmarkNoteInput.value = '';
+  clipKeywordsInput.value = '';
   clipStatus.classList.add('hidden');
   try {
-    const res = await saveUrlAsBookmark({
-      url: activeTabInfo.url,
-      title: activeTabInfo.title,
-      note: bookmarkNoteInput.value.trim(),
-      keywords: clipKeywordsInput.value.trim(),
-    });
-    bookmarkNoteInput.value = '';
-    clipKeywordsInput.value = '';
-    showClipStatus(`Bookmarked to "${res.pageTitle}"`, { linkUrl: res.cloudUrl, keywords: res.keywords });
-    if (activePopupTab === 'clips') void loadWorkspaceClips(workspaceSelect.value);
+    await dispatchBackgroundTask('bookmark', payload);
   } catch (err) {
-    showClipStatus(err?.message || 'Could not save bookmark', { isError: true });
-  } finally {
-    saveBookmarkBtn.disabled = false;
-    scrapeHtmlBtn.disabled = false;
-    saveBookmarkBtn.textContent = 'Save Bookmark';
+    showClipStatus(err?.message || 'Could not queue bookmark task', { isError: true });
   }
 });
 
@@ -985,48 +992,32 @@ optScrapeDownloadMedia?.addEventListener('change', () => {
 
 scrapeHtmlBtn.addEventListener('click', async () => {
   if (!activeTabInfo) return;
-  saveBookmarkBtn.disabled = true;
-  scrapeHtmlBtn.disabled = true;
-  scrapeHtmlBtn.textContent = 'Scraping…';
+  const payload = {
+    tabId: activeTabInfo.id,
+    url: activeTabInfo.url,
+    title: activeTabInfo.title,
+    keywords: clipKeywordsInput.value.trim(),
+    fixUrls: optScrapeFixUrls ? Boolean(optScrapeFixUrls.checked) : true,
+    downloadMedia: optScrapeDownloadMedia ? Boolean(optScrapeDownloadMedia.checked) : false,
+  };
+  clipKeywordsInput.value = '';
   clipStatus.classList.add('hidden');
   try {
-    const res = await scrapeAndSaveTab({
-      tabId: activeTabInfo.id,
-      url: activeTabInfo.url,
-      title: activeTabInfo.title,
-      keywords: clipKeywordsInput.value.trim(),
-      fixUrls: optScrapeFixUrls ? Boolean(optScrapeFixUrls.checked) : true,
-      downloadMedia: optScrapeDownloadMedia ? Boolean(optScrapeDownloadMedia.checked) : false,
-      onProgress: (done, total) => {
-        scrapeHtmlBtn.textContent = `Media ${done}/${total}…`;
-      },
-    });
-    clipKeywordsInput.value = '';
-    const mediaNote = res.mediaStats && res.mediaStats.total > 0
-      ? ` (${res.mediaStats.savedCount}/${res.mediaStats.total} media saved)`
-      : '';
-    showClipStatus(`Saved HTML "${res.pageTitle}"${mediaNote}`, {
-      linkUrl: res.cloudUrl,
-      viewerParams: res.file?.url ? {
-        kind: 'html',
-        url: res.file.url,
-        name: res.file.name || res.pageTitle,
-        workspaceId: res.workspaceId,
-        projectId: res.projectId,
-        pageId: res.pageId,
-        sourceUrl: activeTabInfo.url,
-      } : null,
-      keywords: res.keywords,
-    });
-    if (activePopupTab === 'clips') void loadWorkspaceClips(workspaceSelect.value);
-    void loadWorkspacePdfs(workspaceSelect.value);
+    await dispatchBackgroundTask('scrape', payload);
   } catch (err) {
-    showClipStatus(err?.message || 'Could not scrape HTML', { isError: true });
-  } finally {
-    saveBookmarkBtn.disabled = false;
-    scrapeHtmlBtn.disabled = false;
-    scrapeHtmlBtn.textContent = 'Scrape HTML';
+    showClipStatus(err?.message || 'Could not queue scrape task', { isError: true });
   }
+});
+
+mountBackgroundTasksBar(bgTasksSection, {
+  onBeforeNavigate: () => window.close(),
+  onTasksUpdated: (_tasks, completed) => {
+    if (!currentSession || !workspaceSelect.value) return;
+    if (completed.some((t) => t.status === 'done' && (t.kind === 'bookmark' || t.kind === 'scrape'))) {
+      if (activePopupTab === 'clips') void loadWorkspaceClips(workspaceSelect.value);
+      void loadWorkspacePdfs(workspaceSelect.value);
+    }
+  },
 });
 
 (async () => {

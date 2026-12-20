@@ -16,7 +16,7 @@ import { avatarUrl, requireUser, type User } from './auth.js';
 import { checkCommentLimit, checkPageLimit, deletePageHistory, pastCommentLimit, pastPageLimit, storageById, storageClient, workspaceLimits, workspaceOfPage, workspaceUsage } from './storage.js';
 import { syncPageCommentsToStorage, syncWorkspaceManifest } from './sync-storage.js';
 import { cloneFilesToWorkspace, deleteTreeFiles, detachMovedFiles, removeUnsharedFile } from './files.js';
-import { extractTags, normalizeCitationTitle, parseStoredGraph } from './graph.js';
+import { extractTags, normalizeCitationTitle, normalizeKeywords, parseStoredGraph } from './graph.js';
 import type { Env } from './env.js';
 import { fileIdsInText } from './rewrite.js';
 import { exportRoom, loadRoom, room, tellRoom } from './rooms.js';
@@ -634,34 +634,6 @@ export async function insertPdfBlock(req: Request, env: Env, u: User | null, id:
     throw new HttpError(response.status, result.error ?? 'could not insert PDF block');
   }
   return json(await response.json(), 201);
-}
-
-/** Normalizes user-supplied keywords (comma/space separated or string array) into clean lowercase tags. */
-function normalizeKeywords(raw: unknown): string[] {
-  const tokens: string[] = [];
-  if (Array.isArray(raw)) {
-    for (const item of raw) {
-      if (typeof item === 'string') tokens.push(...item.split(','));
-    }
-  } else if (typeof raw === 'string') {
-    tokens.push(...(raw.includes(',') ? raw.split(',') : raw.split(/\s+/)));
-  }
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const part of tokens) {
-    const clean = part
-      .trim()
-      .replace(/^#+/, '')
-      .replace(/\s+/g, '-')
-      .replace(/[^\p{L}\p{N}_-]+/gu, '')
-      .slice(0, 48)
-      .toLocaleLowerCase();
-    if (!clean || !/\p{L}|\p{N}/u.test(clean) || seen.has(clean)) continue;
-    seen.add(clean);
-    out.push(clean);
-    if (out.length >= 20) break;
-  }
-  return out;
 }
 
 /** Inserts an embedded HTML viewer block into a page (mirrors `insertPdfBlock`). */
@@ -2113,6 +2085,19 @@ function parseKeywordsJson(raw: string | null | undefined): string[] {
   }
 }
 
+/** Flushes live bookmark/HTML clip metadata from a page's room into D1 `web_clips`. */
+export async function syncPageClips(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
+  const user = requireUser(u);
+  const access = await requirePage(req, env, user, id, 'editor');
+  if (access.viaShare) throw new HttpError(403, 'share links cannot sync clips');
+  const response = await (await room(env, id)).fetch(new Request('http://room/sync-clips', { method: 'POST' }));
+  if (!response.ok) {
+    const result = await response.json().catch(() => ({})) as { error?: string };
+    throw new HttpError(response.status, result.error ?? 'could not sync clips');
+  }
+  return json({ synced: true });
+}
+
 /** Lists and searches saved bookmarks and scraped HTML clips across visible projects in a workspace. */
 export async function listWorkspaceClips(env: Env, u: User | null, wid: string, reqUrl: URL): Promise<Response> {
   const user = requireUser(u);
@@ -2209,7 +2194,8 @@ export async function listWorkspaceClips(env: Env, u: User | null, wid: string, 
     .map(([keyword, count]) => ({ keyword, count }));
 
   const kindFilter = reqUrl.searchParams.get('kind') || 'all';
-  const kwFilter = (reqUrl.searchParams.get('keyword') || '').trim().replace(/^#+/, '').toLocaleLowerCase();
+  const rawKw = reqUrl.searchParams.get('keyword') || '';
+  const kwFilter = normalizeKeywords(rawKw)[0] || rawKw.trim().replace(/^#+/, '').toLocaleLowerCase();
   const rawQuery = (reqUrl.searchParams.get('q') || '').trim().toLocaleLowerCase();
   const terms = rawQuery.split(/\s+/).map((t) => t.replace(/^#+/, '')).filter(Boolean).slice(0, 8);
 

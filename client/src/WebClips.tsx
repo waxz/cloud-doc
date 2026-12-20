@@ -93,7 +93,7 @@ export function WebClips({
           />
         </Group>
 
-        {keywords.length > 0 && (
+        {(keywords.length > 0 || selectedKeyword) && (
           <Group gap={6} wrap="wrap">
             {selectedKeyword && (
               <Button size="compact-xs" variant="subtle" onClick={() => setSelectedKeyword('')}>

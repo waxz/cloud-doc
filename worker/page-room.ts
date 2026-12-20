@@ -9,7 +9,7 @@ import { HttpError, json, newId, readJson, str } from './http.js';
 import { storageClient, checkQuota, checkWorkspaceQuota, historyKey, maxPageBytes, pageDocKey, resolveStorage, storageById, workspaceOfPage, workspacePrimaryStorage, pastStorageLimit } from './storage.js';
 import { SYNC_DOC_COOLDOWN_MS, syncPageDocToStorage, syncWorkspaceManifest } from './sync-storage.js';
 import { syncFileRefs } from './files.js';
-import { extractDocumentData, formatHashtags } from './graph.js';
+import { type DocumentClipMeta, extractDocumentData, formatHashtags } from './graph.js';
 import { deriveId, fileIdsInText, rewriteDocument } from './rewrite.js';
 
 /** BlockNote keeps the document in this XML fragment; the title lives in `meta`. */
@@ -281,6 +281,14 @@ export class PageRoom extends YServer<Env> {
       this.lastReportedBytes = baseBytes + updateBytes;
     }
     this.persisted = { sv: Y.encodeStateVector(this.document), hash: this.stateVector(), baseBytes, updateBytes, updateRows: updates.length };
+    if (this.getKv('clips_sig') === undefined) {
+      const { clips } = extractDocumentData(this.document.getXmlFragment(FRAGMENT), INDEX_TEXT_MAX);
+      const clipsSig = hashText(JSON.stringify(clips));
+      await syncWebClipsForPage(this.env, this.name, clips).then(
+        () => this.setKv('clips_sig', clipsSig),
+        (err) => console.error('web clips backfill failed', err)
+      );
+    }
   }
 
   async onSave(): Promise<void> {
@@ -295,10 +303,10 @@ export class PageRoom extends YServer<Env> {
   }
 
   /** Serializes saves so concurrent debounce, disconnect, and offload steps never race. */
-  private persist(force: boolean): Promise<void> {
+  private persist(force: boolean, options?: { skipClipSync?: boolean }): Promise<void> {
     const run = this.persistChain.then(
-      () => this.persistInner(force),
-      () => this.persistInner(force)
+      () => this.persistInner(force, options),
+      () => this.persistInner(force, options)
     );
     this.persistChain = run.catch(() => undefined);
     return run;
@@ -309,7 +317,7 @@ export class PageRoom extends YServer<Env> {
    * (title, search text, file references) and the history. `force` skips the D1 throttle.
    * Saves are triggered by document edits only; unchanged state writes nothing.
    */
-  private async persistInner(force: boolean): Promise<void> {
+  private async persistInner(force: boolean, options?: { skipClipSync?: boolean }): Promise<void> {
     if (this.deleted) return; // a save still pending when the page was deleted must not bring it back
     this.ensureTables();
     const saved = (this.persisted ??= { sv: new Uint8Array([0]), hash: '', baseBytes: 0, updateBytes: 0, updateRows: 0 });
@@ -371,7 +379,7 @@ export class PageRoom extends YServer<Env> {
     // The last person leaving: tidy up a long list of updates now, so the next load reads one copy.
     if (force && saved.updateRows >= COMPACT_ON_LEAVE) this.compact();
     if (docChanged) this.setKv('sync_dirty', '1');
-    await this.reindex(force);
+    await this.reindex(force, options);
 
     // Automatic history: at most every 10 minutes, and only if something changed.
     const last = Number(this.getKv('last_snapshot_at') ?? 0);
@@ -390,20 +398,23 @@ export class PageRoom extends YServer<Env> {
    * while people keep typing, the rest by an alarm, and the final one when the last person leaves.
    * A new title or icon is written straight away so the sidebar follows renames.
    */
-  private async reindex(force: boolean): Promise<void> {
+  private async reindex(force: boolean, options?: { skipClipSync?: boolean }): Promise<void> {
     const title = this.title();
     const icon = String(this.document.getMap('meta').get('icon') ?? '').slice(0, 16);
-    const { body, fileIds: used, graph } = extractDocumentData(this.document.getXmlFragment(FRAGMENT), INDEX_TEXT_MAX);
+    const { body, fileIds: used, graph, clips } = extractDocumentData(this.document.getXmlFragment(FRAGMENT), INDEX_TEXT_MAX);
     const graphJson = JSON.stringify(graph);
     const headSig = hashText(`${title}\u0000${icon}`);
     const graphSig = hashText(graphJson);
     const sig = hashText(`${headSig}\u0000${body}`);
     const refsSig = used.join(',');
+    const clipsSig = hashText(JSON.stringify(clips));
     const indexChanged = this.getKv('indexed_sig') !== sig;
     const graphChanged = this.getKv('graph_sig') !== graphSig;
     const refsChanged = this.getKv('refs_sig') !== refsSig;
+    const clipsChanged = !options?.skipClipSync && this.getKv('clips_sig') !== clipsSig;
     const syncDirty = this.getKv('sync_dirty') === '1';
-    if (!indexChanged && !graphChanged && !refsChanged && !syncDirty) return;
+    if (options?.skipClipSync) this.setKv('clips_sig', clipsSig);
+    if (!indexChanged && !graphChanged && !refsChanged && !clipsChanged && !syncDirty) return;
 
     const since = Date.now() - Number(this.getKv('indexed_at') ?? 0);
     const renamed = this.getKv('head_sig') !== headSig;
@@ -432,6 +443,13 @@ export class PageRoom extends YServer<Env> {
     // Which files the page uses, so a file can be shared by several pages and survive them.
     if (refsChanged) {
       await syncFileRefs(this.env, this.name, used).then(() => this.setKv('refs_sig', refsSig), (err) => console.error('file refs failed', err));
+    }
+    // Keep D1 web_clips keywords/title/url/note in sync whenever bookmark or clipped HTML blocks change.
+    if (clipsChanged) {
+      await syncWebClipsForPage(this.env, this.name, clips).then(
+        () => this.setKv('clips_sig', clipsSig),
+        (err) => console.error('web clips sync failed', err)
+      );
     }
     // Mirror live Yjs page bytes (and workspace index when renamed) under the auto-sync rate limiter;
     // if rate-limited, keep `sync_dirty = '1'` and schedule an alarm so trailing edits flush safely.
@@ -809,8 +827,7 @@ export class PageRoom extends YServer<Env> {
           htmlEl.setAttribute('pageId', this.name);
           appendBlockToFragment(this.document.getXmlFragment(FRAGMENT), htmlEl);
         });
-        await this.persist(true);
-        await this.reindex(true);
+        await this.persist(true, { skipClipSync: true });
         return json({ inserted: true, url, name, sourceUrl, keywords }, 201);
       }
       if (request.method === 'POST' && path === '/insert-bookmark') {
@@ -835,9 +852,12 @@ export class PageRoom extends YServer<Env> {
           item.setAttribute('savedAt', dateStr);
           appendBlockToFragment(this.document.getXmlFragment(FRAGMENT), item);
         });
-        await this.persist(true);
-        await this.reindex(true);
+        await this.persist(true, { skipClipSync: true });
         return json({ inserted: true, url, title, keywords }, 201);
+      }
+      if (request.method === 'POST' && path === '/sync-clips') {
+        await this.persist(true);
+        return json({ synced: true });
       }
       const body = (await request.json().catch(() => ({}))) as {
         by?: string;
@@ -1055,4 +1075,114 @@ export function fragmentText(node: Y.XmlFragment | Y.XmlElement | Y.XmlText): st
     }
   }
   return parts.join('\n');
+}
+
+/**
+ * Mirrors edited bookmark cards and clipped HTML metadata (keywords, title, URL, note) from the
+ * live Yjs document into D1 `web_clips` so keyword filters and clip search always stay current.
+ */
+async function syncWebClipsForPage(env: Env, pageId: string, clips: DocumentClipMeta[]): Promise<void> {
+  const bookmarkBlocks = clips.filter((c): c is Extract<DocumentClipMeta, { kind: 'bookmark' }> => c.kind === 'bookmark');
+  const htmlBlocks = clips.filter((c): c is Extract<DocumentClipMeta, { kind: 'html' }> => c.kind === 'html');
+
+  const { results: existing } = await env.DB.prepare(
+    `SELECT id, kind, title, url, file_url, note, keywords_json
+     FROM web_clips
+     WHERE page_id = ?
+     ORDER BY created_at ASC, id ASC`
+  )
+    .bind(pageId)
+    .all<{
+      id: string;
+      kind: 'bookmark' | 'html';
+      title: string;
+      url: string;
+      file_url: string;
+      note: string;
+      keywords_json: string;
+    }>();
+
+  if (!existing.length && !bookmarkBlocks.length) return;
+
+  const stmts: D1PreparedStatement[] = [];
+  const usedBmIds = new Set<string>();
+  const bmRows = existing.filter((r) => r.kind === 'bookmark');
+  const unmatchedBlocks: typeof bookmarkBlocks = [];
+  const paired: { row: (typeof bmRows)[number]; block: (typeof bookmarkBlocks)[number] }[] = [];
+
+  // Pass 1: exact URL match.
+  for (const block of bookmarkBlocks) {
+    const match = bmRows.find((r) => !usedBmIds.has(r.id) && r.url === block.url);
+    if (match) {
+      usedBmIds.add(match.id);
+      paired.push({ row: match, block });
+    } else {
+      unmatchedBlocks.push(block);
+    }
+  }
+  // Pass 2: exact title match (when URL was edited).
+  const stillUnmatched: typeof bookmarkBlocks = [];
+  for (const block of unmatchedBlocks) {
+    const match = bmRows.find((r) => !usedBmIds.has(r.id) && r.title === block.title);
+    if (match) {
+      usedBmIds.add(match.id);
+      paired.push({ row: match, block });
+    } else {
+      stillUnmatched.push(block);
+    }
+  }
+  // Pass 3: single remaining bookmark edited in both title and URL.
+  const remainingRows = bmRows.filter((r) => !usedBmIds.has(r.id));
+  if (stillUnmatched.length === 1 && remainingRows.length === 1) {
+    usedBmIds.add(remainingRows[0]!.id);
+    paired.push({ row: remainingRows[0]!, block: stillUnmatched.shift()! });
+  }
+
+  for (const { row, block } of paired) {
+    const kwJson = JSON.stringify(block.keywords);
+    if (row.title !== block.title || row.url !== block.url || row.note !== block.note || row.keywords_json !== kwJson) {
+      stmts.push(
+        env.DB.prepare('UPDATE web_clips SET title = ?, url = ?, note = ?, keywords_json = ? WHERE id = ?')
+          .bind(block.title, block.url, block.note, kwJson, row.id)
+      );
+    }
+  }
+
+  if (stillUnmatched.length) {
+    const meta = await env.DB.prepare(
+      'SELECT p.project_id, pr.workspace_id FROM pages p JOIN projects pr ON pr.id = p.project_id WHERE p.id = ?'
+    )
+      .bind(pageId)
+      .first<{ project_id: string; workspace_id: string }>();
+    if (meta) {
+      const now = Date.now();
+      for (const block of stillUnmatched) {
+        stmts.push(
+          env.DB.prepare(
+            `INSERT INTO web_clips (id, workspace_id, project_id, page_id, kind, title, url, file_url, file_name, keywords_json, note, created_by, created_at)
+             VALUES (?, ?, ?, ?, 'bookmark', ?, ?, '', '', ?, ?, NULL, ?)`
+          ).bind(newId(), meta.workspace_id, meta.project_id, pageId, block.title, block.url, JSON.stringify(block.keywords), block.note, now)
+        );
+      }
+    }
+  }
+
+  // Update metadata for already-indexed clipped HTML rows only (never auto-index plain HTML attachments).
+  const usedHtmlIds = new Set<string>();
+  const htmlRows = existing.filter((r) => r.kind === 'html');
+  for (const block of htmlBlocks) {
+    const match = htmlRows.find((r) => !usedHtmlIds.has(r.id) && r.file_url === block.fileUrl)
+      ?? (block.sourceUrl ? htmlRows.find((r) => !usedHtmlIds.has(r.id) && r.url === block.sourceUrl) : undefined);
+    if (!match) continue;
+    usedHtmlIds.add(match.id);
+    const kwJson = JSON.stringify(block.keywords);
+    if (match.note !== block.caption || match.keywords_json !== kwJson) {
+      stmts.push(
+        env.DB.prepare('UPDATE web_clips SET note = ?, keywords_json = ? WHERE id = ?')
+          .bind(block.caption, kwJson, match.id)
+      );
+    }
+  }
+
+  if (stmts.length) await env.DB.batch(stmts);
 }

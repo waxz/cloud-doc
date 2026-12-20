@@ -793,3 +793,253 @@ html.dark .clip-kind-badge.is-html {
   font-weight: 600;
   color: var(--ok-text);
 }
+
+/* Collapsible non-blocking background tasks progress bar */
+.ext-bg-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.ext-bg-bar.is-running {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+}
+
+.ext-bg-bar.has-error {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--line));
+}
+
+.ext-bg-bar-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ext-bg-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.ext-bg-toggle-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ext-bg-toggle-label {
+  flex: none;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.ext-bg-count {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.5;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.ext-bg-count.is-error {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.ext-bg-summary {
+  min-width: 0;
+  flex: 1;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ext-bg-caret {
+  flex: none;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.ext-bg-clear {
+  flex: none;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  cursor: pointer;
+}
+
+.ext-bg-clear:hover {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+}
+
+.ext-bg-progress {
+  position: relative;
+  height: 4px;
+  width: 100%;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--line) 80%, transparent);
+  overflow: hidden;
+}
+
+.ext-bg-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+
+.ext-bg-bar.has-error .ext-bg-progress-fill {
+  background: var(--danger);
+}
+
+.ext-bg-progress-fill.is-indeterminate {
+  position: absolute;
+  width: 40%;
+  animation: ext-bg-slide 1.2s ease-in-out infinite;
+}
+
+@keyframes ext-bg-slide {
+  0% { left: -40%; }
+  100% { left: 100%; }
+}
+
+.ext-bg-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 160px;
+  overflow-y: auto;
+  padding-top: 2px;
+}
+
+.ext-bg-task {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
+.ext-bg-task.is-error {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--line));
+}
+
+.ext-bg-task-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.ext-bg-badge {
+  flex: none;
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.ext-bg-badge.is-scrape {
+  background: #f0fdfa;
+  color: #0f766e;
+}
+
+html.dark .ext-bg-badge.is-scrape {
+  background: #042f2e;
+  color: #5eead4;
+}
+
+.ext-bg-task-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ext-bg-task-state {
+  flex: none;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.ext-bg-task.is-error .ext-bg-task-state {
+  color: var(--danger);
+}
+
+.ext-bg-task.is-done .ext-bg-task-state {
+  color: var(--ok-text);
+}
+
+.ext-bg-task-detail {
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ext-bg-task.is-error .ext-bg-task-detail {
+  color: var(--danger);
+}
+
+.ext-bg-task-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ext-bg-action-btn {
+  text-decoration: none;
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.ext-bg-action-btn:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
