@@ -98,6 +98,29 @@ body {
   max-width: 200px;
 }
 
+.ext-inline-create {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ext-input {
+  height: 28px;
+  width: 150px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.ext-input:focus {
+  outline: 2px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  border-color: var(--accent);
+}
+
 .ext-btn {
   display: inline-flex;
   align-items: center;

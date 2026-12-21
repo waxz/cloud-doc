@@ -159,10 +159,12 @@ function InstanceSettings({ onError }: { onError: (m: string) => void }) {
   const [rateMin, setRateMin] = useState<number | string>(600);
   const [rateHour, setRateHour] = useState<number | string>('');
   const [cap, setCap] = useState<number | string>('');
+  const [autoDeleteHours, setAutoDeleteHours] = useState<number | string>('');
+  const [pgNote, setPgNote] = useState('');
   const [defComments, setDefComments] = useState<number | string>('');
   const [pageMb, setPageMb] = useState<number | string>(10);
   const [workspaces, setWorkspaces] = useState<{ id: string; name: string }[]>([]);
-  const show = (s: InstanceSettings) => (setSaved(s), setEmail(s.adminEmail), setDefStorage(s.defaultStorageLimit ? +(s.defaultStorageLimit / MB).toFixed(2) : ''), setDefPages(s.defaultMaxPages ?? ''), setFileMb(s.maxFileBytes ? +(s.maxFileBytes / MB).toFixed(2) : ''), setRateMin(s.ratePerMinute), setRateHour(s.ratePerHour || ''), setCap(s.playgroundMaxUsers ?? ''), setDefComments(s.defaultMaxComments ?? ''), setPageMb(+(s.maxPageBytes / MB).toFixed(2)));
+  const show = (s: InstanceSettings) => (setSaved(s), setEmail(s.adminEmail), setDefStorage(s.defaultStorageLimit ? +(s.defaultStorageLimit / MB).toFixed(2) : ''), setDefPages(s.defaultMaxPages ?? ''), setFileMb(s.maxFileBytes ? +(s.maxFileBytes / MB).toFixed(2) : ''), setRateMin(s.ratePerMinute), setRateHour(s.ratePerHour || ''), setCap(s.playgroundMaxUsers ?? ''), setAutoDeleteHours(s.playgroundAutoDeleteHours ?? ''), setDefComments(s.defaultMaxComments ?? ''), setPageMb(+(s.maxPageBytes / MB).toFixed(2)));
   const [note, setNote] = useState('');
   useEffect(() => {
     api.adminSettings().then(show, (e) => onError(errorText(e)));
@@ -211,7 +213,6 @@ function InstanceSettings({ onError }: { onError: (m: string) => void }) {
               maxFileBytes: n(fileMb) == null ? null : Math.round(n(fileMb)! * MB),
               ratePerMinute: rateMin === '' ? null : Math.max(0, Math.floor(Number(rateMin))),
               ratePerHour: rateHour === '' ? null : Math.max(0, Math.floor(Number(rateHour))),
-              playgroundMaxUsers: n(cap),
               defaultMaxComments: n(defComments) == null ? null : Math.floor(n(defComments)!),
               maxPageBytes: n(pageMb) == null ? null : Math.round(n(pageMb)! * MB),
             }));
@@ -223,9 +224,9 @@ function InstanceSettings({ onError }: { onError: (m: string) => void }) {
         }}
       >
         <Stack gap="xs">
-          <Text fw={600} size="sm">Limits for a playground</Text>
+          <Text fw={600} size="sm">Global limits &amp; defaults</Text>
           <Text size="sm" c="dimmed">
-            To let people try the app without a risk to your storage or your Cloudflare allowance, give new workspaces a storage limit and a page limit, and cap the size of a single file.
+            Instance-wide caps and default quotas for new workspaces. Applies everywhere regardless of whether playground registration is on.
             Each workspace's own limits (open its settings from the sidebar, as admin) can be changed afterwards. Empty means no limit.
           </Text>
           <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
@@ -236,7 +237,6 @@ function InstanceSettings({ onError }: { onError: (m: string) => void }) {
             <NumberInput label="Largest single file (MB)" description="Applies everywhere" min={0} decimalScale={2} value={fileMb} onChange={(v) => (setFileMb(v), setLimitNote(''))} />
             <NumberInput label="Requests per person per minute" description="0 = no limit; admins are exempt" min={0} allowDecimal={false} value={rateMin} onChange={(v) => (setRateMin(v), setLimitNote(''))} />
             <NumberInput label="Requests per person per hour" description="Empty or 0 = no limit" min={0} allowDecimal={false} value={rateHour} onChange={(v) => (setRateHour(v), setLimitNote(''))} />
-            <NumberInput label="Stop open sign-up at (accounts)" description={`Now ${saved.accounts}. Empty = no cap`} min={0} allowDecimal={false} value={cap} onChange={(v) => (setCap(v), setLimitNote(''))} />
           </SimpleGrid>
           <Group gap="sm">
             <Button type="submit" size="xs">Save limits</Button>
@@ -244,10 +244,15 @@ function InstanceSettings({ onError }: { onError: (m: string) => void }) {
           </Group>
         </Stack>
       </form>
+      <Divider />
       <Stack gap="xs">
+        <Group gap="xs">
+          <Text fw={600} size="sm">Playground</Text>
+          {saved.openRegistration && <Badge color="orange" variant="light" w="fit-content">Sign-up is open</Badge>}
+        </Group>
         <Switch
-          label="Open registration (playground)"
-          description="Anyone can create an account from the sign-in page, without a registration link. Members of the playground workspace can read its projects but cannot edit or create projects or workspaces. Workspace owners and admins retain access. Turn it off to close sign-up again; accounts already made keep working."
+          label="Open registration"
+          description="Anyone can create an account from the sign-in page, without a registration link. Members of the playground workspace can read its projects but cannot edit or create projects or workspaces. Workspace owners and admins retain access."
           checked={saved.openRegistration}
           disabled={!saved.playgroundWorkspace}
           onChange={async (e) => {
@@ -274,7 +279,33 @@ function InstanceSettings({ onError }: { onError: (m: string) => void }) {
             }
           }}
         />
-        {saved.openRegistration && <Badge color="orange" variant="light" w="fit-content">Sign-up is open</Badge>}
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const n = (v: number | string) => (v === '' || Number(v) <= 0 ? null : Math.floor(Number(v)));
+            try {
+              show(await api.setAdminSettings({
+                playgroundMaxUsers: n(cap),
+                playgroundAutoDeleteHours: n(autoDeleteHours),
+              }));
+              setPgNote('Saved.');
+            } catch (err) {
+              setPgNote('');
+              onError(errorText(err));
+            }
+          }}
+        >
+          <Stack gap="xs">
+            <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
+              <NumberInput label="Auto-delete playground accounts (hours)" description="Automatically removes old playground member accounts with no owned workspaces/files. Empty = off" min={0} allowDecimal={false} value={autoDeleteHours} onChange={(v) => (setAutoDeleteHours(v), setPgNote(''))} />
+              <NumberInput label="Stop open sign-up at (accounts)" description={`Now ${saved.accounts}. Empty = no cap`} min={0} allowDecimal={false} value={cap} onChange={(v) => (setCap(v), setPgNote(''))} />
+            </SimpleGrid>
+            <Group gap="sm">
+              <Button type="submit" size="xs">Save playground settings</Button>
+              {pgNote && <Text size="sm" c="teal">{pgNote}</Text>}
+            </Group>
+          </Stack>
+        </form>
       </Stack>
       <div>
         <Group gap="xs" mb={4}>

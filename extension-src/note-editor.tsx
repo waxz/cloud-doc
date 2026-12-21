@@ -458,6 +458,9 @@ function App() {
   const [status, setStatus] = useState<{ kind: 'ok' | 'warn' | 'error' | 'idle'; label: string }>({ kind: 'idle', label: 'Idle' });
   const [error, setError] = useState('');
   const [boundPdf, setBoundPdf] = useState<{ url: string; name: string } | null>(null);
+  const [creatingPage, setCreatingPage] = useState(false);
+  const [newPageTitle, setNewPageTitle] = useState('');
+  const [creatingBusy, setCreatingBusy] = useState(false);
   const actionsRef = useRef<{
     save: () => Promise<void>;
     reload: () => Promise<void>;
@@ -473,15 +476,23 @@ function App() {
       document.documentElement.classList.toggle('dark', isDark);
 
       if (s?.token) {
-        try {
-          await api.me();
-          const fresh = (await getSession()) as ExtensionSession | null;
-          setSession(fresh);
-          const wid = qs.get('workspaceId') || prefs.pdfWorkspaceId || prefs.defaultWorkspaceId || prefs.workspaceId || fresh?.workspaces?.[0]?.id || '';
-          setWorkspaceId(wid);
-        } catch {
-          setSession(s);
-        }
+        // Render immediately with cached session so editor loads fast
+        setSession(s);
+        const wid = qs.get('workspaceId') || prefs.pdfWorkspaceId || prefs.defaultWorkspaceId || prefs.workspaceId || s.workspaces?.[0]?.id || '';
+        setWorkspaceId(wid);
+        setAuthChecked(true);
+        // Silently refresh account/workspaces in background
+        api.me().then(async (fresh) => {
+          const updated = (await getSession()) as ExtensionSession | null;
+          if (!updated) return;
+          setSession(updated);
+          if (!wid && fresh?.workspaces?.[0]?.id) {
+            setWorkspaceId(fresh.workspaces[0].id);
+          }
+        }).catch((err: any) => {
+          if (err?.status === 401) setSession(null);
+        });
+        return;
       }
       setAuthChecked(true);
     })();
@@ -532,15 +543,26 @@ function App() {
     [tree.pages, projectId],
   );
 
-  const handleCreatePage = async () => {
+  const handleCreatePage = () => {
     if (!projectId) return;
-    const title = window.prompt('New Cloud Doc page title:', 'Untitled Notes')?.trim();
-    if (!title) return;
+    setNewPageTitle('');
+    setCreatingPage(true);
+  };
+
+  const handleSubmitNewPage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const title = newPageTitle.trim();
+    if (!projectId || !title || creatingBusy) return;
+    setCreatingBusy(true);
     try {
       const created = await api.createPage(projectId, title);
+      setCreatingPage(false);
+      setNewPageTitle('');
       await loadTree(workspaceId, projectId, created.id);
     } catch (err: any) {
       setError(err?.message || 'Could not create page');
+    } finally {
+      setCreatingBusy(false);
     }
   };
 
@@ -696,9 +718,42 @@ function App() {
                     </option>
                   ))}
                 </select>
-                <button type="button" className="ext-btn ext-btn-ghost ext-btn-xs" onClick={handleCreatePage}>
-                  + Page
-                </button>
+                {creatingPage ? (
+                  <form className="ext-inline-create" onSubmit={(e) => void handleSubmitNewPage(e)}>
+                    <input
+                      type="text"
+                      className="ext-input"
+                      autoFocus
+                      placeholder="New page title…"
+                      maxLength={200}
+                      value={newPageTitle}
+                      onChange={(e) => setNewPageTitle(e.currentTarget.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                          setCreatingPage(false);
+                          setNewPageTitle('');
+                        }
+                      }}
+                    />
+                    <button type="submit" className="ext-btn ext-btn-primary ext-btn-xs" disabled={creatingBusy || !newPageTitle.trim()}>
+                      {creatingBusy ? 'Creating…' : 'Create'}
+                    </button>
+                    <button
+                      type="button"
+                      className="ext-btn ext-btn-ghost ext-btn-xs"
+                      onClick={() => {
+                        setCreatingPage(false);
+                        setNewPageTitle('');
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  </form>
+                ) : (
+                  <button type="button" className="ext-btn ext-btn-ghost ext-btn-xs" onClick={handleCreatePage}>
+                    + Page
+                  </button>
+                )}
               </>
             )}
           </div>

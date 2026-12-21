@@ -60,11 +60,16 @@ export async function getPrefs() {
   };
 }
 
-export async function savePrefs(patch) {
-  const cur = await getPrefs();
-  const next = { ...cur, ...patch };
-  await chrome.storage.local.set({ [PREFS_KEY]: next });
-  return next;
+let prefsWriteChain = Promise.resolve();
+
+export function savePrefs(patch) {
+  prefsWriteChain = prefsWriteChain.then(async () => {
+    const cur = await getPrefs();
+    const next = { ...cur, ...patch };
+    await chrome.storage.local.set({ [PREFS_KEY]: next });
+    return next;
+  });
+  return prefsWriteChain;
 }
 
 const TAB_ID = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2);
@@ -560,11 +565,14 @@ function progressKeysFor({ fingerprint, fileId, pdfUrl, extraUrls }) {
   return keys;
 }
 
-export async function getReadingProgress(identity) {
-  const keys = progressKeysFor(identity || {});
-  if (!keys.length) return null;
+export async function getReadingProgressMap() {
   const res = await chrome.storage.local.get([PROGRESS_KEY]);
-  const map = res[PROGRESS_KEY] || {};
+  return res[PROGRESS_KEY] || {};
+}
+
+export function lookupReadingProgress(map, identity) {
+  const keys = progressKeysFor(identity || {});
+  if (!keys.length || !map) return null;
   let best = null;
   for (const k of keys) {
     const entry = map[k];
@@ -574,6 +582,13 @@ export async function getReadingProgress(identity) {
     }
   }
   return best;
+}
+
+export async function getReadingProgress(identity) {
+  const keys = progressKeysFor(identity || {});
+  if (!keys.length) return null;
+  const map = await getReadingProgressMap();
+  return lookupReadingProgress(map, identity);
 }
 
 export async function saveReadingProgress(identity, progress) {

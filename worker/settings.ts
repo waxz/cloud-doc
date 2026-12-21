@@ -1,5 +1,5 @@
 import { sealPassword } from './secret.js';
-import { adminContactEmail, avatarUrl, getAppSetting, hashPassword, recoveryEnabled, requireAdmin, requireUser, type User, verifyPassword } from './auth.js';
+import { adminContactEmail, avatarUrl, getAppSetting, hashPassword, pruneExpiredPlaygroundUsers, recoveryEnabled, requireAdmin, requireUser, type User, verifyPassword } from './auth.js';
 import { forgetRateLimits } from './ratelimit.js';
 import type { Env } from './env.js';
 import { HttpError, json, newId, noContent, randomToken, readJson, str } from './http.js';
@@ -717,7 +717,7 @@ export async function adminRemoveGrant(env: Env, user: User | null, sid: string,
 
 // ---------- admin: instance settings ----------
 
-/** The sign-in contact email, whether recovery mode is on, and the limits for a playground. */
+/** The sign-in contact email, whether recovery mode is on, global limits & defaults, and playground settings. */
 async function instanceSettings(env: Env) {
   const num = async (key: string) => {
     const n = Number(await getAppSetting(env, key));
@@ -743,12 +743,14 @@ async function instanceSettings(env: Env) {
     openRegistration: (await getAppSetting(env, 'open_registration')) === '1',
     playgroundWorkspace: (await getAppSetting(env, 'playground_workspace')) || null,
     playgroundMaxUsers: await num('playground_max_users'),
+    playgroundAutoDeleteHours: await num('playground_auto_delete_hours'),
     accounts: (await env.DB.prepare('SELECT COUNT(*) AS n FROM users').first<{ n: number }>())?.n ?? 0,
   };
 }
 
 export async function adminGetSettings(env: Env, user: User | null): Promise<Response> {
   requireAdmin(user);
+  await pruneExpiredPlaygroundUsers(env);
   return json(await instanceSettings(env));
 }
 
@@ -779,6 +781,7 @@ export async function adminSetSettings(req: Request, env: Env, user: User | null
     openRegistration?: unknown;
     playgroundWorkspace?: unknown;
     playgroundMaxUsers?: unknown;
+    playgroundAutoDeleteHours?: unknown;
   }>(req);
   if (b.adminEmail !== undefined) {
     const email = typeof b.adminEmail === 'string' ? b.adminEmail.trim() : '';
@@ -813,6 +816,10 @@ export async function adminSetSettings(req: Request, env: Env, user: User | null
     if (!id) await setting(env, 'open_registration', null); // nothing to join: registration closes
   }
   if ('playgroundMaxUsers' in b) await setting(env, 'playground_max_users', limitSetting(b.playgroundMaxUsers, 'the account limit'));
+  if ('playgroundAutoDeleteHours' in b) {
+    await setting(env, 'playground_auto_delete_hours', limitSetting(b.playgroundAutoDeleteHours, 'the auto-delete duration'));
+    await pruneExpiredPlaygroundUsers(env, { force: true });
+  }
   if ('openRegistration' in b) {
     if (b.openRegistration === true && !(await getAppSetting(env, 'playground_workspace'))) throw new HttpError(400, 'choose the playground workspace new accounts will join before opening registration');
     await setting(env, 'open_registration', b.openRegistration === true ? '1' : null);

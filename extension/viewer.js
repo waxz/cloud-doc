@@ -11,6 +11,7 @@ import {
   getCachedLocalPdf,
   getPrefs,
   getReadingProgress,
+  getReadingProgressMap,
   getSession,
   groupRepliesByParent,
   hasPdfMagicBytes,
@@ -19,6 +20,7 @@ import {
   isPdfUrl,
   listHiddenManagerKeys,
   listPdfSessions,
+  lookupReadingProgress,
   matchCloudPdfFile,
   openNoteEditorTab,
   pdfDisplayNameFromUrl,
@@ -33,7 +35,7 @@ import {
   unhideManagerKeys,
   upsertPdfSession,
 } from './api.js';
-import { dispatchBackgroundTask, mountBackgroundTasksBar } from './tasks.js';
+import { dispatchBackgroundTask, mountBackgroundTasksBar, putTaskPayload } from './tasks.js';
 import {
   applyHtmlMark,
   clearHtmlMarks,
@@ -334,6 +336,32 @@ let htmlOutlineNodes = [];
 let htmlDetachFrameListeners = null;
 let overviewActive = true;
 let syncInFlight = false;
+let lastSyncAt = 0;
+let bootTreePromise = Promise.resolve();
+
+function armInlineConfirm(btn, { confirmText = 'Confirm?', timeoutMs = 4000 } = {}) {
+  if (btn.dataset.confirmArmed === '1') {
+    const t = Number(btn.dataset.confirmTimer || 0);
+    if (t) clearTimeout(t);
+    btn.dataset.confirmArmed = '';
+    btn.dataset.confirmTimer = '';
+    btn.classList.remove('is-confirm-armed');
+    if (btn.dataset.confirmOrig) btn.textContent = btn.dataset.confirmOrig;
+    return true;
+  }
+  btn.dataset.confirmOrig = btn.textContent || '';
+  btn.dataset.confirmArmed = '1';
+  btn.textContent = confirmText;
+  btn.classList.add('is-confirm-armed');
+  const timer = setTimeout(() => {
+    btn.dataset.confirmArmed = '';
+    btn.dataset.confirmTimer = '';
+    btn.classList.remove('is-confirm-armed');
+    if (btn.dataset.confirmOrig) btn.textContent = btn.dataset.confirmOrig;
+  }, timeoutMs);
+  btn.dataset.confirmTimer = String(timer);
+  return false;
+}
 
 function hasActiveDocument() {
   return Boolean(currentPdfDoc || docMode === 'html');
@@ -1532,8 +1560,10 @@ function drawMarksForPage(pageEl) {
   if (!layer) return;
   layer.replaceChildren();
   const pageNum = Number(pageEl.dataset.page);
+  const seen = new Set();
   for (const c of comments) {
-    if (c.quote_page !== pageNum || !pdfMatchesComment(c)) continue;
+    if (c.id !== c.thread_id || seen.has(c.thread_id) || c.quote_page !== pageNum || !pdfMatchesComment(c)) continue;
+    seen.add(c.thread_id);
     let rects = [];
     try {
       rects = cleanRects(JSON.parse(c.quote_rects || '[]'));
@@ -1547,7 +1577,6 @@ function drawMarksForPage(pageEl) {
       mark.type = 'button';
       mark.className = `pdf-highlight shape-${shape}${activeThreadId === c.thread_id ? ' is-active' : ''}`;
       mark.style.setProperty('--highlight-color', hex);
-      if (shape === 'highlight') mark.style.background = `${hex}66`;
       mark.style.left = `${x * pageEl.clientWidth}px`;
       mark.style.top = `${y * pageEl.clientHeight}px`;
       mark.style.width = `${w * pageEl.clientWidth}px`;
@@ -1724,15 +1753,16 @@ async function resolvePdfPageBinding() {
     return;
   }
 
-  // New PDF with no existing binding: clear target selection & prompt user to create or confirm!
+  // New PDF/HTML with no existing binding: keep reading non-blocking; user can bind anytime from the sidebar banner
   currentPdfBoundConfirmed = false;
   pageSelect.value = '';
   updateCloudPageLink();
   updateAttachBar();
   updateNoteEditorPopupTitle();
   updatePdfControls();
+  if (currentPdfDoc) void persistReadingStateNow({ allowSuppressed: true }).catch(() => undefined);
   await Promise.all([refreshComments(), loadPageBody()]);
-  openBindNoteModal();
+  setSyncState('idle', 'Unbound — click Bind to sync');
 }
 
 async function computeSha256Text(text) {
@@ -1918,34 +1948,36 @@ async function saveHtmlInspectChanges() {
   const doc = htmlFrame?.contentDocument;
   const fid = extractCloudDocFileId(currentHtmlUrl);
   if (!doc || !fid || !htmlUndoStack.length) return;
-  if (htmlSaveElBtn) {
-    htmlSaveElBtn.disabled = true;
-    htmlSaveElBtn.textContent = 'Saving…';
-  }
   setHtmlInspectMessage('');
+  const cleaned = serializeCleanedHtml(doc);
+  currentHtmlRaw = cleaned;
+  htmlUndoStack = [];
+  selectHtmlInspectElement(null);
+  renderHtmlInspectBox(htmlInspectHover, null);
+  htmlInspecting = false;
+  updateHtmlInspectorUi();
+  htmlFrame.srcdoc = sanitizeHtmlForViewer(cleaned, currentHtmlSourceUrl);
+  void computeSha256Text(cleaned).then((fp) => {
+    if (currentHtmlRaw === cleaned) currentHtmlFingerprint = fp;
+  });
   try {
-    const cleaned = serializeCleanedHtml(doc);
-    await api.updateFileHtml(fid, cleaned);
-    currentHtmlRaw = cleaned;
-    currentHtmlFingerprint = await computeSha256Text(cleaned);
-    htmlUndoStack = [];
-    selectHtmlInspectElement(null);
-    renderHtmlInspectBox(htmlInspectHover, null);
-    htmlInspecting = false;
-    updateHtmlInspectorUi();
-    htmlFrame.srcdoc = sanitizeHtmlForViewer(cleaned, currentHtmlSourceUrl);
-    setSyncState('ok', 'Saved cleaned HTML');
-    if (activeTab === 'files') void loadCloudPdfs();
+    const payloadKey = await putTaskPayload(cleaned);
+    await dispatchBackgroundTask('save-html', {
+      title: currentHtmlName || 'Cleaned HTML',
+      fileId: fid,
+      actionLabel: 'Saved cleaned HTML',
+      ...(payloadKey ? { payloadKey } : { html: cleaned }),
+    });
+    setSyncState('ok', 'Saving HTML in background…');
   } catch (err) {
-    setHtmlInspectMessage(err?.message || 'Could not save HTML', true);
-  } finally {
-    if (htmlSaveElBtn) htmlSaveElBtn.textContent = 'Save HTML';
-    updateHtmlInspectorUi();
+    setHtmlInspectMessage(err?.message || 'Could not queue HTML save', true);
+    setSyncState('error', err?.message || 'Could not save HTML');
   }
 }
 
 let htmlFixBusy = false;
 const htmlMediaBlobCache = new Map();
+const htmlMediaInflight = new Map();
 
 async function resolveBlobUrlForCloudPath(cloudPathOrUrl) {
   if (!session?.token || !session?.serverUrl) return '';
@@ -1958,59 +1990,75 @@ async function resolveBlobUrlForCloudPath(cloudPathOrUrl) {
     return '';
   }
   if (htmlMediaBlobCache.has(normalized)) return htmlMediaBlobCache.get(normalized);
-  try {
-    const bytes = await api.fetchFileBytes(normalized);
-    const blobUrl = URL.createObjectURL(new Blob([bytes]));
-    htmlMediaBlobCache.set(normalized, blobUrl);
-    return blobUrl;
-  } catch {
-    return '';
-  }
+  if (htmlMediaInflight.has(normalized)) return htmlMediaInflight.get(normalized);
+  const task = (async () => {
+    try {
+      const bytes = await api.fetchFileBytes(normalized);
+      const blobUrl = URL.createObjectURL(new Blob([bytes]));
+      htmlMediaBlobCache.set(normalized, blobUrl);
+      return blobUrl;
+    } catch {
+      return '';
+    } finally {
+      htmlMediaInflight.delete(normalized);
+    }
+  })();
+  htmlMediaInflight.set(normalized, task);
+  return task;
 }
 
 async function hydrateCloudMediaInHtmlFrame() {
   const doc = htmlFrame?.contentDocument;
   if (!doc || !session?.token || !session?.serverUrl) return;
+  const tasks = [];
   for (const el of doc.querySelectorAll('img, audio, video, source')) {
     const rawSrc = (el.getAttribute('src') || '').trim();
     if (rawSrc && rawSrc.includes('/api/files/')) {
-      const blobUrl = await resolveBlobUrlForCloudPath(rawSrc);
-      if (blobUrl && htmlFrame.contentDocument === doc) {
-        el.setAttribute('data-cloud-src', rawSrc);
-        el.setAttribute('src', blobUrl);
-      }
+      tasks.push({ el, attr: 'src', dataAttr: 'data-cloud-src', raw: rawSrc });
     }
     const rawPoster = (el.getAttribute('poster') || '').trim();
     if (rawPoster && rawPoster.includes('/api/files/')) {
-      const blobUrl = await resolveBlobUrlForCloudPath(rawPoster);
-      if (blobUrl && htmlFrame.contentDocument === doc) {
-        el.setAttribute('data-cloud-poster', rawPoster);
-        el.setAttribute('poster', blobUrl);
-      }
+      tasks.push({ el, attr: 'poster', dataAttr: 'data-cloud-poster', raw: rawPoster });
     }
   }
+  if (!tasks.length) return;
+  const queue = [...tasks];
+  const workers = Math.min(6, queue.length);
+  await Promise.all(
+    Array.from({ length: workers }, async () => {
+      while (queue.length) {
+        const { el, attr, dataAttr, raw } = queue.shift();
+        const blobUrl = await resolveBlobUrlForCloudPath(raw);
+        if (blobUrl && htmlFrame.contentDocument === doc) {
+          el.setAttribute(dataAttr, raw);
+          el.setAttribute(attr, blobUrl);
+        }
+      }
+    }),
+  );
 }
 
 async function fixHtmlUrlsFromViewer() {
   const fid = extractCloudDocFileId(currentHtmlUrl);
   if (!fid || !currentHtmlRaw || htmlFixBusy) return;
-  htmlFixBusy = true;
-  if (htmlFixUrlsBtn) htmlFixUrlsBtn.textContent = 'Fixing…';
-  updatePdfControls();
+  const { html: fixedHtml, fixedCount } = fixHtmlBaseAndUrls(currentHtmlRaw, currentHtmlSourceUrl);
+  currentHtmlRaw = fixedHtml;
+  htmlUndoStack = [];
+  htmlFrame.srcdoc = sanitizeHtmlForViewer(fixedHtml, currentHtmlSourceUrl);
+  void computeSha256Text(fixedHtml).then((fp) => {
+    if (currentHtmlRaw === fixedHtml) currentHtmlFingerprint = fp;
+  });
   try {
-    const { html: fixedHtml, fixedCount } = fixHtmlBaseAndUrls(currentHtmlRaw, currentHtmlSourceUrl);
-    await api.updateFileHtml(fid, fixedHtml);
-    currentHtmlRaw = fixedHtml;
-    currentHtmlFingerprint = await computeSha256Text(fixedHtml);
-    htmlUndoStack = [];
-    htmlFrame.srcdoc = sanitizeHtmlForViewer(fixedHtml, currentHtmlSourceUrl);
-    setSyncState('ok', fixedCount > 0 ? `Fixed ${fixedCount} link(s)` : 'URLs resolved');
+    const payloadKey = await putTaskPayload(fixedHtml);
+    await dispatchBackgroundTask('save-html', {
+      title: currentHtmlName || 'Fix HTML URLs',
+      fileId: fid,
+      actionLabel: fixedCount > 0 ? `Fixed ${fixedCount} link(s)` : 'URLs resolved',
+      ...(payloadKey ? { payloadKey } : { html: fixedHtml }),
+    });
+    setSyncState('ok', fixedCount > 0 ? `Fixed ${fixedCount} link(s) (saving…)` : 'Saving resolved URLs…');
   } catch (err) {
     setSyncState('error', err?.message || 'Could not fix URLs');
-  } finally {
-    htmlFixBusy = false;
-    if (htmlFixUrlsBtn) htmlFixUrlsBtn.textContent = 'Fix URLs';
-    updatePdfControls();
   }
 }
 
@@ -2019,12 +2067,13 @@ async function downloadMediaFromViewer() {
   const pid = pageSelect?.value;
   if (!fid || !pid || !currentHtmlRaw) return;
   try {
+    const payloadKey = await putTaskPayload(currentHtmlRaw);
     await dispatchBackgroundTask('media', {
       title: currentHtmlName || 'HTML media',
       pageId: pid,
       fileId: fid,
-      rawHtml: currentHtmlRaw,
       sourceUrl: currentHtmlSourceUrl,
+      ...(payloadKey ? { payloadKey } : { rawHtml: currentHtmlRaw }),
     });
     setSyncState('ok', 'Media download running in background');
   } catch (err) {
@@ -2035,11 +2084,48 @@ async function downloadMediaFromViewer() {
 mountBackgroundTasksBar(viewerBgTasks, {
   onTasksUpdated: (_tasks, completed) => {
     const doneTasks = completed.filter((t) => t.status === 'done');
+    const errTasks = completed.filter((t) => t.status === 'error');
+    if (errTasks.length) {
+      setSyncState('error', errTasks[0].error || 'Background task failed');
+    }
     if (!doneTasks.length) return;
     if (doneTasks.some((t) => t.kind === 'bookmark' || t.kind === 'scrape')) {
       if (activeTab === 'clips') void loadClips();
       if (activeTab === 'files') void loadCloudPdfs();
-      if (overviewActive) void renderWelcomeClips();
+      if (overviewActive) void renderWelcomeRecent();
+    }
+    const pdfUploadTask = doneTasks.find((t) => t.kind === 'upload-pdf' && t.uploadedFile);
+    if (pdfUploadTask) {
+      const uploaded = pdfUploadTask.uploadedFile;
+      if (pdfUploadTask.pageId && pdfUploadTask.pageId === pageSelect.value && docMode === 'pdf') {
+        currentPdfUrl = uploaded.url;
+        isCloudDocPdf = true;
+        suppressedSessionKey = '';
+        uploadedPdfMatch = {
+          file: { ...uploaded, used_in: [{ id: pdfUploadTask.pageId, title: selectedPageTitle() || 'Untitled' }] },
+          matchedBy: 'uploaded',
+        };
+        uploadedCheckDone = true;
+        updateAttachBar();
+        drawAllMarks();
+        renderHighlights();
+        void persistReadingStateNow({ allowSuppressed: true }).catch(() => undefined);
+      }
+      if (activeTab === 'files') void loadCloudPdfs();
+      setSyncState('ok', `Uploaded "${uploaded.name}"`);
+    }
+    if (doneTasks.some((t) => t.kind === 'save-html')) {
+      const lead = doneTasks.find((t) => t.kind === 'save-html');
+      setSyncState('ok', lead?.detail || 'Saved HTML');
+      if (activeTab === 'files') void loadCloudPdfs();
+    }
+    if (doneTasks.some((t) => t.kind === 'delete-notes')) {
+      const deletedPages = new Set(doneTasks.filter((t) => t.kind === 'delete-notes' && t.pageId).map((t) => t.pageId));
+      if (deletedPages.has(pageSelect.value)) {
+        void refreshComments(true);
+      }
+      if (activeTab === 'files') void loadCloudPdfs();
+      if (overviewActive) void renderWelcomeRecent();
     }
     if (doneTasks.some((t) => t.kind === 'media') && docMode === 'html' && currentHtmlUrl) {
       void (async () => {
@@ -2258,6 +2344,7 @@ async function openHtmlFromText(rawHtml, name, canonicalUrl, { cloudFile = false
   updateHtmlInspectorUi();
   htmlFrame.srcdoc = sanitizeHtmlForViewer(currentHtmlRaw, currentHtmlSourceUrl);
   renderHighlights();
+  await bootTreePromise.catch(() => undefined);
   await resolvePdfPageBinding();
 }
 
@@ -2350,6 +2437,7 @@ async function openPdfFromBytes(bytes, name, canonicalUrl, cloudFile) {
     await renderPdfPages();
     drawAllMarks();
     renderHighlights();
+    await bootTreePromise.catch(() => undefined);
     await resolvePdfPageBinding();
     if (saved && saved.page > 1) {
       setSyncState('ok', `Resumed p.${saved.page}/${pdf.numPages}`);
@@ -2567,23 +2655,26 @@ function showSelectionToolbar(sel) {
       showSelectionToolbar(activeSelection);
     },
     async (color) => {
-      const isHtmlSel = sel.kind === 'html';
-      await createPdfComment({
-        kind: isHtmlSel ? 'html' : 'pdf',
-        text: sel.text,
-        ...(isHtmlSel ? { start: sel.start, end: sel.end } : { page: sel.page, rects: sel.rects }),
-        pdfUrl: isHtmlSel ? currentHtmlUrl : currentPdfUrl,
-        pdfFingerprint: isHtmlSel ? currentHtmlFingerprint : currentPdfFingerprint,
-        color,
-        shape: sel.shape,
-        body: '',
-      });
+      const picked = activeSelection || sel;
+      if (!picked) return;
+      const isHtmlSel = picked.kind === 'html';
+      // Hide toolbar and clear selection immediately so rapid clicks can't stack duplicate highlights
+      showSelectionToolbar(null);
       if (isHtmlSel) {
         htmlFrame?.contentWindow?.getSelection()?.removeAllRanges();
       } else {
         window.getSelection()?.collapseToEnd();
       }
-      showSelectionToolbar(null);
+      await createPdfComment({
+        kind: isHtmlSel ? 'html' : 'pdf',
+        text: picked.text,
+        ...(isHtmlSel ? { start: picked.start, end: picked.end } : { page: picked.page, rects: picked.rects }),
+        pdfUrl: isHtmlSel ? currentHtmlUrl : currentPdfUrl,
+        pdfFingerprint: isHtmlSel ? currentHtmlFingerprint : currentPdfFingerprint,
+        color,
+        shape: picked.shape,
+        body: '',
+      });
     },
   );
   selectionToolbar.classList.remove('hidden');
@@ -2652,7 +2743,9 @@ async function createPdfComment({ kind = 'pdf', text, page, rects, start, end, p
   }
   const pageId = pageSelect.value;
   if (!pageId) {
-    setSidebarError('Select or create a target Cloud Doc page first.');
+    openBindNoteModal({
+      afterBind: () => void createPdfComment({ kind, text, page, rects, start, end, pdfUrl, pdfFingerprint, color, shape, body }),
+    });
     return;
   }
   setSidebarError('');
@@ -3240,19 +3333,33 @@ function buildThreadCard(root, replies, { isHighlight, inPopover = false }) {
       shapesDiv.className = 'mini-toolbar';
       const colorsDiv = document.createElement('div');
       colorsDiv.className = 'mini-toolbar';
+      const applyStyle = async (patch) => {
+        const prevShape = root.quote_shape;
+        const prevColor = root.quote_color;
+        if (patch.quoteShape !== undefined) root.quote_shape = patch.quoteShape;
+        if (patch.quoteColor !== undefined) root.quote_color = patch.quoteColor;
+        drawAllMarks();
+        renderHighlights();
+        if (popoverThreadId === root.id) renderHighlightPopover();
+        try {
+          await api.setCommentStyle(root.id, patch);
+          void refreshComments();
+        } catch (err) {
+          root.quote_shape = prevShape;
+          root.quote_color = prevColor;
+          drawAllMarks();
+          renderHighlights();
+          if (popoverThreadId === root.id) renderHighlightPopover();
+          setSidebarError(err?.message || 'Could not update highlight style');
+        }
+      };
       renderMiniStylePickers(
         shapesDiv,
         colorsDiv,
         root.quote_shape || 'highlight',
         root.quote_color || 'yellow',
-        async (quoteShape) => {
-          await api.setCommentStyle(root.id, { quoteShape });
-          await refreshComments();
-        },
-        async (quoteColor) => {
-          await api.setCommentStyle(root.id, { quoteColor });
-          await refreshComments();
-        },
+        (quoteShape) => void applyStyle({ quoteShape }),
+        (quoteColor) => void applyStyle({ quoteColor }),
       );
       styleRow.append(shapesDiv, colorsDiv);
       card.appendChild(styleRow);
@@ -3279,11 +3386,21 @@ function buildThreadCard(root, replies, { isHighlight, inPopover = false }) {
     delBtn.className = 'tbtn tbtn-danger';
     delBtn.textContent = 'Delete';
     delBtn.addEventListener('click', async () => {
-      if (!confirm('Delete this note thread?')) return;
+      if (!armInlineConfirm(delBtn)) return;
+      const prevComments = comments;
+      const nextComments = comments.filter((c) => c.thread_id !== root.id && c.id !== root.id);
+      comments = nextComments;
+      drawAllMarks();
+      renderHighlights();
+      renderDiscussion();
       try {
         await api.deleteComment(root.id);
-        await refreshComments();
+        void refreshComments();
       } catch (err) {
+        comments = prevComments;
+        drawAllMarks();
+        renderHighlights();
+        renderDiscussion();
         setSidebarError(err?.message || 'Could not delete thread');
       }
     });
@@ -3842,85 +3959,51 @@ function createManagerCard(item, { compact = false, onRemoved } = {}) {
     delBtn.className = 'tbtn tbtn-danger';
     delBtn.textContent = 'Delete';
     delBtn.addEventListener('click', async () => {
-      const msg = item.isRemote && item.noteCount > 0
-        ? `Delete all ${item.noteCount} note thread${item.noteCount === 1 ? '' : 's'} for "${item.name}" on "${item.pageTitle || 'this page'}" and clear local progress? This cannot be undone.`
-        : item.isFromFiles && item.fileId && item.pageTitle === 'Unused'
-          ? `Delete unused PDF "${item.name}" from Cloud Doc and clear local progress? This cannot be undone.`
-          : `Delete PDF-notes record and saved reading progress for "${item.name}"?`;
-      if (!confirm(msg)) return;
+      const confirmLabel = item.isRemote && item.noteCount > 0
+        ? `Delete ${item.noteCount}?`
+        : 'Confirm?';
+      if (!armInlineConfirm(delBtn, { confirmText: confirmLabel })) return;
 
       delBtn.disabled = true;
       rmBtn.disabled = true;
-      let shouldHideRemote = false;
 
       try {
-        if (item.isRemote && item.noteCount > 0 && item.pageId && session?.token) {
-          const pageComments = await api.comments(item.pageId);
-          const targetRoots = pageComments.filter((c) =>
-            c.id === c.thread_id && !!c.quote && commentMatchesTargetItem(c, item),
-          );
-          let failedDeletes = 0;
-          for (const root of targetRoots) {
-            try {
-              await api.deleteComment(root.id);
-            } catch {
-              failedDeletes++;
-            }
-          }
-          if (failedDeletes > 0) {
-            shouldHideRemote = true;
-            setSidebarError(`Deleted ${targetRoots.length - failedDeletes} note(s); ${failedDeletes} thread(s) belong to another author and were hidden from Manager.`);
-          }
-        } else if (item.isFromFiles && item.fileId && !item.noteCount && session?.token) {
-          if (item.pageTitle === 'Unused') {
-            try {
-              await api.deleteFile(item.fileId);
-            } catch (err) {
-              if (err?.status === 409) {
-                shouldHideRemote = true;
-              } else {
-                throw err;
-              }
-            }
-          } else {
-            shouldHideRemote = true;
-          }
-        }
-
         if (item.isCurrent) {
           suppressedSessionKey = currentSessionKey();
         }
-        await removePdfSession({
-          id: item.localSessionId,
-          matchingLocalIds: item.matchingLocalIds,
-          fingerprint: item.fingerprint,
-          fileId: item.fileId,
-          pdfUrl: item.url,
-          pageId: item.pageId,
+        let rootIds = [];
+        let shouldDeleteFile = false;
+        if (item.isRemote && item.noteCount > 0 && item.pageId && session?.token) {
+          const pageComments = await api.comments(item.pageId);
+          rootIds = pageComments
+            .filter((c) => c.id === c.thread_id && !!c.quote && commentMatchesTargetItem(c, item))
+            .map((c) => c.id);
+        } else if (item.isFromFiles && item.fileId && !item.noteCount && session?.token && item.pageTitle === 'Unused') {
+          shouldDeleteFile = true;
+        }
+        await dispatchBackgroundTask('delete-notes', {
+          title: item.name || 'PDF notes',
+          item: {
+            name: item.name,
+            url: item.url,
+            fingerprint: item.fingerprint,
+            fileId: item.fileId,
+            pageId: item.pageId,
+            pageTitle: item.pageTitle,
+            isFromFiles: !!item.isFromFiles,
+            managerKey: item.managerKey,
+            localSessionId: item.localSessionId,
+            matchingLocalIds: item.matchingLocalIds,
+          },
+          rootIds,
+          deleteFile: shouldDeleteFile,
         });
-        await removeReadingProgress({
-          fingerprint: item.fingerprint,
-          fileId: item.fileId,
-          pdfUrl: item.url,
-        });
-        const remainingSessions = await listPdfSessions().catch(() => []);
-        const cacheStillUsed = remainingSessions.some(
-          (s) =>
-            (item.fingerprint && s.fingerprint === item.fingerprint) ||
-            (!item.fingerprint && normalizeLocalFileName(s.name) === normalizeLocalFileName(item.name)),
-        );
-        if (!cacheStillUsed) {
-          await removeCachedLocalPdf({ fingerprint: item.fingerprint, name: item.name }).catch(() => undefined);
-        }
-        if (shouldHideRemote && item.managerKey) {
-          await hideManagerKey(item.managerKey);
-        }
-        if (item.pageId && item.pageId === pageSelect.value) {
-          await refreshComments(true);
-        }
-        onRemoved?.();
+        // Optimistically remove from current list immediately
+        cachedManagerItems = cachedManagerItems.filter((it) => it.managerKey !== item.managerKey);
+        renderManagerList();
+        setSyncState('ok', 'Deleting in background…');
       } catch (err) {
-        setSidebarError(err?.message || 'Could not delete record');
+        setSidebarError(err?.message || 'Could not queue delete task');
         delBtn.disabled = false;
         rmBtn.disabled = false;
       }
@@ -3942,13 +4025,14 @@ function managerKeyFor({ fingerprint, fileId, url, pageId }) {
 
 async function gatherManagerItems() {
   const wid = workspaceSelect.value;
-  const [remoteNotes, filesRes, treeRes, htmlClipsRes, rawLocalSessions, hiddenKeys] = await Promise.all([
+  const [remoteNotes, filesRes, treeRes, htmlClipsRes, rawLocalSessions, hiddenKeys, progressMap] = await Promise.all([
     session?.token && wid ? api.workspacePdfNotes(wid, { includeHtml: true }).catch(() => []) : Promise.resolve([]),
     session?.token && wid ? api.workspaceFiles(wid).catch(() => null) : Promise.resolve(null),
     session?.token && wid ? api.tree(wid).catch(() => null) : Promise.resolve(null),
     session?.token && wid ? api.workspaceClips(wid, { kind: 'html' }).catch(() => ({ clips: [] })) : Promise.resolve({ clips: [] }),
     listPdfSessions().catch(() => []),
     listHiddenManagerKeys().catch(() => []),
+    getReadingProgressMap().catch(() => ({})),
   ]);
   const scrapedHtmlFileIds = new Set();
   const scrapedHtmlUrls = new Set();
@@ -4069,7 +4153,7 @@ async function gatherManagerItems() {
     });
     if (!isCurrent && hiddenSet.has(mKey)) continue;
     const prog = kind === 'pdf'
-      ? await getReadingProgress({
+      ? lookupReadingProgress(progressMap, {
           fingerprint,
           fileId,
           pdfUrl: finalUrl,
@@ -4137,7 +4221,7 @@ async function gatherManagerItems() {
     const mKey = managerKeyFor({ fingerprint: s.fingerprint, fileId: resolvedFileId, url: resolvedUrl, pageId: s.pageId });
     const isCurrent = isCurrentTarget({ ...s, fileId: resolvedFileId, pdfUrl: resolvedUrl });
     if (!isCurrent && hiddenSet.has(mKey)) continue;
-    const prog = await getReadingProgress({
+    const prog = lookupReadingProgress(progressMap, {
       fingerprint: s.fingerprint,
       fileId: resolvedFileId,
       pdfUrl: resolvedUrl,
@@ -4185,7 +4269,7 @@ async function gatherManagerItems() {
     const mKey = managerKeyFor({ fileId: f.id, url: f.url, pageId });
     const isCurrent = (!curTarget || curTarget.kind === fKind) && isCurrentTarget({ fileId: fIdLower, pdfUrl: f.url, pageId });
     if (!isCurrent && hiddenSet.has(mKey)) continue;
-    const prog = fKind === 'pdf' ? await getReadingProgress({ fileId: f.id, pdfUrl: f.url }) : null;
+    const prog = fKind === 'pdf' ? lookupReadingProgress(progressMap, { fileId: f.id, pdfUrl: f.url }) : null;
     items.push({
       kind: fKind,
       managerKey: mKey,
@@ -4269,8 +4353,13 @@ function renderManagerList() {
 }
 
 async function renderWelcomeRecent() {
-  if (welcomeRecent) {
-    const items = await gatherManagerItems().catch(() => []);
+  const wid = workspaceSelect?.value;
+  const [items, clipsRes] = await Promise.all([
+    welcomeRecent ? gatherManagerItems().catch(() => []) : Promise.resolve(null),
+    welcomeClips && wid && session?.token ? api.workspaceClips(wid).catch(() => null) : Promise.resolve(null),
+  ]);
+
+  if (welcomeRecent && items) {
     cachedManagerItems = items;
     const recent = items.slice(0, 6);
     if (!recent.length) {
@@ -4286,14 +4375,12 @@ async function renderWelcomeRecent() {
   }
 
   if (welcomeClips) {
-    const wid = workspaceSelect?.value;
     if (!wid || !session?.token) {
       welcomeClips.classList.add('hidden');
       welcomeClips.innerHTML = '';
       return;
     }
-    const res = await api.workspaceClips(wid).catch(() => null);
-    const clips = (res?.clips || []).slice(0, 6);
+    const clips = (clipsRes?.clips || []).slice(0, 6);
     if (!clips.length) {
       welcomeClips.classList.add('hidden');
       welcomeClips.innerHTML = '';
@@ -4878,8 +4965,9 @@ document.addEventListener('mousedown', (e) => {
 });
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && popoverThreadId) {
-    closeHighlightPopover();
+  if (e.key === 'Escape') {
+    if (popoverThreadId) closeHighlightPopover();
+    else if (bindNoteModal && !bindNoteModal.classList.contains('hidden')) closeBindNoteModal({ saveIfUnbound: true });
   }
 });
 
@@ -4938,26 +5026,25 @@ bindProjectSelect?.addEventListener('change', () => {
 bindCreateForm?.addEventListener('submit', async (e) => {
   e.preventDefault();
   const pid = bindProjectSelect?.value || projectSelect.value;
+  const wid = workspaceSelect.value;
   const title = bindNewTitle?.value.trim() || '';
   if (!pid || !title) return;
+  const cb = pendingAfterBindCallback;
   bindNoteError?.classList.add('hidden');
-  if (bindCreateSubmit) bindCreateSubmit.disabled = true;
+  // Dismiss floating card immediately so PDF stays fully interactive while creating the page
+  closeBindNoteModal();
+  setSyncState('syncing', 'Creating note page…');
   try {
     const created = await api.createPage(pid, title);
-    const cb = pendingAfterBindCallback;
-    closeBindNoteModal();
     currentPdfBoundConfirmed = true;
-    await loadTreeForWorkspace(workspaceSelect.value, { projectId: pid, pageId: created.id });
-    if (currentPdfDoc) await persistReadingStateNow({ allowSuppressed: true }).catch(() => undefined);
+    await loadTreeForWorkspace(wid, { projectId: pid, pageId: created.id });
+    if (currentPdfDoc) void persistReadingStateNow({ allowSuppressed: true }).catch(() => undefined);
     if (activeTab === 'files') void loadCloudPdfs();
+    setSyncState('ok', `Bound to "${title}"`);
     cb?.();
   } catch (err) {
-    if (bindNoteError) {
-      bindNoteError.textContent = err?.message || 'Could not create page';
-      bindNoteError.classList.remove('hidden');
-    }
-  } finally {
-    if (bindCreateSubmit) bindCreateSubmit.disabled = false;
+    setSyncState('error', err?.message || 'Could not create page');
+    setSidebarError(err?.message || 'Could not create page');
   }
 });
 
@@ -5206,8 +5293,7 @@ attachPdfBtn.addEventListener('click', async () => {
   if (!pageId || !currentPdfBytes) return;
   attachPdfBtn.disabled = true;
   checkUploadBtn.disabled = true;
-  attachPdfBtn.textContent = 'Uploading…';
-  setSyncState('syncing', 'Uploading PDF…');
+  attachPdfBtn.textContent = 'Checking…';
   try {
     if (!uploadedCheckDone) {
       await checkUploadedPdfStatus().catch(() => null);
@@ -5218,39 +5304,38 @@ attachPdfBtn.addEventListener('click', async () => {
       setSidebarError('');
       return;
     }
-    const uploaded = await api.uploadPdf(pageId, currentPdfName || 'document.pdf', currentPdfBytes);
-    await api.insertPdfBlock(pageId, uploaded.url, uploaded.name);
-    currentPdfUrl = uploaded.url;
-    isCloudDocPdf = true;
-    suppressedSessionKey = '';
-    uploadedPdfMatch = {
-      file: { ...uploaded, used_in: [{ id: pageId, title: selectedPageTitle() || 'Untitled' }] },
-      matchedBy: 'uploaded',
-    };
-    uploadedCheckDone = true;
-    updateAttachBar();
-    drawAllMarks();
-    renderHighlights();
-    await persistReadingStateNow({ allowSuppressed: true }).catch(() => undefined);
-    if (activeTab === 'files') void loadCloudPdfs();
-    setSyncState('ok', 'PDF uploaded');
+    const fp = currentPdfFingerprint || '';
+    const pdfName = currentPdfName || 'document.pdf';
+    await pendingCachePromise.catch(() => undefined);
+    const cachedOk = await cacheLocalPdf({ fingerprint: fp, name: pdfName, bytes: currentPdfBytes });
+    const payloadKey = !cachedOk ? await putTaskPayload(currentPdfBytes.slice()) : null;
+    await dispatchBackgroundTask('upload-pdf', {
+      title: pdfName,
+      name: pdfName,
+      fingerprint: fp,
+      pageId,
+      workspaceId: workspaceSelect.value || '',
+      projectId: projectSelect.value || '',
+      ...(payloadKey ? { payloadKey } : {}),
+    });
+    setSyncState('ok', 'Uploading PDF in background…');
     setSidebarError('');
   } catch (err) {
     setSyncState('error', 'Upload failed');
-    setSidebarError(err?.message || 'Could not upload PDF to page');
+    setSidebarError(err?.message || 'Could not queue PDF upload');
   } finally {
     checkUploadBtn.disabled = false;
-    if (!attachPdfBtn.disabled || attachPdfBtn.textContent === 'Uploading…') {
-      updateAttachBar();
-    }
+    updateAttachBar();
   }
 });
 
 async function syncWorkspaceState({ source = 'poll' } = {}) {
   if (!session?.token || syncInFlight) return;
+  if ((source === 'focus' || source === 'visibility') && Date.now() - lastSyncAt < 3000) return;
   const wid = workspaceSelect?.value;
   if (!wid) return;
   syncInFlight = true;
+  lastSyncAt = Date.now();
   try {
     const [freshTree, filesRes] = await Promise.all([
       api.tree(wid).catch(() => null),
@@ -5507,7 +5592,7 @@ setInterval(() => {
   if (!document.hidden && session?.token) {
     void syncWorkspaceState({ source: 'poll' });
   }
-}, 10_000);
+}, 15_000);
 
 window.addEventListener('focus', () => {
   if (session?.token) {
@@ -5523,10 +5608,10 @@ document.addEventListener('visibilitychange', () => {
 
 // Boot
 (async () => {
-  const prefs = await getPrefs();
+  const [prefs, initialSession] = await Promise.all([getPrefs(), getSession()]);
   if (prefs.dark) document.documentElement.classList.add('dark');
 
-  session = await getSession();
+  session = initialSession;
   renderAuthUi();
 
   const qs = new URLSearchParams(window.location.search);
@@ -5544,19 +5629,30 @@ document.addEventListener('visibilitychange', () => {
   };
 
   if (session?.token) {
-    try {
-      await api.me();
-      session = await getSession();
-      renderAuthUi();
-      await loadWorkspacesAndTree(preferred, { allowAutoDefault: !(initialUrl && !preferred.pageId) });
-    } catch (err) {
+    bootTreePromise = loadWorkspacesAndTree(preferred, { allowAutoDefault: !(initialUrl && !preferred.pageId) }).catch((err) => {
       if (err?.status === 401) {
         session = null;
         renderAuthUi();
       } else {
         setSidebarError(err?.message || 'Could not reach Cloud Doc server');
       }
-    }
+    });
+    // Silently refresh account/workspace metadata in background without blocking load
+    api.me().then(async (fresh) => {
+      const updated = await getSession();
+      if (!updated) return;
+      const prevCount = session?.workspaces?.length || 0;
+      session = updated;
+      renderAuthUi();
+      if ((fresh?.workspaces?.length || 0) !== prevCount) {
+        await loadWorkspacesAndTree(preferred, { allowAutoDefault: !(initialUrl && !preferred.pageId) });
+      }
+    }).catch((err) => {
+      if (err?.status === 401) {
+        session = null;
+        renderAuthUi();
+      }
+    });
   }
 
   if (initialTab === 'manager') {
@@ -5594,6 +5690,9 @@ document.addEventListener('visibilitychange', () => {
       pageId: preferred.pageId,
     });
   } else {
+    void bootTreePromise.then(() => {
+      if (overviewActive) void renderWelcomeRecent();
+    });
     showOverviewView({ sync: false });
   }
 })();

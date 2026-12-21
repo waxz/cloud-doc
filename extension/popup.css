@@ -974,14 +974,31 @@ html.dark .clip-kind-badge.is-html {
   color: var(--accent);
 }
 
-.ext-bg-badge.is-scrape {
+.ext-bg-badge.is-scrape,
+.ext-bg-badge.is-save-html {
   background: #f0fdfa;
   color: #0f766e;
 }
 
-html.dark .ext-bg-badge.is-scrape {
+html.dark .ext-bg-badge.is-scrape,
+html.dark .ext-bg-badge.is-save-html {
   background: #042f2e;
   color: #5eead4;
+}
+
+.ext-bg-badge.is-delete-notes {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.ext-bg-badge.is-upload-pdf {
+  background: #eef2ff;
+  color: #4338ca;
+}
+
+html.dark .ext-bg-badge.is-upload-pdf {
+  background: #1e1b4b;
+  color: #a5b4fc;
 }
 
 .ext-bg-task-title {

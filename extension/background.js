@@ -1,6 +1,6 @@
-import { api } from './api.js';
+import { api, getCachedLocalPdf, removeCachedLocalPdf, removePdfSession, removeReadingProgress, listPdfSessions, hideManagerKey } from './api.js';
 import { localizeHtmlMedia, saveUrlAsBookmark, scrapeAndSaveTab } from './clipper.js';
-import { createBackgroundTask, listBackgroundTasks, updateBackgroundTask } from './tasks.js';
+import { createBackgroundTask, deleteTaskPayload, listBackgroundTasks, takeTaskPayload, updateBackgroundTask } from './tasks.js';
 
 const MENU_OPEN_PAGE = 'cloud-doc-open-pdf-page';
 const MENU_OPEN_LINK = 'cloud-doc-open-pdf-link';
@@ -39,12 +39,59 @@ async function refreshGlobalActionBadge() {
   }
 }
 
+function createThrottledProgress(taskId, labelFn) {
+  let lastAt = 0;
+  let pending = null;
+  let timer = 0;
+  const flush = () => {
+    timer = 0;
+    if (!pending) return;
+    const { done, total } = pending;
+    pending = null;
+    lastAt = Date.now();
+    void updateBackgroundTask(taskId, {
+      detail: labelFn(done, total),
+      progress: { done, total },
+    });
+  };
+  return (done, total) => {
+    pending = { done, total };
+    if (done >= total || Date.now() - lastAt >= 250) {
+      if (timer) {
+        clearTimeout(timer);
+        timer = 0;
+      }
+      flush();
+    } else if (!timer) {
+      timer = setTimeout(flush, 250 - (Date.now() - lastAt));
+    }
+  };
+}
+
+function defaultLabelForKind(kind) {
+  if (kind === 'bookmark') return 'Save bookmark';
+  if (kind === 'media') return 'Save HTML media';
+  if (kind === 'upload-pdf') return 'Upload PDF';
+  if (kind === 'save-html') return 'Save HTML';
+  if (kind === 'delete-notes') return 'Delete notes';
+  return 'Scrape HTML';
+}
+
+function defaultDetailForKind(kind) {
+  if (kind === 'bookmark') return 'Saving bookmark…';
+  if (kind === 'media') return 'Scanning media…';
+  if (kind === 'upload-pdf') return 'Uploading PDF…';
+  if (kind === 'save-html') return 'Saving HTML…';
+  if (kind === 'delete-notes') return 'Deleting notes…';
+  return 'Capturing HTML…';
+}
+
 async function executeBackgroundJob(kind, payload = {}) {
-  const label = String(payload.title || payload.url || (kind === 'bookmark' ? 'Save bookmark' : kind === 'media' ? 'Save HTML media' : 'Scrape HTML')).trim();
+  const label = String(payload.title || payload.name || payload.url || defaultLabelForKind(kind)).trim();
   const task = await createBackgroundTask({
     kind,
     title: label,
-    detail: kind === 'bookmark' ? 'Saving bookmark…' : kind === 'media' ? 'Scanning media…' : 'Capturing HTML…',
+    detail: defaultDetailForKind(kind),
   });
   void refreshGlobalActionBadge();
 
@@ -65,6 +112,7 @@ async function executeBackgroundJob(kind, payload = {}) {
         });
         flashBadge(payload.tabId, 'OK', '#16a34a');
       } else if (kind === 'scrape') {
+        const reportProgress = createThrottledProgress(task.id, (done, total) => `Downloading media ${done}/${total}…`);
         const res = await scrapeAndSaveTab({
           tabId: payload.tabId,
           url: payload.url || '',
@@ -72,12 +120,7 @@ async function executeBackgroundJob(kind, payload = {}) {
           keywords: payload.keywords || '',
           fixUrls: payload.fixUrls,
           downloadMedia: payload.downloadMedia,
-          onProgress: (done, total) => {
-            void updateBackgroundTask(task.id, {
-              detail: `Downloading media ${done}/${total}…`,
-              progress: { done, total },
-            });
-          },
+          onProgress: reportProgress,
         });
         const mediaNote = res.mediaStats && res.mediaStats.total > 0
           ? ` (${res.mediaStats.savedCount}/${res.mediaStats.total} media saved)`
@@ -103,13 +146,11 @@ async function executeBackgroundJob(kind, payload = {}) {
           void chrome.tabs.create({ url: res.cloudUrl });
         }
       } else if (kind === 'media') {
-        const { pageId, fileId, rawHtml, sourceUrl } = payload;
-        const stats = await localizeHtmlMedia(pageId, rawHtml, sourceUrl || '', (done, total) => {
-          void updateBackgroundTask(task.id, {
-            detail: `Downloading media ${done}/${total}…`,
-            progress: { done, total },
-          });
-        });
+        const { pageId, fileId, sourceUrl, payloadKey } = payload;
+        const rawHtml = payloadKey ? await takeTaskPayload(payloadKey) : payload.rawHtml;
+        if (!rawHtml) throw new Error('HTML payload missing');
+        const reportProgress = createThrottledProgress(task.id, (done, total) => `Downloading media ${done}/${total}…`);
+        const stats = await localizeHtmlMedia(pageId, rawHtml, sourceUrl || '', reportProgress);
         if (!stats.total) {
           await updateBackgroundTask(task.id, { status: 'done', detail: 'No external media found', progress: null });
         } else if (!stats.savedCount) {
@@ -123,10 +164,132 @@ async function executeBackgroundJob(kind, payload = {}) {
           });
         }
         flashBadge(payload.tabId, 'OK', '#16a34a');
+      } else if (kind === 'upload-pdf') {
+        const { pageId, name, fingerprint, payloadKey, workspaceId, projectId } = payload;
+        let bytes = null;
+        if (payloadKey) {
+          const raw = await takeTaskPayload(payloadKey);
+          if (raw instanceof Uint8Array) bytes = raw;
+          else if (raw instanceof ArrayBuffer) bytes = new Uint8Array(raw);
+          else if (raw?.buffer) bytes = new Uint8Array(raw.buffer);
+        }
+        if (!bytes?.byteLength) {
+          const cached = await getCachedLocalPdf({ fingerprint, name });
+          bytes = cached?.bytes || null;
+        }
+        if (!bytes?.byteLength) throw new Error('PDF bytes unavailable for upload');
+        const uploaded = await api.uploadPdf(pageId, name || 'document.pdf', bytes);
+        await api.insertPdfBlock(pageId, uploaded.url, uploaded.name);
+        await updateBackgroundTask(task.id, {
+          status: 'done',
+          detail: `Uploaded "${uploaded.name}"`,
+          progress: null,
+          uploadedFile: uploaded,
+          pageId,
+          workspaceId: workspaceId || '',
+          projectId: projectId || '',
+          viewerParams: {
+            url: uploaded.url,
+            name: uploaded.name,
+            workspaceId: workspaceId || '',
+            projectId: projectId || '',
+            pageId,
+            ...(fingerprint ? { fingerprint } : {}),
+          },
+        });
+        flashBadge(payload.tabId, 'OK', '#16a34a');
+      } else if (kind === 'save-html') {
+        const { fileId, payloadKey, actionLabel } = payload;
+        const htmlText = payloadKey ? await takeTaskPayload(payloadKey) : payload.html;
+        if (typeof htmlText !== 'string' || !fileId) throw new Error('Missing HTML payload or file ID');
+        await api.updateFileHtml(fileId, htmlText);
+        await updateBackgroundTask(task.id, {
+          status: 'done',
+          detail: actionLabel || 'Saved HTML changes',
+          progress: null,
+          fileId,
+        });
+        flashBadge(payload.tabId, 'OK', '#16a34a');
+      } else if (kind === 'delete-notes') {
+        const { item, rootIds = [], deleteFile = false } = payload;
+        let shouldHideRemote = false;
+        let deletedCount = 0;
+        let failedCount = 0;
+        if (Array.isArray(rootIds) && rootIds.length) {
+          const total = rootIds.length;
+          const reportProgress = createThrottledProgress(task.id, (done, tot) => `Deleting note ${done}/${tot}…`);
+          const queue = [...rootIds];
+          const workers = Math.min(4, queue.length);
+          let done = 0;
+          await Promise.all(
+            Array.from({ length: workers }, async () => {
+              while (queue.length) {
+                const rid = queue.shift();
+                try {
+                  await api.deleteComment(rid);
+                  deletedCount++;
+                } catch {
+                  failedCount++;
+                }
+                done++;
+                reportProgress(done, total);
+              }
+            }),
+          );
+          if (failedCount > 0) shouldHideRemote = true;
+        } else if (deleteFile && item?.fileId) {
+          try {
+            await api.deleteFile(item.fileId);
+          } catch (err) {
+            if (err?.status === 409) shouldHideRemote = true;
+            else throw err;
+          }
+        }
+        await removePdfSession({
+          id: item?.localSessionId,
+          matchingLocalIds: item?.matchingLocalIds,
+          fingerprint: item?.fingerprint,
+          fileId: item?.fileId,
+          pdfUrl: item?.url,
+          pageId: item?.pageId,
+        });
+        await removeReadingProgress({
+          fingerprint: item?.fingerprint,
+          fileId: item?.fileId,
+          pdfUrl: item?.url,
+        });
+        const remainingSessions = await listPdfSessions().catch(() => []);
+        const normName = String(item?.name || '').replace(/^local:/, '').trim().toLowerCase();
+        const cacheStillUsed = remainingSessions.some(
+          (s) =>
+            (item?.fingerprint && s.fingerprint === item.fingerprint) ||
+            (!item?.fingerprint && String(s.name || '').replace(/^local:/, '').trim().toLowerCase() === normName),
+        );
+        if (!cacheStillUsed && (item?.fingerprint || item?.name)) {
+          await removeCachedLocalPdf({ fingerprint: item.fingerprint, name: item.name }).catch(() => undefined);
+        }
+        if ((shouldHideRemote || (item?.isFromFiles && item?.pageTitle !== 'Unused')) && item?.managerKey) {
+          await hideManagerKey(item.managerKey);
+        }
+        const detail = rootIds.length
+          ? (failedCount > 0
+              ? `Deleted ${deletedCount} note(s); ${failedCount} belonged to another author`
+              : `Deleted ${deletedCount} note thread${deletedCount === 1 ? '' : 's'}`)
+          : (deleteFile ? `Deleted "${item?.name || 'file'}"` : `Removed "${item?.name || 'record'}"`);
+        await updateBackgroundTask(task.id, {
+          status: 'done',
+          detail,
+          progress: null,
+          pageId: item?.pageId || '',
+        });
+        flashBadge(payload.tabId, 'OK', '#16a34a');
       } else {
         throw new Error(`Unknown background task "${kind}"`);
       }
     } catch (err) {
+      if (payload.payloadKey) {
+        void deleteTaskPayload(payload.payloadKey).catch(() => undefined);
+      }
       await updateBackgroundTask(task.id, {
         status: 'error',
         detail: err?.message || 'Task failed',
@@ -139,6 +302,10 @@ async function executeBackgroundJob(kind, payload = {}) {
 
   return task;
 }
+
+chrome.runtime.onStartup?.addListener(() => {
+  void refreshGlobalActionBadge();
+});
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg?.type === 'cloud-doc-bg-task' && msg.task) {

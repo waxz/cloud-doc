@@ -149,6 +149,7 @@ export interface InstanceSettings {
   openRegistration: boolean;
   playgroundWorkspace: string | null;
   playgroundMaxUsers: number | null;
+  playgroundAutoDeleteHours: number | null;
   accounts: number;
 }
 export interface WorkspaceUsage {
@@ -561,6 +562,7 @@ export const api = {
       openRegistration: boolean;
       playgroundWorkspace: string | null;
       playgroundMaxUsers: number | null;
+      playgroundAutoDeleteHours: number | null;
     }>
   ) => call<InstanceSettings>('PUT', '/api/admin/settings', patch),
   workspaceUsage: (wid: string) => call<WorkspaceUsage>('GET', `/api/workspaces/${wid}/usage`),

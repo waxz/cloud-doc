@@ -149,6 +149,44 @@ export async function adminContactEmail(env: Env): Promise<string> {
   return admin?.email ?? '';
 }
 
+let lastPlaygroundPruneAt = 0;
+const PLAYGROUND_PRUNE_INTERVAL_MS = 5 * 60 * 1000;
+
+/**
+ * Automatically deletes expired playground accounts created via open registration.
+ * Only removes plain non-admin accounts (`can_create_workspaces = 0`) that only belong
+ * to the configured playground workspace as `member` and own no files or page versions.
+ */
+export async function pruneExpiredPlaygroundUsers(env: Env, { force = false } = {}): Promise<number> {
+  const now = Date.now();
+  if (!force && now - lastPlaygroundPruneAt < PLAYGROUND_PRUNE_INTERVAL_MS) return 0;
+  lastPlaygroundPruneAt = now;
+  const hours = Number(await getAppSetting(env, 'playground_auto_delete_hours'));
+  if (!Number.isFinite(hours) || hours <= 0) return 0;
+  const wid = await getAppSetting(env, 'playground_workspace');
+  if (!wid) return 0;
+  const cutoff = now - hours * 3600_000;
+  const res = await env.DB.prepare(
+    `DELETE FROM users
+     WHERE role != 'admin'
+       AND can_create_workspaces = 0
+       AND created_at <= ?
+       AND EXISTS (
+         SELECT 1 FROM workspace_members wm
+         WHERE wm.user_id = users.id AND wm.workspace_id = ? AND wm.role = 'member'
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM workspace_members wm
+         WHERE wm.user_id = users.id AND wm.workspace_id != ?
+       )
+       AND NOT EXISTS (SELECT 1 FROM files f WHERE f.owner_id = users.id)
+       AND NOT EXISTS (SELECT 1 FROM page_versions v WHERE v.owner_id = users.id)`
+  )
+    .bind(cutoff, wid, wid)
+    .run();
+  return Number(res.meta?.changes || 0);
+}
+
 /**
  * Open registration (a limited playground): on when the admin has switched it on, picked the workspace new accounts
  * join, and the optional cap on accounts is not reached. Returns that workspace's id.
@@ -157,6 +195,7 @@ async function openSignupWorkspace(env: Env): Promise<string | null> {
   if ((await getAppSetting(env, 'open_registration')) !== '1') return null;
   const wid = await getAppSetting(env, 'playground_workspace');
   if (!wid || !(await env.DB.prepare('SELECT 1 FROM workspaces WHERE id = ?').bind(wid).first())) return null;
+  await pruneExpiredPlaygroundUsers(env);
   const cap = Number(await getAppSetting(env, 'playground_max_users'));
   if (cap > 0 && ((await env.DB.prepare('SELECT COUNT(*) AS n FROM users').first<{ n: number }>())?.n ?? 0) >= cap) return null;
   return wid;

@@ -4,12 +4,13 @@ import {
   ensureHostPermission,
   extractCloudDocFileId,
   getPrefs,
-  getReadingProgress,
+  getReadingProgressMap,
   getSession,
   isHttpUrl,
   isPdfUrl,
   listHiddenManagerKeys,
   listPdfSessions,
+  lookupReadingProgress,
   matchCloudPdfFile,
   openNoteEditorTab,
   openViewerTab,
@@ -86,6 +87,7 @@ const refreshClipsBtn = document.getElementById('refresh-clips-btn');
 const clipsKeywordsWrap = document.getElementById('clips-keywords');
 const clipsList = document.getElementById('clips-list');
 
+const POPUP_CACHE_KEY = 'cloudDocPopupCache';
 let activeTabPdfUrl = '';
 let activeTabInfo = null;
 let activeTabMatchedItem = null;
@@ -93,6 +95,8 @@ let currentSession = null;
 let activePopupTab = 'pdf';
 let activeClipKeyword = '';
 let clipsSearchTimer = 0;
+let lastLoadedItems = [];
+let pdfLoadSeq = 0;
 const treeCache = new Map();
 let settingsStatusTimer = 0;
 
@@ -130,8 +134,8 @@ async function detectActiveTabPdf() {
       void probePdfUrl(rawUrl).then((detected) => {
         if (!detected || activeTabInfo?.url !== rawUrl || activeTabPdfUrl) return;
         showDetectedPdf(rawUrl);
-        if (workspaceSelect.value) {
-          void loadWorkspacePdfs(workspaceSelect.value);
+        if (lastLoadedItems.length) {
+          updateTabPdfBinding(lastLoadedItems);
         }
       });
     }
@@ -512,21 +516,122 @@ async function loadWorkspaceClips(workspaceId) {
   }
 }
 
-async function loadWorkspacePdfs(workspaceId) {
+function renderPopupPdfItems(items) {
+  lastLoadedItems = items;
+  updateTabPdfBinding(items);
+  if (!items.length) {
+    filesList.innerHTML = '<div class="empty-note">No PDF or HTML notes in this workspace yet. Open a PDF or scraped HTML to start.</div>';
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  for (const item of items.slice(0, 30)) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'file-item';
+    const meta = document.createElement('div');
+    meta.className = 'file-item-meta';
+    const nameRow = document.createElement('div');
+    nameRow.className = 'clip-item-head';
+    const kindBadge = document.createElement('span');
+    kindBadge.className = `clip-kind-badge${item.kind === 'html' ? ' is-html' : ''}`;
+    kindBadge.textContent = item.kind === 'html' ? 'HTML' : 'PDF';
+    const nameEl = document.createElement('div');
+    nameEl.className = 'file-item-name';
+    nameEl.textContent = item.name;
+    nameRow.append(kindBadge, nameEl);
+    const bindingEl = document.createElement('div');
+    const hasBinding = !!item.pageId && !!item.pageTitle && item.pageTitle !== 'Unused';
+    bindingEl.className = `file-item-binding${hasBinding ? '' : ' is-unbound'}`;
+    bindingEl.textContent = hasBinding
+      ? `Server Note: ${item.pageTitle}`
+      : (item.pageTitle === 'Unused' ? 'Server Note: Unused upload' : 'Server Note: Unbound');
+    const subEl = document.createElement('div');
+    subEl.className = 'file-item-sub';
+    const parts = [];
+    if (item.progress?.page) {
+      parts.push(item.progress.totalPages ? `p.${item.progress.page}/${item.progress.totalPages}` : `p.${item.progress.page}`);
+    }
+    if (item.noteCount > 0) parts.push(`${item.noteCount} note${item.noteCount === 1 ? '' : 's'}`);
+    if (item.isLocalOnly) parts.push('Local file');
+    subEl.textContent = parts.join(' · ') || (item.kind === 'html' ? 'HTML' : 'PDF');
+    meta.append(nameRow, bindingEl, subEl);
+
+    const openSpan = document.createElement('span');
+    openSpan.className = 'file-item-open';
+    openSpan.textContent = item.progress?.page > 1 ? 'Resume' : 'Open';
+    btn.append(meta, openSpan);
+    btn.addEventListener('click', () => {
+      const targetUrl = item.url || (item.isLocalOnly && item.name ? `local:${item.name}` : '');
+      void openViewerTab({
+        ...(item.kind === 'html' ? { kind: 'html' } : {}),
+        ...(targetUrl ? { url: targetUrl } : {}),
+        name: item.name,
+        workspaceId: item.workspaceId,
+        ...(item.fingerprint ? { fingerprint: item.fingerprint } : {}),
+        ...(item.projectId ? { projectId: item.projectId } : {}),
+        ...(item.pageId ? { pageId: item.pageId } : {}),
+      });
+      window.close();
+    });
+    frag.appendChild(btn);
+  }
+  filesList.replaceChildren(frag);
+}
+
+async function readPopupCache(workspaceId) {
+  if (!workspaceId) return null;
+  const res = await chrome.storage.local.get([POPUP_CACHE_KEY]).catch(() => ({}));
+  const entry = res[POPUP_CACHE_KEY]?.[workspaceId];
+  return Array.isArray(entry?.items) ? entry.items : null;
+}
+
+function writePopupCache(workspaceId, items) {
+  if (!workspaceId) return;
+  void chrome.storage.local.get([POPUP_CACHE_KEY]).then((res) => {
+    const map = { ...(res[POPUP_CACHE_KEY] || {}) };
+    map[workspaceId] = { items: items.slice(0, 30), updatedAt: Date.now() };
+    const keys = Object.keys(map);
+    if (keys.length > 8) {
+      keys.sort((a, b) => (map[b]?.updatedAt || 0) - (map[a]?.updatedAt || 0));
+      for (const old of keys.slice(8)) delete map[old];
+    }
+    return chrome.storage.local.set({ [POPUP_CACHE_KEY]: map });
+  }).catch(() => undefined);
+}
+
+async function loadWorkspacePdfs(workspaceId, { useCache = true } = {}) {
+  const mySeq = ++pdfLoadSeq;
   if (!workspaceId) {
+    lastLoadedItems = [];
     filesList.innerHTML = '<div class="empty-note">Create or join a workspace in Cloud Doc first.</div>';
     return;
   }
-  filesList.innerHTML = '<div class="empty-note">Loading PDF &amp; HTML notes…</div>';
+  let renderedCached = false;
+  if (useCache) {
+    const cached = await readPopupCache(workspaceId);
+    if (mySeq !== pdfLoadSeq) return;
+    if (cached) {
+      renderedCached = true;
+      renderPopupPdfItems(cached);
+    }
+  }
+  if (!renderedCached) {
+    filesList.innerHTML = '<div class="empty-note">Loading PDF &amp; HTML notes…</div>';
+  }
   try {
-    const [remoteNotes, filesRes, treeRes, htmlClipsRes, rawLocalSessions, hiddenKeys] = await Promise.all([
+    const [remoteNotes, filesRes, treeRes, htmlClipsRes, rawLocalSessions, hiddenKeys, progressMap] = await Promise.all([
       api.workspacePdfNotes(workspaceId, { includeHtml: true }).catch(() => []),
       api.workspaceFiles(workspaceId).catch(() => null),
       api.tree(workspaceId).catch(() => null),
       api.workspaceClips(workspaceId, { kind: 'html' }).catch(() => ({ clips: [] })),
       listPdfSessions().catch(() => []),
       listHiddenManagerKeys().catch(() => []),
+      getReadingProgressMap().catch(() => ({})),
     ]);
+    if (mySeq !== pdfLoadSeq) return;
+    if (treeRes) {
+      treeCache.set(workspaceId, treeRes);
+    }
     const scrapedHtmlFileIds = new Set();
     const scrapedHtmlUrls = new Set();
     for (const c of (htmlClipsRes?.clips || [])) {
@@ -580,7 +685,7 @@ async function loadWorkspacePdfs(workspaceId) {
       if (hiddenSet.has(mKey)) continue;
       const fingerprint = r.quote_pdf_fingerprint || localMatch?.fingerprint || '';
       const prog = kind === 'pdf'
-        ? await getReadingProgress({
+        ? lookupReadingProgress(progressMap, {
             fingerprint,
             fileId,
             pdfUrl: effectiveUrl || localMatch?.pdfUrl || '',
@@ -621,7 +726,7 @@ async function loadWorkspacePdfs(workspaceId) {
       }
       const mKey = `${s.pageId || ''}::${s.fingerprint || (resolvedFileId ? `fid:${resolvedFileId}` : resolvedUrl || 'unknown')}`;
       if (hiddenSet.has(mKey)) continue;
-      const prog = await getReadingProgress({
+      const prog = lookupReadingProgress(progressMap, {
         fingerprint: s.fingerprint,
         fileId: resolvedFileId,
         pdfUrl: resolvedUrl,
@@ -655,7 +760,7 @@ async function loadWorkspacePdfs(workspaceId) {
       const pageId = f.used_in?.[0]?.id || '';
       const mKey = `${pageId}::fid:${f.id.toLowerCase()}`;
       if (hiddenSet.has(mKey)) continue;
-      const prog = fKind === 'pdf' ? await getReadingProgress({ fileId: f.id, pdfUrl: f.url }) : null;
+      const prog = fKind === 'pdf' ? lookupReadingProgress(progressMap, { fileId: f.id, pdfUrl: f.url }) : null;
       items.push({
         kind: fKind,
         name: f.name,
@@ -674,67 +779,12 @@ async function loadWorkspacePdfs(workspaceId) {
     }
 
     items.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-    updateTabPdfBinding(items);
-
-    if (!items.length) {
-      filesList.innerHTML = '<div class="empty-note">No PDF or HTML notes in this workspace yet. Open a PDF or scraped HTML to start.</div>';
-      return;
-    }
-
-    filesList.innerHTML = '';
-    for (const item of items.slice(0, 30)) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'file-item';
-      const meta = document.createElement('div');
-      meta.className = 'file-item-meta';
-      const nameRow = document.createElement('div');
-      nameRow.className = 'clip-item-head';
-      const kindBadge = document.createElement('span');
-      kindBadge.className = `clip-kind-badge${item.kind === 'html' ? ' is-html' : ''}`;
-      kindBadge.textContent = item.kind === 'html' ? 'HTML' : 'PDF';
-      const nameEl = document.createElement('div');
-      nameEl.className = 'file-item-name';
-      nameEl.textContent = item.name;
-      nameRow.append(kindBadge, nameEl);
-      const bindingEl = document.createElement('div');
-      const hasBinding = !!item.pageId && !!item.pageTitle && item.pageTitle !== 'Unused';
-      bindingEl.className = `file-item-binding${hasBinding ? '' : ' is-unbound'}`;
-      bindingEl.textContent = hasBinding
-        ? `Server Note: ${item.pageTitle}`
-        : (item.pageTitle === 'Unused' ? 'Server Note: Unused upload' : 'Server Note: Unbound');
-      const subEl = document.createElement('div');
-      subEl.className = 'file-item-sub';
-      const parts = [];
-      if (item.progress?.page) {
-        parts.push(item.progress.totalPages ? `p.${item.progress.page}/${item.progress.totalPages}` : `p.${item.progress.page}`);
-      }
-      if (item.noteCount > 0) parts.push(`${item.noteCount} note${item.noteCount === 1 ? '' : 's'}`);
-      if (item.isLocalOnly) parts.push('Local file');
-      subEl.textContent = parts.join(' · ') || (item.kind === 'html' ? 'HTML' : 'PDF');
-      meta.append(nameRow, bindingEl, subEl);
-
-      const openSpan = document.createElement('span');
-      openSpan.className = 'file-item-open';
-      openSpan.textContent = item.progress?.page > 1 ? 'Resume' : 'Open';
-      btn.append(meta, openSpan);
-      btn.addEventListener('click', () => {
-        const targetUrl = item.url || (item.isLocalOnly && item.name ? `local:${item.name}` : '');
-        void openViewerTab({
-          ...(item.kind === 'html' ? { kind: 'html' } : {}),
-          ...(targetUrl ? { url: targetUrl } : {}),
-          name: item.name,
-          workspaceId: item.workspaceId,
-          ...(item.fingerprint ? { fingerprint: item.fingerprint } : {}),
-          ...(item.projectId ? { projectId: item.projectId } : {}),
-          ...(item.pageId ? { pageId: item.pageId } : {}),
-        });
-        window.close();
-      });
-      filesList.appendChild(btn);
-    }
+    renderPopupPdfItems(items);
+    writePopupCache(workspaceId, items);
   } catch (err) {
-    filesList.innerHTML = `<div class="empty-note">${err?.message || 'Could not load PDF notes'}</div>`;
+    if (!renderedCached) {
+      filesList.innerHTML = `<div class="empty-note">${err?.message || 'Could not load PDF notes'}</div>`;
+    }
   }
 }
 
@@ -787,7 +837,7 @@ async function renderApp(session) {
     : (workspaces.some((w) => w.id === prefs.workspaceId) ? prefs.workspaceId : (workspaces[0]?.id || ''));
   if (selectedWs) {
     workspaceSelect.value = selectedWs;
-    await savePrefs({
+    void savePrefs({
       workspaceId: selectedWs,
       ...(selectedWs === prefs.pdfWorkspaceId && prefs.pdfProjectId ? { projectId: prefs.pdfProjectId } : {}),
     });

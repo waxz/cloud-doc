@@ -311,48 +311,46 @@
     <iframe id="note-editor-frame" class="note-editor-frame" title="Cloud Doc Note Editor"></iframe>
   </section>
 
-  <!-- Bind Note Confirmation Modal when opening a new PDF -->
-  <div id="bind-note-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="bind-modal-title">
-    <div class="modal-card bind-modal-card">
-      <div class="modal-head">
-        <h2 id="bind-modal-title">Bind Note Page for PDF</h2>
-        <button id="close-bind-modal-btn" class="icon-btn" type="button" aria-label="Close">×</button>
-      </div>
-      <div id="bind-note-subtitle" class="bind-modal-sub">Choose a Cloud Doc note page for this PDF.</div>
-
-      <form id="bind-create-form" class="bind-section">
-        <div class="bind-section-title">Create New Note Page (Recommended)</div>
-        <label class="field">
-          <span>Project</span>
-          <select id="bind-project-select"></select>
-        </label>
-        <label class="field">
-          <span>New Page Title</span>
-          <input id="bind-new-title" type="text" maxlength="200" required placeholder="PDF Note title…" />
-        </label>
-        <div class="modal-actions">
-          <button id="bind-create-submit" class="btn btn-primary btn-sm" type="submit">Create &amp; Bind Note</button>
-        </div>
-      </form>
-
-      <div class="bind-divider"><span>or confirm binding to an existing note</span></div>
-
-      <form id="bind-existing-form" class="bind-section">
-        <label class="field">
-          <span>Existing Note Page</span>
-          <select id="bind-existing-page-select"></select>
-        </label>
-        <div class="modal-actions">
-          <button id="bind-existing-submit" class="btn btn-secondary btn-sm" type="submit">Bind to Selected Page</button>
-        </div>
-      </form>
-
-      <div id="bind-note-error" class="inline-error hidden" role="alert"></div>
-      <div class="modal-actions">
-        <button id="bind-skip-btn" class="btn btn-ghost btn-sm" type="button">Keep Unbound</button>
-      </div>
+  <!-- Non-blocking Bind Note floating card -->
+  <section id="bind-note-modal" class="bind-float-card hidden" role="dialog" aria-modal="false" aria-labelledby="bind-modal-title">
+    <div class="modal-head">
+      <h2 id="bind-modal-title">Bind Note Page for PDF</h2>
+      <button id="close-bind-modal-btn" class="icon-btn" type="button" aria-label="Close">×</button>
     </div>
-  </div>
+    <div id="bind-note-subtitle" class="bind-modal-sub">Choose a Cloud Doc note page for this PDF.</div>
+
+    <form id="bind-create-form" class="bind-section">
+      <div class="bind-section-title">Create New Note Page (Recommended)</div>
+      <label class="field">
+        <span>Project</span>
+        <select id="bind-project-select"></select>
+      </label>
+      <label class="field">
+        <span>New Page Title</span>
+        <input id="bind-new-title" type="text" maxlength="200" required placeholder="PDF Note title…" />
+      </label>
+      <div class="modal-actions">
+        <button id="bind-create-submit" class="btn btn-primary btn-sm" type="submit">Create &amp; Bind Note</button>
+      </div>
+    </form>
+
+    <div class="bind-divider"><span>or confirm binding to an existing note</span></div>
+
+    <form id="bind-existing-form" class="bind-section">
+      <label class="field">
+        <span>Existing Note Page</span>
+        <select id="bind-existing-page-select"></select>
+      </label>
+      <div class="modal-actions">
+        <button id="bind-existing-submit" class="btn btn-secondary btn-sm" type="submit">Bind to Selected Page</button>
+      </div>
+    </form>
+
+    <div id="bind-note-error" class="inline-error hidden" role="alert"></div>
+    <div class="modal-actions">
+      <button id="bind-skip-btn" class="btn btn-ghost btn-sm" type="button">Keep Unbound</button>
+    </div>
+  </section>
 
   <!-- Extension Storage Settings Modal -->
   <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">

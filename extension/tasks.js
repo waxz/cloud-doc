@@ -3,8 +3,90 @@ import { openViewerTab } from './api.js';
 const BG_TASKS_KEY = 'cloudDocBgTasks';
 const MAX_TASKS = 20;
 const STALE_RUNNING_MS = 10 * 60 * 1000;
+const PAYLOAD_DB_NAME = 'cloudDocTaskPayloads';
+const PAYLOAD_STORE_NAME = 'payloads';
 
 let writeChain = Promise.resolve();
+
+function openPayloadDb() {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(PAYLOAD_DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(PAYLOAD_STORE_NAME)) {
+          db.createObjectStore(PAYLOAD_STORE_NAME, { keyPath: 'key' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+/** Stashes a large payload (HTML string or PDF bytes) in IndexedDB for handoff to the service worker. */
+export async function putTaskPayload(data) {
+  const key = makeTaskId();
+  const db = await openPayloadDb();
+  if (!db) return null;
+  try {
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(PAYLOAD_STORE_NAME, 'readwrite');
+      tx.objectStore(PAYLOAD_STORE_NAME).put({ key, data, createdAt: Date.now() });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+    return key;
+  } catch {
+    return null;
+  } finally {
+    db.close();
+  }
+}
+
+/** Reads and deletes a previously stashed background task payload from IndexedDB. */
+export async function takeTaskPayload(key) {
+  if (!key) return null;
+  const db = await openPayloadDb();
+  if (!db) return null;
+  try {
+    return await new Promise((resolve) => {
+      const tx = db.transaction(PAYLOAD_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(PAYLOAD_STORE_NAME);
+      const getReq = store.get(key);
+      let found = null;
+      getReq.onsuccess = () => {
+        found = getReq.result ? getReq.result.data : null;
+        if (getReq.result) store.delete(key);
+      };
+      tx.oncomplete = () => resolve(found);
+      tx.onerror = () => resolve(null);
+      tx.onabort = () => resolve(null);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export async function deleteTaskPayload(key) {
+  if (!key) return;
+  const db = await openPayloadDb();
+  if (!db) return;
+  try {
+    await new Promise((resolve) => {
+      const tx = db.transaction(PAYLOAD_STORE_NAME, 'readwrite');
+      tx.objectStore(PAYLOAD_STORE_NAME).delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } finally {
+    db.close();
+  }
+}
 
 function serializeWrite(fn) {
   writeChain = writeChain.then(fn, fn);
@@ -21,22 +103,29 @@ async function readTasksRaw() {
   return Array.isArray(res[BG_TASKS_KEY]) ? res[BG_TASKS_KEY] : [];
 }
 
-/** Lists extension background tasks (newest first), marking orphaned stale runs as interrupted. */
-export async function listBackgroundTasks() {
-  const raw = await readTasksRaw();
+function normalizeTasks(raw) {
+  const list = Array.isArray(raw) ? raw : [];
   const now = Date.now();
   let changed = false;
-  const cleaned = raw.map((t) => {
+  const cleaned = list.map((t) => {
     if (t?.status === 'running' && now - (t.updatedAt || t.createdAt || 0) > STALE_RUNNING_MS) {
       changed = true;
       return { ...t, status: 'error', detail: 'Task interrupted', error: 'Task interrupted', updatedAt: now };
     }
     return t;
   });
+  cleaned.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  return { cleaned, changed };
+}
+
+/** Lists extension background tasks (newest first), marking orphaned stale runs as interrupted. */
+export async function listBackgroundTasks() {
+  const raw = await readTasksRaw();
+  const { cleaned, changed } = normalizeTasks(raw);
   if (changed) {
     await serializeWrite(() => chrome.storage.local.set({ [BG_TASKS_KEY]: cleaned }));
   }
-  return cleaned.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  return cleaned;
 }
 
 export function createBackgroundTask({ kind = 'task', title = 'Background task', detail = 'Starting…' }) {
@@ -87,7 +176,11 @@ export function clearFinishedBackgroundTasks() {
 export function subscribeBackgroundTasks(onChange) {
   const handler = (changes, areaName) => {
     if (areaName !== 'local' || !changes[BG_TASKS_KEY]) return;
-    void listBackgroundTasks().then(onChange);
+    const { cleaned, changed } = normalizeTasks(changes[BG_TASKS_KEY].newValue);
+    if (changed) {
+      void serializeWrite(() => chrome.storage.local.set({ [BG_TASKS_KEY]: cleaned }));
+    }
+    onChange(cleaned);
   };
   chrome.storage.onChanged.addListener(handler);
   void listBackgroundTasks().then(onChange);
@@ -105,6 +198,9 @@ const KIND_LABELS = {
   bookmark: 'Bookmark',
   scrape: 'Scrape HTML',
   media: 'Media',
+  'upload-pdf': 'Upload PDF',
+  'save-html': 'Save HTML',
+  'delete-notes': 'Delete',
 };
 
 function computeAggregateProgress(tasks) {
@@ -189,6 +285,9 @@ export function mountBackgroundTasksBar(rootEl, { onBeforeNavigate, onTasksUpdat
 
   toggleBtn.addEventListener('click', () => {
     expanded = !expanded;
+    if (expanded) {
+      renderBackgroundTaskCards(listEl, lastTasks, { onBeforeNavigate });
+    }
     syncExpandedUi();
   });
 
@@ -235,7 +334,9 @@ export function mountBackgroundTasksBar(rootEl, { onBeforeNavigate, onTasksUpdat
     }
 
     clearBtn.classList.toggle('hidden', finishedCount === 0);
-    renderBackgroundTaskCards(listEl, tasks, { onBeforeNavigate });
+    if (expanded) {
+      renderBackgroundTaskCards(listEl, tasks, { onBeforeNavigate });
+    }
     syncExpandedUi();
     if (completed.length) onTasksUpdated?.(tasks, completed);
   };

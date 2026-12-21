@@ -522,7 +522,7 @@ export async function probeStorage(
   }
 }
 
-// ---------- workspace limits (for a limited playground) ----------
+// ---------- global & workspace limits ----------
 
 export interface WorkspaceLimits {
   /** Bytes of files plus page history; null = no limit. */
