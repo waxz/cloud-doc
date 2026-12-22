@@ -4611,7 +4611,7 @@ function isOwnFileUrl(url) {
   }
 }
 
-async function loadClips() {
+async function loadClips({ quiet = false } = {}) {
   if (!clipsList) return;
   const wid = workspaceSelect.value;
   if (!wid || !session?.token) {
@@ -4619,7 +4619,8 @@ async function loadClips() {
     clipsKeywordsEl?.classList.add('hidden');
     return;
   }
-  clipsList.innerHTML = '<div class="empty-state">Loading bookmarks &amp; HTML…</div>';
+  // A background refresh keeps what is on screen (and the scroll position) until the new list is ready.
+  if (!quiet) clipsList.innerHTML = '<div class="empty-state">Loading bookmarks &amp; HTML…</div>';
   try {
     const q = clipsSearch?.value.trim() || '';
     const kind = clipsKindSelect?.value || 'all';
@@ -4669,7 +4670,7 @@ async function loadClips() {
       clipsList.appendChild(buildClipCard(c, { onRefresh: () => void syncWorkspaceState({ source: 'clip-change' }) }));
     }
   } catch (err) {
-    showEmptyState(clipsList, err?.message || 'Could not load bookmarks & HTML');
+    if (!quiet) showEmptyState(clipsList, err?.message || 'Could not load bookmarks & HTML');
   }
 }
 
@@ -4681,14 +4682,14 @@ function showEmptyState(list, message) {
   list.replaceChildren(el);
 }
 
-async function loadCloudPdfs() {
-  cloudPdfsList.innerHTML = '<div class="empty-state">Loading PDF-notes manager…</div>';
+async function loadCloudPdfs({ quiet = false } = {}) {
+  if (!quiet) cloudPdfsList.innerHTML = '<div class="empty-state">Loading PDF-notes manager…</div>';
   try {
     await persistReadingStateNow().catch(() => undefined);
     cachedManagerItems = await gatherManagerItems();
     renderManagerList();
   } catch (err) {
-    showEmptyState(cloudPdfsList, err?.message || 'Could not load PDF-notes manager');
+    if (!quiet) showEmptyState(cloudPdfsList, err?.message || 'Could not load PDF-notes manager');
   }
 }
 
@@ -5421,8 +5422,9 @@ async function syncWorkspaceState({ source = 'poll' } = {}) {
       renderHighlights();
       renderDiscussion();
     }
-    if (activeTab === 'clips') tasks.push(loadClips());
-    if (activeTab === 'files') tasks.push(loadCloudPdfs());
+    const quiet = source === 'poll' || source === 'focus';
+    if (activeTab === 'clips') tasks.push(loadClips({ quiet }));
+    if (activeTab === 'files') tasks.push(loadCloudPdfs({ quiet }));
     if (overviewActive || !hasActiveDocument()) tasks.push(renderWelcomeRecent());
     await Promise.allSettled(tasks);
   } finally {
@@ -5611,7 +5613,7 @@ setInterval(() => {
   if (!document.hidden && session?.token) {
     void syncWorkspaceState({ source: 'poll' });
   }
-}, 15_000);
+}, 30_000);
 
 window.addEventListener('focus', () => {
   if (session?.token) {

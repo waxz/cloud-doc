@@ -380,8 +380,20 @@ export async function downloadRemoteFile(req: Request, env: Env, u: User | null,
     await res.body?.cancel().catch(() => undefined);
     throw new HttpError(413, `files on this server may weigh at most ${Math.max(1, Math.round(cap / 1048576))} MB`);
   }
-  const bytes = await readBoundedBytes(res.body, cap ?? MAX_REMOTE_BYTES_DEFAULT);
-  if (!bytes.byteLength) throw new HttpError(400, 'remote file was empty');
+  // With a length that can be trusted (not of a compressed body), the file goes to storage without being held in
+  // memory. Otherwise it is read whole, within the limit.
+  const limit = cap ?? MAX_REMOTE_BYTES_DEFAULT;
+  let size: number;
+  let payload: BodyInit;
+  if (res.body && Number.isInteger(declared) && declared > 0 && declared <= limit && !res.headers.get('content-encoding')) {
+    size = declared;
+    payload = res.body.pipeThrough(new FixedLengthStream(declared)) as unknown as BodyInit;
+  } else {
+    const bytes = await readBoundedBytes(res.body, limit);
+    if (!bytes.byteLength) throw new HttpError(400, 'remote file was empty');
+    size = bytes.byteLength;
+    payload = bytes as unknown as BodyInit;
+  }
 
   let mime = (res.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
   const disp = res.headers.get('content-disposition') ?? '';
@@ -392,7 +404,7 @@ export async function downloadRemoteFile(req: Request, env: Env, u: User | null,
   const ext = dotIdx > 0 ? name.slice(dotIdx).toLowerCase() : '';
   if (!mime || mime === 'application/octet-stream') mime = MIME_FOR_EXT[ext] ?? (mime || 'application/octet-stream');
   if (!ext && EXT_FOR_MIME[mime]) name += EXT_FOR_MIME[mime];
-  const saved = await storePageFile(env, user, id, name, mime, bytes.byteLength, bytes as unknown as BodyInit);
+  const saved = await storePageFile(env, user, id, name, mime, size, payload);
   return json(saved, 201);
 }
 

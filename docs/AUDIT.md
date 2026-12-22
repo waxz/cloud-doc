@@ -48,10 +48,11 @@ Scope: the Worker, the page room (Durable Object), D1 usage and the browser's re
 | 9 | Moved pages left web clips behind, and lost history when the old workspace was deleted. | **Fixed.** |
 | 10 | Extension: media downloads sent cookies anywhere; note edits typed during a save were dropped; an open file was closed as "deleted" after switching workspace; clips kept form values; server error text was put into HTML. | **Fixed.** |
 | 11 | Deleting many files ran one clip query each; the page cache read every entry on each write; desktop PDF canvases were never released. | **Fixed.** |
-| 12 | Extension media links are rewritten by string replacement in the service worker (no DOM there), which can rewrite the wrong link or miss relative ones. | Open. |
-| 13 | Extension polls the server every 15 s and reloads the visible list; blob URL caches are never released; plain `http://` servers are accepted. | Open. |
-| 14 | A remote download is buffered whole (up to 100 MB by default) in a 128 MB isolate. | Open. |
-| 15 | Deleting a large page tree can pass the free plan's per-request limits; storage mirrors run before the response; the editor reads the whole document on each keystroke. | Open. |
+| 12 | Extension media links were rewritten by plain string replacement in the service worker, which could change links and text or miss relative addresses. | **Fixed.** Only media attributes and `url()` in styles are rewritten. |
+| 13 | Extension polled every 15 s and blanked the visible list; plain `http://` accepted for any server. | **Fixed.** 30 s, background refreshes keep the list; `http://` only for local addresses (applies at the next sign-in). |
+| 14 | A remote download was buffered whole in memory. | **Fixed** when the source states a length and does not compress; otherwise still buffered. |
+| 15 | Deleting a large page tree ran a storage lookup per page before deleting anything; the editor read the whole document on each keystroke. | **Partially fixed.** One lookup, rows deleted first, so hitting a limit leaves stray files rather than a half-deleted tree; a very large tree can still leave many. The editor reads the text only while a highlight is anchored to it. |
+| 16 | Storage mirrors run before the response; blob URL caches in the extension are never released; deleting many files still makes one storage request per file. | Open. |
 
 ## Workspace migration and backup
 

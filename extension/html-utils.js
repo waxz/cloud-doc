@@ -262,24 +262,44 @@ export function collectHtmlMediaUrls(rawHtml, sourceUrl = '', limit = 100) {
   return [...seen];
 }
 
+/**
+ * The service worker has no DOMParser. Rewrite only whole URLs in the places media is loaded from (tag attributes,
+ * url() in styles), so links and visible text are left alone and relative addresses are matched too.
+ */
+function rewriteTagUrls(rawHtml, urlMap, sourceUrl) {
+  const baseUrl = resolveUrlAgainstBase(sourceUrl, sourceUrl);
+  let replacedCount = 0;
+  const swap = (raw) => {
+    const value = String(raw).replace(/&amp;/g, '&').trim();
+    const mapped = value && (urlMap.get(value) ?? urlMap.get(resolveUrlAgainstBase(value, baseUrl)));
+    if (!mapped) return raw;
+    replacedCount++;
+    return mapped;
+  };
+  // Inside a style attribute the quotes of url("…") arrive as &quot;.
+  const swapCss = (css) => mapCssUrls(css, (url) => {
+    const quote = url.startsWith('&quot;') && url.endsWith('&quot;') ? '&quot;' : '';
+    const inner = quote ? url.slice(6, -6) : url;
+    const next = swap(inner);
+    return next === inner ? url : `${quote}${next}${quote}`;
+  });
+  const swapAttr = (tag, names, fn) =>
+    tag.replace(new RegExp(`(\\s(?:${names})\\s*=\\s*)(?:"([^"]*)"|'([^']*)')`, 'gi'), (whole, lead, dq, sq) =>
+      dq !== undefined ? `${lead}"${fn(dq)}"` : `${lead}'${fn(sq)}'`);
+  const html = rawHtml.replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)|<[a-z](?:"[^"]*"|'[^']*'|[^'">])*>/gi, (whole, open, css, close) => {
+    if (open) return `${open}${swapCss(css)}${close}`;
+    let tag = swapAttr(whole, 'src|poster|data-src|data-original', swap);
+    tag = swapAttr(tag, 'srcset', (value) => mapSrcsetUrls(value, swap));
+    tag = swapAttr(tag, 'style', swapCss);
+    if (/^<image\b/i.test(tag)) tag = swapAttr(tag, 'href|xlink:href', swap);
+    return tag;
+  });
+  return { html, replacedCount };
+}
+
 export function rewriteHtmlResourceUrls(rawHtml, urlMap, sourceUrl = '') {
   if (!urlMap || !urlMap.size) return { html: rawHtml, replacedCount: 0 };
-  if (typeof DOMParser === 'undefined') {
-    let html = String(rawHtml || '');
-    let replacedCount = 0;
-    for (const [remoteUrl, localUrl] of urlMap.entries()) {
-      const variants = [remoteUrl, remoteUrl.replace(/&/g, '&amp;')];
-      for (const variant of variants) {
-        if (!variant || !html.includes(variant)) continue;
-        const parts = html.split(variant);
-        if (parts.length > 1) {
-          replacedCount += parts.length - 1;
-          html = parts.join(localUrl);
-        }
-      }
-    }
-    return { html, replacedCount };
-  }
+  if (typeof DOMParser === 'undefined') return rewriteTagUrls(String(rawHtml || ''), urlMap, sourceUrl);
   const parsed = new DOMParser().parseFromString(String(rawHtml || ''), 'text/html');
   fixHtmlDocumentInPlace(parsed, sourceUrl, { fixLazy: true });
   let replacedCount = 0;

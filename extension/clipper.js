@@ -1,4 +1,10 @@
-import { api, getPrefs, getSession, isHttpUrl } from './api.js';
+import {
+  api,
+  getPrefs,
+  getSession,
+  isHttpUrl,
+  isPrivateAddress,
+} from './api.js';
 import { collectHtmlMediaUrls, rewriteHtmlResourceUrls } from './html-utils.js';
 
 function sanitizeHtmlFileName(title, fallbackUrl) {
@@ -335,19 +341,6 @@ function sameOrigin(a, b) {
   } catch {
     return false;
   }
-}
-
-/** Loopback, link-local and LAN hosts, judged by the address as written (names that resolve there are not seen). */
-function isPrivateAddress(url) {
-  let host;
-  try {
-    host = new URL(url).hostname.toLowerCase().replace(/\.$/, '');
-  } catch {
-    return true;
-  }
-  if (host === 'localhost' || /\.(?:localhost|local|internal|lan|home\.arpa)$/.test(host)) return true;
-  if (host.startsWith('[')) return /^\[(?:::|f[cd]|fe[89ab])/.test(host);
-  return /^(?:0|10|127)\.|^169\.254\.|^192\.168\.|^172\.(?:1[6-9]|2\d|3[01])\./.test(host);
 }
 
 /**

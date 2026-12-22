@@ -13,7 +13,7 @@ import {
 } from './access.js';
 import { parseWorkspaceStyle } from './workspaces.js';
 import { avatarUrl, requireUser, type User } from './auth.js';
-import { checkCommentLimit, checkPageLimit, deletePageHistory, pastCommentLimit, pastPageLimit, storageById, storageClient, workspaceLimits, workspaceOfPage, workspaceUsage } from './storage.js';
+import { checkCommentLimit, checkPageLimit, pastCommentLimit, pastPageLimit, planPageCleanup, storageById, storageClient, workspaceLimits, workspaceOfPage, workspaceUsage } from './storage.js';
 import { syncPageCommentsToStorage, syncWorkspaceManifest } from './sync-storage.js';
 import { cloneFilesToWorkspace, deleteTreeFiles, detachMovedFiles, removeUnsharedFile } from './files.js';
 import { extractTags, normalizeCitationTitle, normalizeKeywords, parseStoredGraph } from './graph.js';
@@ -737,15 +737,14 @@ export async function deletePageTree(
   // Files and history first, while their rows still say which storages hold them.
   const workspaceId = skipHistoryCleanup ? '' : await workspaceOfPage(env, id);
   const outcome = files && realIds.length ? await deleteTreeFiles(env, files.user, realIds) : { filesDeleted: 0, filesKept: 0 };
-  if (!skipHistoryCleanup && realIds.length) {
-    await mapPool(realIds, 4, (pid) => deletePageHistory(env, workspaceId, pid));
-  }
+  const cleanUp = !skipHistoryCleanup && realIds.length ? await planPageCleanup(env, workspaceId, realIds) : null;
   await env.DB.batch([
     env.DB.prepare('DELETE FROM pages_fts WHERE rowid IN (SELECT rowid FROM pages WHERE id IN (SELECT value FROM json_each(?)))').bind(
       JSON.stringify(ids)
     ),
     env.DB.prepare('DELETE FROM pages WHERE id = ?').bind(id), // the rest follows via ON DELETE CASCADE
   ]);
+  await cleanUp?.().catch((err) => console.error('storage cleanup failed', err));
   for (let i = 0; i < realIds.length; i += 20) {
     await Promise.allSettled(
       realIds.slice(i, i + 20).map(async (pid) => {

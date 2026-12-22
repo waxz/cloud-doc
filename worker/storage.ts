@@ -413,26 +413,29 @@ export async function workspaceOfPage(env: Env, pageId: string): Promise<string>
 }
 
 /**
- * Removes a page's history from every storage that holds it. Call before the page's rows are
- * deleted. Files are not touched: they belong to the workspace. Storage errors are logged,
- * not thrown: the page is going away either way.
+ * Finds, in one query, where the pages' history and copies are kept, and returns the cleanup to run once their rows
+ * are gone. Deleting rows first means a request that hits a limit leaves stray files, not a half-deleted tree.
  */
-export async function deletePageHistory(env: Env, workspaceId: string, pageId: string): Promise<void> {
+export async function planPageCleanup(env: Env, workspaceId: string, pageIds: string[]): Promise<() => Promise<void>> {
   const { results } = await env.DB.prepare(
     `SELECT DISTINCT s.id, s.user_id, s.name, s.kind, s.url, s.username, s.password, s.root_path FROM storages s
      WHERE s.id IN (
-       SELECT storage_id FROM page_versions WHERE page_id = ?1
+       SELECT storage_id FROM page_versions WHERE page_id IN (SELECT value FROM json_each(?1))
        UNION SELECT storage_id FROM workspace_storage_bindings WHERE workspace_id = ?2
      )`
   )
-    .bind(pageId, workspaceId)
+    .bind(JSON.stringify(pageIds), workspaceId)
     .all<StorageRow>();
-  for (const s of results) {
-    const client = storageClient(env, s);
-    await client.delete(historyFolder(workspaceId, pageId)).catch((err) => console.error('storage cleanup failed', err));
-    await client.delete(pageDocKey(workspaceId, pageId)).catch(() => undefined);
-    await client.delete(pageCommentsKey(workspaceId, pageId)).catch(() => undefined);
-  }
+  return async () => {
+    for (const s of results) {
+      const client = storageClient(env, s);
+      for (const pageId of pageIds) {
+        await client.delete(historyFolder(workspaceId, pageId)).catch((err) => console.error('storage cleanup failed', err));
+        await client.delete(pageDocKey(workspaceId, pageId)).catch(() => undefined);
+        await client.delete(pageCommentsKey(workspaceId, pageId)).catch(() => undefined);
+      }
+    }
+  };
 }
 
 /** Removes everything a workspace keeps from every storage it used (files, pages, comments and page history). */
