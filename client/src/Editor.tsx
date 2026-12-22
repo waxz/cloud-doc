@@ -10,7 +10,9 @@ import {
   FormattingToolbarController,
   getDefaultReactSlashMenuItems,
   getFormattingToolbarItems,
+  LinkToolbarController,
   useBlockNoteEditor,
+  useEditorSelectionChange,
   useEditorState,
   usePortalElement,
   useSelectedBlocks,
@@ -825,6 +827,7 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
   const [linkDraft, setLinkDraft] = useState<{ url: string; existingUrl: string; text: string; from: number; to: number } | null>(null);
   const [markdownBusy, setMarkdownBusy] = useState(false);
   const [highlightComments, setHighlightComments] = useState<Comment[]>([]);
+  const [hasSelection, setHasSelection] = useState(false);
   const [activeThread, setActiveThread] = useState<string | null>(null);
   const lastDocTextRef = useRef<string>('');
   const hasTextAnchorsRef = useRef(false);
@@ -1358,6 +1361,8 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
     window.addEventListener('cloud-doc-comments-changed', load);
     return () => window.removeEventListener('cloud-doc-comments-changed', load);
   }, [pageId]);
+
+  useEditorSelectionChange(() => setHasSelection(!editor.prosemirrorState.selection.empty), editor);
 
   // Reading the whole text on every keystroke is only worth it while some highlight can move with it.
   useEffect(() => {
@@ -2818,7 +2823,9 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
       )}
       <div style={viewMode === 'markdown' ? { display: 'none' } : undefined}>
       <PageContext.Provider value={{ pageId, canComment: canComment && !!onComment, canEdit }}>
-      <BlockNoteView editor={editor} theme={dark ? 'dark' : 'light'} editable={editable} formattingToolbar={false} slashMenu={false}>
+      <BlockNoteView editor={editor} theme={dark ? 'dark' : 'light'} editable={editable} formattingToolbar={false} slashMenu={false} linkToolbar={false}>
+        {/* With text selected the formatting toolbar is up (link button included); the link popup would cover it. */}
+        {(!editable || !hasSelection) && <LinkToolbarController />}
         {editable && (
           <FormattingToolbarController
             formattingToolbar={toolbar}

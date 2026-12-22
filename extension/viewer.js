@@ -461,6 +461,7 @@ function detachActiveDocument(reason = '') {
   pageCount = 0;
   pdfPages.innerHTML = '';
   if (htmlFrame) htmlFrame.srcdoc = '';
+  releaseHtmlMedia();
   resetOutlineState();
   htmlOutlineNodes = [];
   document.title = 'Cloud Doc — Viewer, Notes & Clipper';
@@ -1978,6 +1979,15 @@ async function saveHtmlInspectChanges() {
 let htmlFixBusy = false;
 const htmlMediaBlobCache = new Map();
 const htmlMediaInflight = new Map();
+let htmlMediaGeneration = 0;
+
+/** A blob URL keeps the file's bytes in memory until it is revoked: drop them with the document that used them. */
+function releaseHtmlMedia() {
+  htmlMediaGeneration++;
+  for (const url of htmlMediaBlobCache.values()) URL.revokeObjectURL(url);
+  htmlMediaBlobCache.clear();
+  htmlMediaInflight.clear();
+}
 
 async function resolveBlobUrlForCloudPath(cloudPathOrUrl) {
   if (!session?.token || !session?.serverUrl) return '';
@@ -1991,16 +2001,18 @@ async function resolveBlobUrlForCloudPath(cloudPathOrUrl) {
   }
   if (htmlMediaBlobCache.has(normalized)) return htmlMediaBlobCache.get(normalized);
   if (htmlMediaInflight.has(normalized)) return htmlMediaInflight.get(normalized);
+  const generation = htmlMediaGeneration;
   const task = (async () => {
     try {
       const bytes = await api.fetchFileBytes(normalized);
+      if (generation !== htmlMediaGeneration) return ''; // the document was closed meanwhile
       const blobUrl = URL.createObjectURL(new Blob([bytes]));
       htmlMediaBlobCache.set(normalized, blobUrl);
       return blobUrl;
     } catch {
       return '';
     } finally {
-      htmlMediaInflight.delete(normalized);
+      if (generation === htmlMediaGeneration) htmlMediaInflight.delete(normalized);
     }
   })();
   htmlMediaInflight.set(normalized, task);
@@ -2322,6 +2334,7 @@ async function openHtmlFromText(rawHtml, name, canonicalUrl, { cloudFile = false
   overviewActive = false;
   currentHtmlRaw = String(rawHtml || '');
   currentHtmlName = name || 'page.html';
+  releaseHtmlMedia();
   currentHtmlUrl = canonicalUrl || `local:${currentHtmlName}`;
   currentHtmlSourceUrl = sourceUrl || '';
   isCloudDocHtml = !!cloudFile;
@@ -2376,6 +2389,7 @@ async function openPdfFromBytes(bytes, name, canonicalUrl, cloudFile) {
   docMode = 'pdf';
   overviewActive = false;
   currentHtmlRaw = '';
+  releaseHtmlMedia();
   currentHtmlUrl = '';
   currentHtmlFingerprint = '';
   currentHtmlSourceUrl = '';

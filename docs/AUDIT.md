@@ -52,7 +52,10 @@ Scope: the Worker, the page room (Durable Object), D1 usage and the browser's re
 | 13 | Extension polled every 15 s and blanked the visible list; plain `http://` accepted for any server. | **Fixed.** 30 s, background refreshes keep the list; `http://` only for local addresses (applies at the next sign-in). |
 | 14 | A remote download was buffered whole in memory. | **Fixed** when the source states a length and does not compress; otherwise still buffered. |
 | 15 | Deleting a large page tree ran a storage lookup per page before deleting anything; the editor read the whole document on each keystroke. | **Partially fixed.** One lookup, rows deleted first, so hitting a limit leaves stray files rather than a half-deleted tree; a very large tree can still leave many. The editor reads the text only while a highlight is anchored to it. |
-| 16 | Storage mirrors run before the response; blob URL caches in the extension are never released; deleting many files still makes one storage request per file. | Open. |
+| 16 | Storage mirrors ran before the response. | **Fixed.** Manifest and comment copies finish after the response (`waitUntil`). |
+| 17 | The extension never released cached blob URLs. | **Fixed.** Revoked when the document or note page changes. |
+| 18 | Deleting many files made one storage request each, inside one invocation. | **Fixed.** Objects are queued (`storage_trash`), 20 go with the request and the rest with later deletions or traffic; failures are retried. A deleted workspace still removes its folder at once. |
+| 19 | The editor's link popup covered the formatting toolbar when a selection included a link. | **Fixed.** The popup is not shown while text is selected. |
 
 ## Workspace migration and backup
 

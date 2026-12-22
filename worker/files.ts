@@ -3,8 +3,22 @@ import { requireUser, type User } from './auth.js';
 import type { Env } from './env.js';
 import { getCookie, HttpError, json, newId, noContent, readJson, str } from './http.js';
 import { tellRoom } from './rooms.js';
-import { checkQuota, checkWorkspaceQuota, fileKey, maxFileBytes, pastSharedGrantLimit, pastStorageLimit, requireStorage, storageById, storageClient, type StorageRow, workspaceOfPage } from './storage.js';
-import { syncWorkspaceManifest } from './sync-storage.js';
+import {
+  checkQuota,
+  checkWorkspaceQuota,
+  fileKey,
+  maxFileBytes,
+  pastSharedGrantLimit,
+  pastStorageLimit,
+  requireStorage,
+  storageById,
+  storageClient,
+  type StorageRow,
+  workspaceOfPage,
+  drainStorageTrash,
+  queueStorageDeletes,
+} from './storage.js';
+import { inBackground, syncWorkspaceManifest } from './sync-storage.js';
 
 /**
  * Files belong to a workspace. `page_id` is only where one was uploaded from; which pages use a file is
@@ -280,7 +294,7 @@ async function storePageFile(
     throw new HttpError(413, "this workspace's storage limit is reached");
   }
   await tellRoom(env, pageId, '/notify', { type: 'files' });
-  await syncWorkspaceManifest(env, workspaceId).catch(() => undefined);
+  inBackground(syncWorkspaceManifest(env, workspaceId));
   return publicFile(row);
 }
 
@@ -330,7 +344,7 @@ export async function updateFileHtml(req: Request, env: Env, u: User | null, fid
   const touched = new Set<string>(refs.map((r) => r.page_id));
   if (f.page_id) touched.add(f.page_id);
   for (const pid of touched) await tellRoom(env, pid, '/notify', { type: 'files' }).catch(() => undefined);
-  await syncWorkspaceManifest(env, f.workspace_id).catch(() => undefined);
+  inBackground(syncWorkspaceManifest(env, f.workspace_id));
   return json(publicFile({ ...f, size: bytes.byteLength }));
 }
 
@@ -513,27 +527,18 @@ export async function listWorkspaceFiles(env: Env, u: User | null, wid: string):
 
 async function removeFiles(env: Env, files: FileRow[]): Promise<void> {
   if (!files.length) return;
-  const touched = new Set<string>();
-  const workspaces = new Set<string>();
-  const storages = new Map<string, StorageRow | null>();
+  const workspaces = new Set(files.map((f) => f.workspace_id));
   const fileIds = files.map((f) => f.id);
   const idsJson = JSON.stringify(fileIds);
   const { results: refRows } = await env.DB.prepare('SELECT page_id FROM file_refs WHERE file_id IN (SELECT value FROM json_each(?))')
     .bind(idsJson)
     .all<{ page_id: string }>();
-  for (const r of refRows) touched.add(r.page_id);
-  for (const f of files) {
-    if (f.storage_id) {
-      let storage = storages.get(f.storage_id);
-      if (storage === undefined && !storages.has(f.storage_id)) {
-        storage = await storageById(env, f.storage_id);
-        storages.set(f.storage_id, storage);
-      }
-      if (storage) await storageClient(env, storage).delete(f.key).catch((err) => console.error('file delete failed', err));
-    }
-    workspaces.add(f.workspace_id);
-  }
-  await env.DB.prepare('DELETE FROM files WHERE id IN (SELECT value FROM json_each(?))').bind(idsJson).run();
+  const touched = new Set(refRows.map((r) => r.page_id));
+  await env.DB.batch([
+    queueStorageDeletes(env, files.flatMap((f) => (f.storage_id ? [{ storageId: f.storage_id, key: f.key }] : []))),
+    env.DB.prepare('DELETE FROM files WHERE id IN (SELECT value FROM json_each(?))').bind(idsJson),
+  ]);
+  await drainStorageTrash(env);
   // One statement for all of them: a query per file runs past the free plan's per-request limit.
   await env.DB.prepare(
     `DELETE FROM web_clips WHERE kind = 'html' AND EXISTS (
@@ -543,7 +548,7 @@ async function removeFiles(env: Env, files: FileRow[]): Promise<void> {
     .bind(idsJson)
     .run();
   for (const pid of touched) await tellRoom(env, pid, '/notify', { type: 'files' }).catch(() => undefined);
-  for (const wid of workspaces) await syncWorkspaceManifest(env, wid).catch(() => undefined);
+  for (const wid of workspaces) inBackground(syncWorkspaceManifest(env, wid));
 }
 
 /** Deletes a single file (and its web_clips) if no other page outside `exceptPageId` uses it. */

@@ -2170,6 +2170,21 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
   await other.expect(401, 'GET', '/api/me');
   assert.deepEqual(await bob.ok('GET', '/api/mcp-tokens'), [], 'MCP tokens are revoked');
   console.log('✓ regression: a password change ends other sessions and MCP tokens');
+
+  // more files than one request may delete from storage: the rest follow later
+  const bulk = await alice.ok('POST', `/api/projects/${open.id}/pages`, {});
+  const many = [];
+  for (let i = 0; i < 25; i++) many.push(await alice.ok('POST', `/api/pages/${bulk.id}/files`, png, { 'content-type': 'image/png', 'x-filename': `bulk${i}.png` }));
+  const stored = () => [...dav.files.keys()].filter((k) => many.some((f) => k.includes(f.id))).length;
+  assert.equal(stored(), 25);
+  assert.equal((await alice.ok('DELETE', `/api/pages/${bulk.id}?files=delete`)).filesDeleted, 25);
+  // Up to 20 go with the request; the once-a-minute background pass may or may not have taken the rest yet.
+  assert.ok(stored() <= 5, `most are gone at once (${stored()} left)`);
+  for (const f of many) await alice.expect(404, 'GET', f.url);
+  const spare = await alice.ok('POST', `/api/pages/${root.id}/files`, png, { 'content-type': 'image/png', 'x-filename': 'spare.png' });
+  await alice.ok('DELETE', `/api/files/${spare.id}?force=1`);
+  assert.equal(stored(), 0, 'the next deletion finishes the job');
+  console.log('✓ regression: large deletions are worked off over several requests');
 }
 
 a.close();

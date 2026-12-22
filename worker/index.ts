@@ -11,6 +11,7 @@ import * as pages from './pages.js';
 import * as settings from './settings.js';
 import { useStorageKey } from './secret.js';
 import { checkRate } from './ratelimit.js';
+import { drainStorageTrash } from './storage.js';
 import { adminStats, flushUsage, offloadColdData, recordUsage } from './usage.js';
 import { NAME_HEADER, ROLE_HEADER } from './page-room.js';
 import * as mcp from './mcp.js';
@@ -217,6 +218,8 @@ async function sync(req: Request, env: Env, user: User | null): Promise<Response
   return res ?? json({ error: 'not found' }, 404);
 }
 
+let lastDrain = 0;
+
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     env = withD1RetryEnv(env);
@@ -298,6 +301,11 @@ export default {
       }
       recordUsage(user, req, res);
       ctx.waitUntil(flushUsage(env));
+      // Work off deletions that did not fit in the request that asked for them (at most about once a minute).
+      if (user && Date.now() - lastDrain > 60_000) {
+        lastDrain = Date.now();
+        ctx.waitUntil(drainStorageTrash(env).catch((err) => console.error('storage cleanup failed', err)));
+      }
     }
     return res;
   },

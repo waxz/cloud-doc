@@ -412,6 +412,52 @@ export async function workspaceOfPage(env: Env, pageId: string): Promise<string>
   return row.workspace_id;
 }
 
+// ---------- queued deletes ----------
+
+const TRASH_STEP = 20; // outgoing requests per drain: well inside the free plan's 50
+const TRASH_ATTEMPTS = 10;
+const TRASH_RETRY = 5 * 60 * 1000;
+
+/** The statement that queues objects for deletion; batch it with the removal of the rows that point at them. */
+export function queueStorageDeletes(env: Env, items: { storageId: string; key: string }[]) {
+  return env.DB.prepare(
+    `INSERT OR IGNORE INTO storage_trash (storage_id, key)
+     SELECT json_extract(value, '$.storageId'), json_extract(value, '$.key') FROM json_each(?)
+     WHERE json_extract(value, '$.storageId') IN (SELECT id FROM storages)`
+  ).bind(JSON.stringify(items));
+}
+
+/** Removes some of what is queued. A failed delete is tried again later, and given up after a while. */
+export async function drainStorageTrash(env: Env): Promise<void> {
+  const now = Date.now();
+  const { results } = await env.DB.prepare(
+    'SELECT rowid AS id, storage_id, key, attempts FROM storage_trash WHERE not_before <= ? ORDER BY not_before, rowid LIMIT ?'
+  )
+    .bind(now, TRASH_STEP)
+    .all<{ id: number; storage_id: string; key: string; attempts: number }>();
+  if (!results.length) return;
+  const storages = new Map<string, StorageRow | null>();
+  const done: number[] = [];
+  const failed: number[] = [];
+  for (const item of results) {
+    try {
+      if (!storages.has(item.storage_id)) storages.set(item.storage_id, await storageById(env, item.storage_id));
+      const storage = storages.get(item.storage_id);
+      if (storage) await storageClient(env, storage).delete(item.key);
+      done.push(item.id);
+    } catch (err) {
+      console.error('storage cleanup failed', err);
+      (item.attempts + 1 >= TRASH_ATTEMPTS ? done : failed).push(item.id);
+    }
+  }
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM storage_trash WHERE rowid IN (SELECT value FROM json_each(?))').bind(JSON.stringify(done)),
+    env.DB.prepare(
+      'UPDATE storage_trash SET attempts = attempts + 1, not_before = ? + (attempts + 1) * ? WHERE rowid IN (SELECT value FROM json_each(?))'
+    ).bind(now, TRASH_RETRY, JSON.stringify(failed)),
+  ]);
+}
+
 /**
  * Finds, in one query, where the pages' history and copies are kept, and returns the cleanup to run once their rows
  * are gone. Deleting rows first means a request that hits a limit leaves stray files, not a half-deleted tree.
@@ -427,14 +473,13 @@ export async function planPageCleanup(env: Env, workspaceId: string, pageIds: st
     .bind(JSON.stringify(pageIds), workspaceId)
     .all<StorageRow>();
   return async () => {
-    for (const s of results) {
-      const client = storageClient(env, s);
-      for (const pageId of pageIds) {
-        await client.delete(historyFolder(workspaceId, pageId)).catch((err) => console.error('storage cleanup failed', err));
-        await client.delete(pageDocKey(workspaceId, pageId)).catch(() => undefined);
-        await client.delete(pageCommentsKey(workspaceId, pageId)).catch(() => undefined);
-      }
-    }
+    const items = results.flatMap((s) =>
+      pageIds.flatMap((pageId) =>
+        [historyFolder(workspaceId, pageId), pageDocKey(workspaceId, pageId), pageCommentsKey(workspaceId, pageId)].map((key) => ({ storageId: s.id, key }))
+      )
+    );
+    await queueStorageDeletes(env, items).run();
+    await drainStorageTrash(env);
   };
 }
 

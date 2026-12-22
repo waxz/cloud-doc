@@ -293,6 +293,9 @@ function DocSurface({
     return () => {
       awareness.destroy();
       doc.destroy();
+      // The next page resolves its own files; holding these would keep every page's media in memory.
+      for (const url of resolvedBlobUrls.values()) URL.revokeObjectURL(url);
+      resolvedBlobUrls.clear();
     };
   }, [awareness, doc]);
 
