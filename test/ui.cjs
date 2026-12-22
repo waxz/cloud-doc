@@ -1219,7 +1219,8 @@ const errors = [];
     // Turn the linked line into a Code Block and verify link converts to `[Release Docs](https://example.com/docs)` and stays visible on hover
     await alice.locator('.bn-editor').getByText('Docs link:').first().click({ position: { x: 8, y: 10 } });
     await alice.keyboard.press('Home');
-    await alice.keyboard.press('Shift+End');
+    // Select only the plain words: a selection reaching the link opens the link popup over this toolbar.
+    for (let i = 0; i < 'Docs link'.length; i++) await alice.keyboard.press('Shift+ArrowRight');
     await editBar.waitFor({ timeout: 5000 });
     await editBar.locator('button').first().click();
     await alice.getByRole('menuitem', { name: 'Code Block' }).click();
