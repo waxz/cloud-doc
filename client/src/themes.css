@@ -143,3 +143,15 @@
   --mantine-color-dark-8: #070c07; --mantine-color-dark-9: #050805;
 }
 :root[data-theme='hacker'] .mantine-SegmentedControl-indicator { background-color: var(--active); }
+
+/* Paper and Newsletter set their text in serif, whatever the workspace's default; a reader's own "Sans" still wins. */
+:root:is([data-theme='paper'], [data-theme='newsletter']) .page:not(.is-font-sans) { --font-doc: var(--font-serif); }
+:root:is([data-theme='paper'], [data-theme='newsletter']) .page:not(.is-font-sans) :is(.bn-container, .bn-editor, .title, .bn-block-content[data-content-type='heading']) {
+  --bn-font-family: var(--font-serif); font-family: var(--font-serif);
+}
+/* the flat page header of the current look gets its accent line back */
+:root[data-theme] .page-header::before { display: block; }
+:root[data-theme='paper'] .page-header::before { display: none; }
+:root[data-theme='paper'] .page .title-row { border-bottom: 3px double var(--line); }
+:root[data-theme='newsletter'] .page .title-row { border-bottom: 1px solid var(--ink-heading); }
+:root[data-theme='hacker'] .page .title-row { border-bottom: 1px dashed var(--line); }

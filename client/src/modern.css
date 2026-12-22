@@ -1,0 +1,67 @@
+/* ---- the current look: flat neutral surfaces, sans-serif text, quiet controls.
+   Loaded after styles.css and sidebar.css; the special themes (themes.css) come after and override it. ---- */
+:root {
+  --canvas: #ffffff; --side: #f7f7f8; --surface: #ffffff; --surface-elevated: #ffffff;
+  --line: #ececee; --hover: rgb(24 24 27 / 5%); --active: rgb(24 24 27 / 7%);
+  --ink: #27272a; --ink-heading: #09090b; --ink-muted: #71717a; --muted: #71717a;
+  --accent: #4f46e5; --accent-text: #4338ca; --accent-soft: rgb(79 70 229 / 8%);
+  --btn-bg: rgb(24 24 27 / 4%); --btn-bg-hover: rgb(24 24 27 / 7%); --btn-bg-elevated: #ffffff; --btn-bg-elevated-hover: #f4f4f5;
+  --btn-border: #e4e4e7; --btn-border-hover: #c9c9cf; --btn-shadow: none; --card-shadow: none;
+}
+:root[data-mantine-color-scheme='dark'], [data-mantine-color-scheme='dark'] {
+  --canvas: #111113; --side: #18181b; --surface: #18181b; --surface-elevated: #1f1f23;
+  --line: #27272a; --hover: rgb(250 250 250 / 6%); --active: rgb(250 250 250 / 9%);
+  --ink: #e4e4e7; --ink-heading: #fafafa; --ink-muted: #a1a1aa; --muted: #a1a1aa;
+  --accent: #6366f1; --accent-text: #a5b4fc; --accent-soft: rgb(99 102 241 / 14%);
+  --btn-bg: rgb(250 250 250 / 6%); --btn-bg-hover: rgb(250 250 250 / 10%); --btn-bg-elevated: #1f1f23; --btn-bg-elevated-hover: #27272a;
+  --btn-border: #303036; --btn-border-hover: #45454d;
+}
+/* Mantine's dark greys are blue-tinted: neutral ones to match. */
+:root[data-mantine-color-scheme='dark'] {
+  --mantine-color-dark-4: #303036; --mantine-color-dark-5: #27272a; --mantine-color-dark-6: #1f1f23;
+  --mantine-color-dark-7: #18181b; --mantine-color-dark-8: #151517; --mantine-color-dark-9: #111113;
+}
+
+/* no washes or stripes */
+.main { background-image: none; }
+.page-header::before { display: none; }
+.page-header { background: color-mix(in srgb, var(--canvas) 88%, transparent); border-bottom-color: transparent; }
+.navbar { border-right-color: var(--line) !important; }
+
+/* toolbars: bare icons that light up under the pointer */
+.page-header .mantine-ActionIcon-root[data-variant='default'],
+.page-bar-tools .mantine-ActionIcon-root[data-variant='default'],
+.nav-head .mantine-ActionIcon-root[data-variant='default'],
+.outline-float .mantine-CloseButton-root,
+.page-header .mantine-Burger-root {
+  background: transparent; border-color: transparent; box-shadow: none; color: var(--ink-muted);
+}
+.page-header .mantine-ActionIcon-root[data-variant='default']:hover,
+.page-bar-tools .mantine-ActionIcon-root[data-variant='default']:hover,
+.nav-head .mantine-ActionIcon-root[data-variant='default']:hover,
+.outline-float .mantine-CloseButton-root:hover,
+.page-header .mantine-Burger-root:hover { background: var(--hover); border-color: transparent; color: var(--ink-heading); }
+.header-panel-group { background: transparent !important; border-color: transparent !important; box-shadow: none !important; }
+.mantine-Button-root[data-variant='default'] { box-shadow: none; }
+
+/* the page */
+.page .title, .page.is-font-sans .title { letter-spacing: -.028em; font-weight: 750; }
+.page .title-row { border-bottom: 0; }
+.page .bn-block-content[data-content-type='heading'] { letter-spacing: -.015em; }
+.outline-float { border-color: transparent; box-shadow: none; background: transparent; }
+
+/* workspace home: type and space instead of a boxed banner */
+.workspace-hub-hero, [data-mantine-color-scheme='dark'] .workspace-hub-hero {
+  background: transparent; border: 0; border-radius: 0; box-shadow: none; padding: 20px 0 4px;
+}
+.workspace-hub-hero h2 { font-size: clamp(1.6rem, 1.3rem + 1vw, 2.1rem); font-weight: 750; letter-spacing: -.028em; }
+.studio-stat-pill { background: transparent; border: 0; padding: 0 10px 0 0; font-size: 13px; }
+.workspace-hero-avatar { box-shadow: none; }
+.studio-primary-btn { background: var(--accent) !important; box-shadow: none !important; }
+.studio-primary-btn:hover { transform: none; filter: brightness(1.07); }
+.workspace-recent-card-item, .workspace-project-card { box-shadow: none; border-color: var(--line); }
+.workspace-recent-card-item:hover, .workspace-project-card:hover { transform: none; box-shadow: none; border-color: var(--btn-border-hover); }
+
+/* sign-in */
+.auth, .boot-screen { background-image: none; }
+.auth-card, [data-mantine-color-scheme='dark'] .auth-card { box-shadow: 0 1px 3px rgb(0 0 0 / 6%); backdrop-filter: none; }

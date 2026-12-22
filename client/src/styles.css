@@ -18,7 +18,7 @@
   --font-ui-sans: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-serif: 'Charter', 'Source Serif 4', Georgia, 'Iowan Old Style', Cambria, 'Noto Serif', serif;
   --font-sans: var(--font-ui-sans);
-  --font-doc: var(--font-serif);
+  --font-doc: var(--font-ui-sans);
   --font-mono: ui-monospace, 'SFMono-Regular', 'JetBrains Mono', Menlo, Consolas, monospace;
   --bn-font-family: var(--font-ui-sans);
   --ink: #1e293b;

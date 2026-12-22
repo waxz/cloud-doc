@@ -940,22 +940,6 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
                 )}
               </Group>
               <Group gap={6} wrap="nowrap" style={{ flex: 'none' }}>
-                {!phone && (
-                  <>
-                    <Button size="compact-sm" variant="default" leftSection={<IconPaperclip size={14} />} onClick={() => setFilesOpen(true)}>
-                      Files
-                    </Button>
-                    <Button size="compact-sm" variant="default" leftSection={<IconBookmark size={14} />} onClick={() => setClipsOpen(true)}>
-                      Clips
-                    </Button>
-                    <Button size="compact-sm" variant="default" leftSection={<IconAffiliate size={14} />} onClick={() => setGraphOpen(true)}>
-                      Graph
-                    </Button>
-                    <Button size="compact-sm" variant="default" leftSection={<IconUsersGroup size={14} />} onClick={() => setWsSettings(true)}>
-                      Settings
-                    </Button>
-                  </>
-                )}
                 {themeToggle}
               </Group>
             </Group>
@@ -1047,15 +1031,6 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
                                 New project
                               </Button>
                             )}
-                            <Button variant="default" leftSection={<IconPaperclip size={15} />} onClick={() => setFilesOpen(true)}>
-                              Files
-                            </Button>
-                            <Button variant="default" leftSection={<IconBookmark size={15} />} onClick={() => setClipsOpen(true)}>
-                              Bookmarks &amp; HTML
-                            </Button>
-                            <Button variant="default" leftSection={<IconAffiliate size={15} />} onClick={() => setGraphOpen(true)}>
-                              Graph
-                            </Button>
                           </Group>
                         </Group>
                       </div>

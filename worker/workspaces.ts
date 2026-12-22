@@ -20,7 +20,7 @@ const STYLE_BANNERS = new Set<WorkspaceStyle['banner']>(['none', 'tint', 'mist',
 const STYLE_BACKGROUNDS = new Set<WorkspaceStyle['background']>(['default', 'warm', 'cool', 'paper']);
 
 export const DEFAULT_WORKSPACE_STYLE: WorkspaceStyle = {
-  font: 'serif',
+  font: 'sans',
   margin: 'medium',
   banner: 'none',
   background: 'default',
@@ -29,7 +29,7 @@ export const DEFAULT_WORKSPACE_STYLE: WorkspaceStyle = {
 export function normalizeWorkspaceStyle(raw: unknown): WorkspaceStyle {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   return {
-    font: STYLE_FONTS.has(obj.font as WorkspaceStyle['font']) ? (obj.font as WorkspaceStyle['font']) : 'serif',
+    font: STYLE_FONTS.has(obj.font as WorkspaceStyle['font']) ? (obj.font as WorkspaceStyle['font']) : 'sans',
     margin: STYLE_MARGINS.has(obj.margin as WorkspaceStyle['margin']) ? (obj.margin as WorkspaceStyle['margin']) : 'medium',
     banner: STYLE_BANNERS.has(obj.banner as WorkspaceStyle['banner']) ? (obj.banner as WorkspaceStyle['banner']) : 'none',
     background: STYLE_BACKGROUNDS.has(obj.background as WorkspaceStyle['background']) ? (obj.background as WorkspaceStyle['background']) : 'default',

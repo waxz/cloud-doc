@@ -21,7 +21,7 @@ import { colorFor, errorText } from './util';
 import { WorkspaceBackup } from './WorkspaceBackup';
 import { WorkspaceUsage } from './WorkspaceUsage';
 
-const DEFAULT_STYLE: WorkspaceStyle = { font: 'serif', margin: 'medium', banner: 'none', background: 'default' };
+const DEFAULT_STYLE: WorkspaceStyle = { font: 'sans', margin: 'medium', banner: 'none', background: 'default' };
 
 interface WorkspaceProps {
   workspace: Workspace;
