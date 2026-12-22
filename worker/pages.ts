@@ -1,5 +1,6 @@
 import { logError } from './errors.js';
 import * as Y from 'yjs';
+import { moveToTrash } from './trash.js';
 import {
   atLeast,
   isRole,
@@ -54,7 +55,7 @@ export async function listPages(req: Request, env: Env, u: User | null, pid: str
      FROM pages p
      LEFT JOIN pages lp ON lp.id = p.link_page_id
      LEFT JOIN projects lpr ON lpr.id = lp.project_id
-     WHERE p.project_id = ? ORDER BY p.position`
+     WHERE p.project_id = ? AND lpr.trash IS NOT 1 ORDER BY p.position`
   )
     .bind(pid)
     .all();
@@ -762,7 +763,14 @@ export async function deletePage(req: Request, env: Env, u: User | null, id: str
   const { page } = await requirePage(req, env, user, id, 'editor');
   await requireProject(env, user, page.project_id, 'editor');
   // ?files=delete also removes the files only this page (and its subpages) use; shared ones always stay.
-  const deleteFiles = new URL(req.url).searchParams.get('files') === 'delete';
+  const params = new URL(req.url).searchParams;
+  const deleteFiles = params.get('files') === 'delete';
+  // Otherwise the page goes to the trash. A link holds nothing of its own, so it is simply removed.
+  const link = await env.DB.prepare('SELECT link_page_id FROM pages WHERE id = ?').bind(id).first<{ link_page_id: string | null }>();
+  if (!deleteFiles && params.get('forever') !== '1' && !link?.link_page_id) {
+    await moveToTrash(env, user, page);
+    return json({ filesDeleted: 0, filesKept: 0, trashed: true });
+  }
   const outcome = await deletePageTree(env, id, deleteFiles ? { user } : undefined);
   return json(outcome);
 }
@@ -1349,7 +1357,7 @@ async function fetchNotifications(env: Env, userId: string) {
      JOIN projects p ON p.id = pg.project_id
      JOIN workspace_members wm ON wm.workspace_id = p.workspace_id AND wm.user_id = n.user_id
      LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = n.user_id
-     WHERE n.user_id = ?1
+     WHERE n.user_id = ?1 AND p.trash = 0
        AND (wm.role IN ('owner', 'admin') OR p.default_role IS NOT NULL OR pm.role IS NOT NULL)
        AND (c.visibility = 'public' OR c.author_id = ?1 OR (c.visibility = 'mentioned' AND instr(c.visible_to_json, '"' || ?1 || '"') > 0))
      ORDER BY n.created_at DESC LIMIT 100`
@@ -1837,7 +1845,7 @@ export async function openShare(env: Env, u: User | null, token: string): Promis
 
   if (share.scope_type === 'page') {
     const info = await env.DB.prepare(
-      'SELECT pr.workspace_id, w.style_json, pg.title FROM pages pg JOIN projects pr ON pr.id = pg.project_id JOIN workspaces w ON w.id = pr.workspace_id WHERE pg.id = ?'
+      'SELECT pr.workspace_id, w.style_json, pg.title FROM pages pg JOIN projects pr ON pr.id = pg.project_id JOIN workspaces w ON w.id = pr.workspace_id WHERE pg.id = ? AND pr.trash = 0'
     )
       .bind(share.page_id)
       .first<{ workspace_id: string; style_json: string; title: string }>();
@@ -1875,11 +1883,11 @@ export async function openShare(env: Env, u: User | null, token: string): Promis
     scopeName = wsRow.name;
     workspaceStyle = parseWorkspaceStyle(wsRow.style_json);
     projects = (
-      await env.DB.prepare('SELECT id, name FROM projects WHERE workspace_id = ? ORDER BY created_at').bind(wsRow.id).all<{ id: string; name: string }>()
+      await env.DB.prepare('SELECT id, name FROM projects WHERE workspace_id = ? AND trash = 0 ORDER BY created_at').bind(wsRow.id).all<{ id: string; name: string }>()
     ).results;
     rawPages = (
       await env.DB.prepare(
-        'SELECT p.id, p.project_id, p.parent_id, p.title, p.icon, p.position, p.share_role, p.updated_at FROM pages p JOIN projects pr ON pr.id = p.project_id WHERE pr.workspace_id = ? ORDER BY p.position'
+        'SELECT p.id, p.project_id, p.parent_id, p.title, p.icon, p.position, p.share_role, p.updated_at FROM pages p JOIN projects pr ON pr.id = p.project_id WHERE pr.workspace_id = ? AND pr.trash = 0 ORDER BY p.position'
       )
         .bind(wsRow.id)
         .all<SharedPageRow>()

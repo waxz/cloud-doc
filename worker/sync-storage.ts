@@ -118,7 +118,7 @@ export async function syncWorkspaceManifest(env: Env, wid: string, opts: SyncOpt
   const ws = await env.DB.prepare('SELECT id, name FROM workspaces WHERE id = ?').bind(wid).first<{ id: string; name: string }>();
   if (!ws) return false;
   const [projects, members, projectMembers, pages, files, refs, versions] = await Promise.all([
-    env.DB.prepare('SELECT id, name, default_role, read_only FROM projects WHERE workspace_id = ? ORDER BY created_at').bind(wid).all<{
+    env.DB.prepare('SELECT id, name, default_role, read_only FROM projects WHERE workspace_id = ? AND trash = 0 ORDER BY created_at').bind(wid).all<{
       id: string;
       name: string;
       default_role: string | null;
@@ -135,7 +135,7 @@ export async function syncWorkspaceManifest(env: Env, wid: string, opts: SyncOpt
       .all<{ project_id: string; email: string; role: string }>(),
     env.DB.prepare(
       `SELECT p.id, p.project_id, p.parent_id, p.title, p.icon, p.position, p.created_at, p.updated_at
-       FROM pages p JOIN projects pr ON pr.id = p.project_id WHERE pr.workspace_id = ? ORDER BY p.created_at`
+       FROM pages p JOIN projects pr ON pr.id = p.project_id WHERE pr.workspace_id = ? AND pr.trash = 0 ORDER BY p.created_at`
     )
       .bind(wid)
       .all<LiveWorkspaceManifest['pages'][number]>(),

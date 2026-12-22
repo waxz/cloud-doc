@@ -134,9 +134,12 @@ export async function deleteWorkspace(env: Env, u: User | null, wid: string): Pr
   if (role !== 'owner') throw new HttpError(403, 'only the workspace owner can delete it');
   // Its files and page history, from every storage that holds them, while the rows still say where.
   await deleteWorkspaceData(env, wid);
-  const { results: projects } = await env.DB.prepare('SELECT id FROM projects WHERE workspace_id = ?')
+  const { results: projects } = await env.DB.prepare('SELECT id FROM projects WHERE workspace_id = ? AND trash = 0')
     .bind(wid).all<{ id: string }>();
   for (const project of projects) await deleteProject(env, u, project.id, true);
+  // The trash is no project anyone has a role in: empty it here (the workspace's deletion removes its row).
+  const { results: binned } = await env.DB.prepare('SELECT page_id FROM trash WHERE workspace_id = ?').bind(wid).all<{ page_id: string }>();
+  for (const { page_id } of binned) await deletePageTree(env, page_id, undefined, true);
   await env.DB.prepare('DELETE FROM workspaces WHERE id = ?').bind(wid).run();
   return noContent();
 }
@@ -353,7 +356,7 @@ export async function listWorkspacePages(env: Env, u: User | null, wid: string, 
          FROM pages p
          LEFT JOIN pages lp ON lp.id = p.link_page_id
          LEFT JOIN projects lpr ON lpr.id = lp.project_id
-         WHERE p.project_id IN (SELECT value FROM json_each(?)) ORDER BY p.position`
+         WHERE p.project_id IN (SELECT value FROM json_each(?)) AND lpr.trash IS NOT 1 ORDER BY p.position`
       )
         .bind(visible)
         .all<{ project_id: string }>());
@@ -384,7 +387,7 @@ export async function listWorkspacePages(env: Env, u: User | null, wid: string, 
          FROM pages p
          LEFT JOIN pages lp ON lp.id = p.link_page_id
          LEFT JOIN projects lpr ON lpr.id = lp.project_id
-         WHERE p.project_id IN (SELECT value FROM json_each(?1))
+         WHERE p.project_id IN (SELECT value FROM json_each(?1)) AND lpr.trash IS NOT 1
            AND (p.parent_id IS NULL OR p.parent_id IN (SELECT value FROM json_each(?2)))
          ORDER BY p.position LIMIT 5000`
       )

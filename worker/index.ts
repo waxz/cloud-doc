@@ -14,6 +14,7 @@ import { checkRate } from './ratelimit.js';
 import { drainStorageTrash } from './storage.js';
 import { clearErrors, listErrors, logError } from './errors.js';
 import { cleanMemory } from './maintenance.js';
+import { deleteForever, listTrash, restoreFromTrash } from './trash.js';
 import { adminStats, flushUsage, offloadColdData, recordUsage } from './usage.js';
 import { NAME_HEADER, ROLE_HEADER } from './page-room.js';
 import * as mcp from './mcp.js';
@@ -156,6 +157,9 @@ route('DELETE', '/api/pages/:id', (r, e, u, [id]) => pages.deletePage(r, e, u, i
 route('POST', '/api/pages/:id/files', (r, e, u, [id]) => files.uploadFile(r, e, u, id!));
 route('POST', '/api/pages/:id/files/remote', (r, e, u, [id]) => files.downloadRemoteFile(r, e, u, id!));
 route('GET', '/api/workspaces/:w/files', (r, e, u, [w]) => files.listWorkspaceFiles(e, u, w!));
+route('GET', '/api/workspaces/:w/trash', (r, e, u, [w]) => listTrash(e, u, w!));
+route('POST', '/api/workspaces/:w/trash/:p/restore', (r, e, u, [w, p]) => restoreFromTrash(e, u, w!, p!));
+route('DELETE', '/api/workspaces/:w/trash/:p', (r, e, u, [w, p]) => deleteForever(r, e, u, w!, p!));
 route('GET', '/api/pages/:id/delete-preview', (r, e, u, [id]) => files.deletePreview(r, e, u, id!));
 route('GET', '/api/pages/:id/files', (r, e, u, [id]) => files.listFiles(r, e, u, id!));
 route('GET', '/api/files/:f/:name', (r, e, u, [f]) => files.downloadFile(r, e, u, f!));

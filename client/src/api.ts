@@ -407,6 +407,15 @@ export interface Comment {
   quote_start: number | null;
   quote_end: number | null;
 }
+export interface TrashedPage {
+  page_id: string;
+  title: string;
+  icon: string;
+  project_name: string | null;
+  deleted_by_name: string;
+  deleted_at: number;
+}
+
 export interface Notification {
   id: string;
   comment_id: string;
@@ -649,6 +658,11 @@ export const api = {
     call<{ page: Page; workspaceId: string; projectId: string }>('POST', `/api/pages/${id}/link`, target),
   deletePage: (id: string, files: 'keep' | 'delete' = 'keep') =>
     call<{ filesDeleted: number; filesKept: number }>('DELETE', `/api/pages/${id}${files === 'delete' ? '?files=delete' : ''}`),
+  deletePageForever: (id: string, files: 'keep' | 'delete') =>
+    call<{ filesDeleted: number; filesKept: number }>('DELETE', `/api/pages/${id}?forever=1${files === 'delete' ? '&files=delete' : ''}`),
+  trash: (wid: string) => call<TrashedPage[]>('GET', `/api/workspaces/${wid}/trash`),
+  restorePage: (wid: string, id: string) => call<{ id: string; project_id: string }>('POST', `/api/workspaces/${wid}/trash/${id}/restore`),
+  purgePage: (wid: string, id: string) => call<void>('DELETE', `/api/workspaces/${wid}/trash/${id}?files=delete`),
   deletePreview: (id: string) => call<DeletePreview>('GET', `/api/pages/${id}/delete-preview`),
   workspaceFiles: (wid: string) => call<{ files: WorkspaceFile[] }>('GET', `/api/workspaces/${wid}/files`),
 

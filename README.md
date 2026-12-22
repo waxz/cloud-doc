@@ -289,7 +289,7 @@ Cloud Doc is young. What's done, and what comes next, roughly in order.
 - [x] **Server HTML Clips & Inspector**: safe sandboxed HTML snapshot rendering (`HtmlReader`), highlights & anchored notes, clickable `#keyword` search/filter in Clips & Search, browser-local default workspace preference, and inline DOM element inspector/cleaner (`Remove`, `Keep only`, `Undo`, `Save HTML`)
 
 **Next**
-- [ ] **Trash**: restore deleted pages (deleting is permanent today)
+- [x] **Trash**: deleted pages can be restored or removed for good (the Trash is not emptied automatically)
 - [ ] **Diagrams**: Mermaid and draw.io blocks
 - [ ] **Callout** and **table-of-contents** blocks
 - [ ] **Labels** and recent pages view

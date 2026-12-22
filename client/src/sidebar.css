@@ -60,3 +60,15 @@
 }
 /* The blank chevron of a page without subpages also matched the general `.empty` notice style, which stretched its row. */
 .navbar .tree-chevron.empty, .shared-tree .tree-chevron.empty { padding: 0; height: 26px; }
+
+/* ---- inbox and trash ---- */
+.nav-badge {
+  margin-left: auto; min-width: 18px; padding: 0 5px; border-radius: 999px; text-align: center;
+  font-size: 11px; font-weight: 700; line-height: 18px; background: var(--accent); color: var(--on-accent, #fff);
+}
+.inbox-row { display: block; width: 100%; padding: 8px 10px; border-radius: 8px; border-left: 3px solid transparent; }
+.inbox-row:hover { background: var(--hover); }
+.inbox-row.is-unread { border-left-color: var(--accent); background: var(--accent-soft); }
+.trash-row { padding: 8px; border-radius: 8px; }
+.trash-row:hover { background: var(--hover); }
+.navbar .nav-trash { margin-top: 2px; }

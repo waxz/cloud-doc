@@ -66,7 +66,7 @@ export async function projectRole(env: Env, user: User | null, projectId: string
        FROM projects p
        JOIN workspace_members wm ON wm.workspace_id = p.workspace_id AND wm.user_id = ?
        LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?
-       WHERE p.id = ?`
+       WHERE p.id = ? AND p.trash = 0`
     )
       .bind(user.id, user.id, projectId)
       .first<{ workspace_id: string; default_role: Role | null; read_only: number; ws_role: WorkspaceRole; project_role: Role | null }>(),
@@ -123,7 +123,7 @@ async function shareRole(
   if (!share) return null;
 
   const target = await env.DB.prepare(
-    'SELECT p.id, p.project_id, pr.workspace_id FROM pages p JOIN projects pr ON pr.id = p.project_id WHERE p.id = ?'
+    'SELECT p.id, p.project_id, pr.workspace_id FROM pages p JOIN projects pr ON pr.id = p.project_id WHERE p.id = ? AND pr.trash = 0'
   )
     .bind(pageId)
     .first<{ id: string; project_id: string; workspace_id: string }>();
@@ -226,7 +226,7 @@ export async function visibleProjects(env: Env, user: User, wid: string) {
   const { results } = await env.DB.prepare(
     `SELECT p.id, p.name, p.default_role, p.read_only, pm.role AS member_role
      FROM projects p LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?
-     WHERE p.workspace_id = ? ORDER BY p.created_at`
+     WHERE p.workspace_id = ? AND p.trash = 0 ORDER BY p.created_at`
   )
     .bind(user.id, wid)
     .all<{ id: string; name: string; default_role: Role | null; read_only: number; member_role: Role | null }>();

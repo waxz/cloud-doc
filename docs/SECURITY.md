@@ -30,6 +30,7 @@ What Cloud Doc does, and what it leaves to you.
 - Guests (not signed in) read a page through a one-off snapshot over HTTP; they open no live connection, so they are never listed as present and see no avatars.
 - A highlight finds its text again by position and by the words it quotes. If the quoted words are edited away entirely, the highlight can no longer be drawn (its comment stays in the panel).
 - Request figures in *Admin → Usage* are estimates: counts are kept in memory and written about once a minute.
+- A deleted page goes to the workspace Trash, where no page permission or share link reaches it; editors of its old project (and workspace admins) can restore it or delete it for good. It is not emptied automatically, still counts toward the page limit, and is left out of backups. Deleting a project or a workspace is still permanent.
 
 ## Reporting a problem
 

@@ -49,8 +49,12 @@ import {
   IconArrowsMinimize,
   IconDots,
   IconFolderOpen,
+  IconInbox,
+  IconTrash,
 } from '@tabler/icons-react';
 import { ThemeMenu } from './ThemeMenu';
+import { InboxDialog, useInbox } from './InboxDialog';
+import { TrashDialog } from './TrashDialog';
 import { DeletePageDialog } from './DeletePageDialog';
 import { WorkspaceForm } from './WorkspaceForm';
 import { AdminPanel, Loading, OnceOpened, PageView, ProjectSettings, UserSettings, WebClips, WorkspaceFiles, WorkspaceSettings } from './lazy';
@@ -164,6 +168,9 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
     if (projectId) ensureProjectOpen(projectId);
   }, [projectId, ensureProjectOpen]);
   const searchInput = useRef<HTMLInputElement>(null);
+  const inbox = useInbox();
+  const [inboxOpen, setInboxOpen] = useState(false);
+  const [trashOpen, setTrashOpen] = useState(false);
   const [favorites, setFavorites] = useState(getFavorites);
   useEffect(() => {
     const sync = () => setFavorites(getFavorites());
@@ -325,11 +332,12 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
       onError(errorText(e));
     }
   };
-  const confirmDelete = async (deleteFiles: boolean) => {
+  const confirmDelete = async (forever: boolean, deleteFiles: boolean) => {
     if (!deleting) return;
     const { page } = deleting;
     try {
-      const outcome = await api.deletePage(page.id, deleteFiles ? 'delete' : 'keep');
+      const files = deleteFiles ? 'delete' : 'keep';
+      const outcome = forever ? await api.deletePageForever(page.id, files) : await api.deletePage(page.id);
       setDeleting(null);
       const list = pages[page.project_id] ?? [];
       const gone = new Set<string>();
@@ -559,6 +567,11 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
             )}
           </Group>
           <nav className="nav-quick" aria-label="Workspace">
+            <UnstyledButton className="nav-quick-item" onClick={() => setInboxOpen(true)} aria-label={inbox.unread ? `Inbox, ${inbox.unread} unread` : 'Inbox'}>
+              <IconInbox size={17} stroke={1.7} />
+              <span>Inbox</span>
+              {inbox.unread > 0 && <span className="nav-badge">{inbox.unread}</span>}
+            </UnstyledButton>
             {([
               ['Files', 'Workspace files', IconPaperclip, () => setFilesOpen(true)],
               ['Clips', 'Bookmarks and HTML', IconBookmark, () => setClipsOpen(true)],
@@ -802,6 +815,12 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
             <Button className="nav-new-project-btn" variant="default" justify="flex-start" size={phone ? 'md' : 'sm'} leftSection={<IconPlus size={phone ? 17 : 15} />} onClick={() => setProjectDialog({ project: null })} my="xs">
               New project
             </Button>
+          )}
+          {!titleHits && !hits && (
+            <UnstyledButton className="nav-quick-item nav-trash" onClick={() => setTrashOpen(true)} aria-label="Trash">
+              <IconTrash size={17} stroke={1.7} />
+              <span>Trash</span>
+            </UnstyledButton>
           )}
         </AppShell.Section>
         <SidebarTasks />
@@ -1205,6 +1224,30 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
           if (!target || !files.length) return;
           setPendingUpload({ pageId: target, files });
           open(target);
+        }}
+      />
+      <InboxDialog
+        opened={inboxOpen}
+        onClose={() => setInboxOpen(false)}
+        inbox={inbox}
+        onError={onError}
+        onOpen={(n) => {
+          setInboxOpen(false);
+          nav.close();
+          navigate(href.workspace(n.workspace_id, n.page_id, n.thread_id));
+        }}
+      />
+      <TrashDialog
+        workspaceId={wid}
+        opened={trashOpen}
+        onClose={() => setTrashOpen(false)}
+        onError={onError}
+        onRestored={(id) => {
+          setTrashOpen(false);
+          // The tree now reads as it did before the deletion, which would be taken for "nothing new".
+          lastTree.current = '';
+          refresh();
+          open(id);
         }}
       />
       <OnceOpened open={wsSettings}>

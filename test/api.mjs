@@ -628,7 +628,7 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
   // by default a deleted page leaves its files in the workspace
   const lone = await alice.ok('POST', `/api/projects/${general.id}/pages`, {});
   const loneFile = await alice.ok('POST', `/api/pages/${lone.id}/files`, png, { 'content-type': 'image/png', 'x-filename': 'lone.png' });
-  assert.deepEqual(await alice.ok('DELETE', `/api/pages/${lone.id}`), { filesDeleted: 0, filesKept: 0 });
+  assert.deepEqual(await alice.ok('DELETE', `/api/pages/${lone.id}?forever=1`), { filesDeleted: 0, filesKept: 0 });
   assert.deepEqual([...(await alice.ok('GET', loneFile.url))], [...png], 'kept when the page is deleted');
   const unused = (await alice.ok('GET', `/api/workspaces/${ws.id}/files`)).files.find((f) => f.id === loneFile.id);
   assert.equal(unused.used_count, 0, 'listed as unused');
@@ -2217,6 +2217,39 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
   await alice.ok('DELETE', '/api/admin/errors');
   assert.deepEqual(await alice.ok('GET', '/api/admin/errors'), []);
   console.log('✓ error log and memory cleaning: admins only, repeats counted, secrets left out');
+}
+
+// --- trash and restore ---
+{
+  await fetch(`${dav.url}/trash/`, { method: 'MKCOL', headers: { authorization: `Basic ${btoa(`${dav.user}:${dav.pass}`)}` } });
+  const binStore = await alice.ok('POST', '/api/users/me/storages', { name: 'Trash test', url: `${dav.url}/trash`, username: dav.user, password: dav.pass });
+  const wsT = await alice.ok('POST', '/api/workspaces', { name: `Trash ${run}`, storageId: binStore.id });
+  const [project] = await alice.ok('GET', `/api/workspaces/${wsT.id}/projects`);
+  await alice.ok('POST', `/api/workspaces/${wsT.id}/members`, { email: bob.email, role: 'member' });
+  const parent = await alice.ok('POST', `/api/projects/${project.id}/pages`, {});
+  const child = await alice.ok('POST', `/api/projects/${project.id}/pages`, { parentId: parent.id });
+  const share = await alice.ok('POST', `/api/pages/${parent.id}/shares`, { role: 'viewer' });
+  const guest = new Client('guest');
+  await guest.ok('GET', `/api/share/${share.token}`);
+  assert.equal((await alice.ok('DELETE', `/api/pages/${parent.id}`)).trashed, true);
+  await alice.expect(404, 'GET', `/api/pages/${parent.id}`);
+  await alice.expect(404, 'GET', `/api/pages/${child.id}`);
+  await bob.expect(404, 'GET', `/api/pages/${child.id}`);
+  assert.ok([401, 404].includes((await guest.call('GET', `/api/pages/${parent.id}`)).status), 'a share link does not reach into the trash');
+  const tree = await alice.ok('GET', `/api/workspaces/${wsT.id}/tree`);
+  assert.ok(!tree.projects.some((p) => p.name === 'Trash'), 'the trash is not listed as a project');
+  assert.equal(Object.values(tree.pages).flat().length, 0, 'trashed pages leave the tree');
+  const listed = await bob.ok('GET', `/api/workspaces/${wsT.id}/trash`);
+  assert.deepEqual(listed.map((r) => r.page_id), [parent.id], 'an editor of the project sees it, once, with its subpages inside');
+  const restored = await bob.ok('POST', `/api/workspaces/${wsT.id}/trash/${parent.id}/restore`);
+  assert.equal(restored.project_id, project.id);
+  assert.equal((await alice.ok('GET', `/api/pages/${child.id}`)).page.parent_id, parent.id, 'subpages come back under it');
+  await alice.ok('DELETE', `/api/pages/${child.id}`);
+  await alice.ok('DELETE', `/api/workspaces/${wsT.id}/trash/${child.id}`);
+  assert.deepEqual(await alice.ok('GET', `/api/workspaces/${wsT.id}/trash`), []);
+  await alice.ok('DELETE', `/api/pages/${parent.id}`);
+  await alice.ok('DELETE', `/api/workspaces/${wsT.id}`);
+  console.log('✓ trash: hidden from everyone and every link, restorable with subpages, removable for good');
 }
 
 a.close();
