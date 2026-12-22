@@ -2,6 +2,7 @@ import { useComputedColorScheme } from '@mantine/core';
 import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { editorShown, onPageReady } from './pageReady';
 import { loadPreview } from './previewCode';
+import { isNewPageForEdit } from './util';
 
 const PagePreview = lazy(() => loadPreview().then((m) => ({ default: m.PagePreview })));
 
@@ -10,7 +11,7 @@ const PagePreview = lazy(() => loadPreview().then((m) => ({ default: m.PagePrevi
  * longer to arrive, has it on screen. Later pages have the code already and open directly.
  */
 export function PageOpening({ pageId, updatedAt, className, children }: { pageId: string; updatedAt?: number; className: string; children: ReactNode }) {
-  const [covering, setCovering] = useState(() => !editorShown());
+  const [covering, setCovering] = useState(() => !editorShown() && !isNewPageForEdit(pageId)); // nothing to preview on a new page
   const dark = useComputedColorScheme('light') === 'dark';
   useEffect(() => {
     if (!covering) return;

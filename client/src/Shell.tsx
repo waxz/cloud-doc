@@ -53,20 +53,15 @@ import {
   IconTrash,
 } from '@tabler/icons-react';
 import { ThemeMenu } from './ThemeMenu';
-import { InboxDialog, useInbox } from './InboxDialog';
-import { TrashDialog } from './TrashDialog';
-import { DeletePageDialog } from './DeletePageDialog';
-import { WorkspaceForm } from './WorkspaceForm';
-import { AdminPanel, Loading, OnceOpened, PageView, ProjectSettings, UserSettings, WebClips, WorkspaceFiles, WorkspaceSettings } from './lazy';
-import { ShareDialog } from './ShareDialog';
+import { useInbox } from './useInbox';
+import { AdminPanel, DeletePageDialog, GraphPanel, InboxDialog, ShareDialog, TrashDialog, WorkspaceForm, Loading, OnceOpened, PageView, ProjectSettings, UserSettings, WebClips, WorkspaceFiles, WorkspaceSettings } from './lazy';
 import { getFavorites, markCreatedPageForEdit, requestFind } from './util';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, atLeast, type DeletePreview, type Me, type Page, type Project, type SearchHit, type SearchResult, type WebClip, type Workspace } from './api';
 import { PageOpening } from './PageOpening';
 import { PageTree } from './PageTree';
 import { href, navigate } from './route';
 import { colorFor, errorText, pollWhenVisible, readStoredWidth, saveStoredWidth, startWidthDrag, timeAgo } from './util';
-import { GraphPanel } from './GraphPanel';
 import { attachMobileSwipeNav } from './viewport';
 import { clearFinishedBackgroundTasks, dismissBackgroundTask, useBackgroundTasks } from './tasks';
 
@@ -1226,6 +1221,7 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
           open(target);
         }}
       />
+      <OnceOpened open={inboxOpen}>
       <InboxDialog
         opened={inboxOpen}
         onClose={() => setInboxOpen(false)}
@@ -1237,6 +1233,8 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
           navigate(href.workspace(n.workspace_id, n.page_id, n.thread_id));
         }}
       />
+      </OnceOpened>
+      <OnceOpened open={trashOpen}>
       <TrashDialog
         workspaceId={wid}
         opened={trashOpen}
@@ -1250,6 +1248,7 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
           open(id);
         }}
       />
+      </OnceOpened>
       <OnceOpened open={wsSettings}>
       <WorkspaceSettings
         workspace={workspace}
@@ -1271,6 +1270,7 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
       />
       </OnceOpened>
       {shareProject && (
+        <Suspense fallback={null}>
         <ShareDialog
           scope={{ kind: 'project', id: shareProject.id, name: shareProject.name }}
           workspaceId={wid}
@@ -1279,6 +1279,7 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
           onClose={() => setShareProject(null)}
           onError={onError}
         />
+        </Suspense>
       )}
       <NewWorkspace
         opened={newWorkspace}
@@ -1295,9 +1296,13 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
       <OnceOpened open={filesOpen}><WorkspaceFiles workspaceId={wid} opened={filesOpen} onClose={() => setFilesOpen(false)} me={me.user} pageId={pageId ?? null} canInsert={!!pageId} onOpenPage={(id) => open(id)} onError={onError} /></OnceOpened>
       <OnceOpened open={clipsOpen}><WebClips workspaceId={wid} opened={clipsOpen} keywordRequest={clipKeywordReq} onClose={() => setClipsOpen(false)} onOpenPage={(id) => open(id)} onError={onError} /></OnceOpened>
       <Modal opened={graphOpen} onClose={() => setGraphOpen(false)} title="Workspace knowledge graph" size="min(1100px, 94vw)" fullScreen={phone} centered>
-        <GraphPanel wid={wid} onOpenPage={openGraphTarget} />
+        <Suspense fallback={<Loader size="sm" />}>
+          <GraphPanel wid={wid} onOpenPage={openGraphTarget} />
+        </Suspense>
       </Modal>
-      <DeletePageDialog page={deleting?.page ?? null} preview={deleting?.preview ?? null} onCancel={() => setDeleting(null)} onConfirm={confirmDelete} />
+      <OnceOpened open={!!deleting}>
+        <DeletePageDialog page={deleting?.page ?? null} preview={deleting?.preview ?? null} onCancel={() => setDeleting(null)} onConfirm={confirmDelete} />
+      </OnceOpened>
     </AppShell>
   );
 }
@@ -1414,7 +1419,7 @@ export function NewWorkspace({
 }) {
   return (
     <Modal opened={opened} onClose={onClose} title="New workspace">
-      {opened && <WorkspaceForm onCreated={(w) => { onCreated(w); onClose(); }} onError={onError} />}
+      {opened && <Suspense fallback={<Loader size="sm" />}><WorkspaceForm onCreated={(w) => { onCreated(w); onClose(); }} onError={onError} /></Suspense>}
     </Modal>
   );
 }

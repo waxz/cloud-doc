@@ -1,11 +1,9 @@
-import { WorkspaceForm } from './WorkspaceForm';
 import { Alert, Button, Divider, Group, Loader, Paper, Stack, Text, Title, useComputedColorScheme } from '@mantine/core';
 import { IconCloudOff, IconFileText, IconFolderPlus } from '@tabler/icons-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, api, type Me } from './api';
-import { AuthScreen } from './AuthScreen';
+import { AuthScreen, Loading, SharedView, WorkspaceForm } from './lazy';
 import { href, navigate, useRoute } from './route';
-import { SharedView } from './SharedView';
 import { Shell } from './Shell';
 import { errorText, getBrowserDefaultWorkspace } from './util';
 
@@ -127,7 +125,7 @@ export function App() {
     return (
       <>
         {banner}
-        <SharedView token={route.token} pageId={route.pageId} me={me} dark={dark} onSignIn={() => setSigningIn(true)} onError={onError} />
+        <Loading label="Loading…"><SharedView token={route.token} pageId={route.pageId} me={me} dark={dark} onSignIn={() => setSigningIn(true)} onError={onError} /></Loading>
       </>
     );
   }
@@ -146,7 +144,7 @@ export function App() {
     return (
       <>
         {banner}
-        <AuthScreen
+        <Loading label="Loading…"><AuthScreen
           mode={mode}
           adminEmail={contact.adminEmail}
           recovery={contact.recovery}
@@ -163,7 +161,7 @@ export function App() {
             setSigningIn(false);
             if (route.name === 'register' || route.name === 'recover' || route.name === 'admin-register') navigate('/', true);
           }}
-        />
+        /></Loading>
       </>
     );
   }
@@ -266,12 +264,12 @@ function FirstWorkspace({
             </Button>
           </Group>
           <Divider />
-          <WorkspaceForm onCreated={() => onCreated()} onError={onError}>
+          <Loading label="Loading…"><WorkspaceForm onCreated={() => onCreated()} onError={onError}>
             <Text size="sm" c="dimmed">
               A workspace holds your projects and the people you work with. If someone invited you, ask them to add the email you signed up
               with ({me.user.email}).
             </Text>
-          </WorkspaceForm>
+          </WorkspaceForm></Loading>
         </Stack>
       </Paper>
     </div>

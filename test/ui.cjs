@@ -27,6 +27,17 @@ const errors = [];
     const p = await c.newPage();
     p.on('pageerror', (e) => errors.push(`${label}: ${e.message}`));
     opened.push([label, p]);
+    // Opening a page's address shows a text preview until the editor has it: let tests see the settled page.
+    for (const method of ['goto', 'reload']) {
+      const original = p[method].bind(p);
+      p[method] = async (...args) => {
+        const result = await original(...args);
+        if (/\/w\/[^/]+\/p\//.test(p.url())) {
+          await p.waitForFunction(() => document.querySelector('.page-opening') && !document.querySelector('.page-preview'), null, { timeout: 15000 }).catch(() => {});
+        }
+        return result;
+      };
+    }
     return p;
   };
   const shot = (p, name) => p.screenshot({ path: `${SHOTS}/${name}.png` });
@@ -302,6 +313,8 @@ const errors = [];
   await shot(bob, 'ui-workspace-overview');
   await treeRow(bob, 'Roadmap').click();
   await editorHas(bob, 'Ship the beta in March.');
+  // bob's first page: its text preview shows until the editor has it, then goes
+  await bob.locator('.page-preview').waitFor({ state: 'detached', timeout: 15000 });
   assert.equal(await bob.locator('.title').evaluate((el) => el.readOnly), true, 'opened existing page defaults to Read mode');
   await bob.locator('.outline-float').waitFor({ timeout: 5000 });
   await bob.locator('.page-header .crumb-workspace').waitFor({ state: 'visible', timeout: 5000 });

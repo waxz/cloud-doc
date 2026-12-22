@@ -14,6 +14,15 @@ export const WorkspaceFiles = lazy(() => import('./WorkspaceFiles').then((m) => 
 export const WebClips = lazy(() => import('./WebClips').then((m) => ({ default: m.WebClips })));
 export const UserSettings = lazy(() => import('./UserSettings').then((m) => ({ default: m.UserSettings })));
 
+export const AuthScreen = lazy(() => import('./AuthScreen').then((m) => ({ default: m.AuthScreen })));
+export const SharedView = lazy(() => import('./SharedView').then((m) => ({ default: m.SharedView })));
+export const GraphPanel = lazy(() => import('./GraphPanel').then((m) => ({ default: m.GraphPanel })));
+export const ShareDialog = lazy(() => import('./ShareDialog').then((m) => ({ default: m.ShareDialog })));
+export const InboxDialog = lazy(() => import('./InboxDialog').then((m) => ({ default: m.InboxDialog })));
+export const TrashDialog = lazy(() => import('./TrashDialog').then((m) => ({ default: m.TrashDialog })));
+export const DeletePageDialog = lazy(() => import('./DeletePageDialog').then((m) => ({ default: m.DeletePageDialog })));
+export const WorkspaceForm = lazy(() => import('./WorkspaceForm').then((m) => ({ default: m.WorkspaceForm })));
+
 // (The editor's code is deliberately not fetched ahead of time with a second import(): an old Safari that fails to run the
 // chunk once can answer the second import() with a half-run module, which shows up as nonsense errors; a single import
 // reports the real one.)
@@ -48,14 +57,14 @@ class LoadErrorBoundary extends Component<{ children: ReactNode }, { error: Erro
 }
 
 /** A centred spinner while a lazy screen's code arrives (and a clear message if it never does). */
-export function Loading({ children }: { children: ReactNode }) {
+export function Loading({ children, label = 'Opening page…' }: { children: ReactNode; label?: string }) {
   return (
     <LoadErrorBoundary>
       <Suspense
         fallback={
           <div className="page-loading page-loading-static" role="status">
             <Loader size="sm" />
-            <Text size="sm" c="dimmed">Opening page…</Text>
+            <Text size="sm" c="dimmed">{label}</Text>
           </div>
         }
       >

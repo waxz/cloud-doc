@@ -228,6 +228,8 @@ let openInEditPageId: string | null = null;
 export function markCreatedPageForEdit(pageId: string): void {
   openInEditPageId = pageId;
 }
+/** Whether this page was just made here and is about to open for editing (does not consume the flag). */
+export const isNewPageForEdit = (pageId: string): boolean => openInEditPageId === pageId;
 /** Consumes the one-shot edit-mode flag for newly created pages; opened pages default to Read mode. */
 export function takeCreatedPageForEdit(pageId: string): boolean {
   if (openInEditPageId !== pageId) return false;

@@ -1,6 +1,7 @@
 import '@mantine/core/styles.css';
 import '@blocknote/core/fonts/inter.css';
-import '@blocknote/mantine/style.css';
+// BlockNote's own rules only: its style.css also carries a second copy of every Mantine component style, already loaded above.
+import '@blocknote/mantine/blocknoteStyles.css';
 import './styles.css';
 import './sidebar.css';
 import './modern.css';

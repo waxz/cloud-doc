@@ -13,7 +13,7 @@ import { FilesPanel, insertFile, uploadInto } from './FilesPanel';
 import { HistoryPanel } from './HistoryPanel';
 import { OutlinePanel } from './OutlinePanel';
 import { href, navigate } from './route';
-import { ShareDialog } from './ShareDialog';
+import { OnceOpened, ShareDialog } from './lazy';
 import { ThreadPopover } from './ThreadPopover';
 import { colorFor, debounced, download, errorText, getFavorites, readStoredWidth, saveStoredWidth, startWidthDrag, toggleFavorite } from './util';
 
@@ -682,6 +682,7 @@ export function PageView({ workspaceId, workspaceName, workspaceHref, workspaceS
         </>
       )}
       {canComment && !hideAnnotations && <ThreadPopover pageId={pageId} me={me} role={info.role} dark={dark} onOpenPanel={(id) => window.dispatchEvent(new CustomEvent('cloud-doc-open-comment', { detail: id }))} onError={onError} />}
+      <OnceOpened open={shareOpen}>
       <ShareDialog
         scope={{ kind: 'page', id: pageId, name: title || info.page.title || 'Untitled' }}
         workspaceId={workspaceId ?? info.project?.workspace_id}
@@ -690,6 +691,7 @@ export function PageView({ workspaceId, workspaceName, workspaceHref, workspaceS
         onClose={() => setShareOpen(false)}
         onError={onError}
       />
+      </OnceOpened>
     </div>
   );
 }
