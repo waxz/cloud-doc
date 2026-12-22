@@ -1,3 +1,4 @@
+import { logError } from './errors.js';
 import type { Env } from './env.js';
 import { openPassword, useStorageKey } from './secret.js';
 import { HttpError } from './http.js';
@@ -48,6 +49,10 @@ function rememberDir(cacheKey: string) {
 }
 
 /** Clears cached WebDAV parent directory entries after a storage URL/folder changes. */
+export function forgetAllStorageDirs(): void {
+  madeDirs.clear();
+}
+
 export function forgetStorageDirs(storageId: string): void {
   const prefix = `${storageId}:`;
   for (const key of madeDirs) if (key.startsWith(prefix)) madeDirs.delete(key);
@@ -446,7 +451,7 @@ export async function drainStorageTrash(env: Env): Promise<void> {
       if (storage) await storageClient(env, storage).delete(item.key);
       done.push(item.id);
     } catch (err) {
-      console.error('storage cleanup failed', err);
+      logError(env, 'storage', 'storage cleanup failed', err);
       (item.attempts + 1 >= TRASH_ATTEMPTS ? done : failed).push(item.id);
     }
   }
@@ -517,7 +522,7 @@ export async function deleteWorkspaceData(env: Env, workspaceId: string): Promis
   }
   for (const s of results) {
     for (const path of doomed) {
-      await storageClient(env, s).delete(path).catch((err) => console.error('storage cleanup failed', err));
+      await storageClient(env, s).delete(path).catch((err) => logError(env, 'storage', 'storage cleanup failed', err));
     }
   }
 }

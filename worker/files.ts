@@ -294,7 +294,7 @@ async function storePageFile(
     throw new HttpError(413, "this workspace's storage limit is reached");
   }
   await tellRoom(env, pageId, '/notify', { type: 'files' });
-  inBackground(syncWorkspaceManifest(env, workspaceId));
+  inBackground(env, syncWorkspaceManifest(env, workspaceId));
   return publicFile(row);
 }
 
@@ -344,7 +344,7 @@ export async function updateFileHtml(req: Request, env: Env, u: User | null, fid
   const touched = new Set<string>(refs.map((r) => r.page_id));
   if (f.page_id) touched.add(f.page_id);
   for (const pid of touched) await tellRoom(env, pid, '/notify', { type: 'files' }).catch(() => undefined);
-  inBackground(syncWorkspaceManifest(env, f.workspace_id));
+  inBackground(env, syncWorkspaceManifest(env, f.workspace_id));
   return json(publicFile({ ...f, size: bytes.byteLength }));
 }
 
@@ -548,7 +548,7 @@ async function removeFiles(env: Env, files: FileRow[]): Promise<void> {
     .bind(idsJson)
     .run();
   for (const pid of touched) await tellRoom(env, pid, '/notify', { type: 'files' }).catch(() => undefined);
-  for (const wid of workspaces) inBackground(syncWorkspaceManifest(env, wid));
+  for (const wid of workspaces) inBackground(env, syncWorkspaceManifest(env, wid));
 }
 
 /** Deletes a single file (and its web_clips) if no other page outside `exceptPageId` uses it. */

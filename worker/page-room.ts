@@ -1,3 +1,4 @@
+import { logError } from './errors.js';
 import type { Connection, ConnectionContext } from 'partyserver';
 import { YServer } from 'y-partyserver';
 import * as Y from 'yjs';
@@ -158,7 +159,7 @@ export class PageRoom extends YServer<Env> {
     this.announceMode(undefined, conn);
     // The last person leaving: write down what they did now rather than waiting out the throttle.
     if (!this.deleted && code !== 4404 && ![...this.getConnections()].some((c) => c.id !== conn.id)) {
-      this.ctx.waitUntil(this.persist(true).catch((err) => console.error('final save failed', err)));
+      this.ctx.waitUntil(this.persist(true).catch((err) => logError(this.env, 'sync', 'final save failed', err)));
     }
     return result;
   }
@@ -286,7 +287,7 @@ export class PageRoom extends YServer<Env> {
       const clipsSig = hashText(JSON.stringify(clips));
       await syncWebClipsForPage(this.env, this.name, clips).then(
         () => this.setKv('clips_sig', clipsSig),
-        (err) => console.error('web clips backfill failed', err)
+        (err) => logError(this.env, 'sync', 'web clips backfill failed', err)
       );
     }
   }
@@ -331,7 +332,7 @@ export class PageRoom extends YServer<Env> {
         const state = Y.encodeStateAsUpdate(this.document);
         await this.checkSize(state.byteLength);
         if (state.byteLength > MAX_STATE_BYTES) {
-          console.error('page state is too large to save', this.name, state.byteLength);
+          logError(this.env, 'sync', `page ${this.name}`, `page state is too large to save (${state.byteLength} bytes)`);
           return;
         }
         this.compact(state);
@@ -348,7 +349,7 @@ export class PageRoom extends YServer<Env> {
           const state = Y.encodeStateAsUpdate(this.document);
           await this.checkSize(state.byteLength);
           if (state.byteLength > MAX_STATE_BYTES) {
-            console.error('page state is too large to save', this.name, state.byteLength);
+            logError(this.env, 'sync', `page ${this.name}`, `page state is too large to save (${state.byteLength} bytes)`);
             return;
           }
           this.compact(state);
@@ -387,7 +388,7 @@ export class PageRoom extends YServer<Env> {
       // The page itself is already saved; a missed snapshot is retried on the next save.
       await this.snapshot('auto', null, null).catch((err) => {
         // The page was deleted while this save was in flight: nothing to keep.
-        if (!(err instanceof HttpError && err.status === 404)) console.error('auto snapshot failed', err);
+        if (!(err instanceof HttpError && err.status === 404)) logError(this.env, 'storage', 'auto snapshot failed', err);
       });
     }
   }
@@ -442,20 +443,23 @@ export class PageRoom extends YServer<Env> {
     }
     // Which files the page uses, so a file can be shared by several pages and survive them.
     if (refsChanged) {
-      await syncFileRefs(this.env, this.name, used).then(() => this.setKv('refs_sig', refsSig), (err) => console.error('file refs failed', err));
+      await syncFileRefs(this.env, this.name, used).then(() => this.setKv('refs_sig', refsSig), (err) => logError(this.env, 'sync', 'file refs failed', err));
     }
     // Keep D1 web_clips keywords/title/url/note in sync whenever bookmark or clipped HTML blocks change.
     if (clipsChanged) {
       await syncWebClipsForPage(this.env, this.name, clips).then(
         () => this.setKv('clips_sig', clipsSig),
-        (err) => console.error('web clips sync failed', err)
+        (err) => logError(this.env, 'sync', 'web clips sync failed', err)
       );
     }
     // Mirror live Yjs page bytes (and workspace index when renamed) under the auto-sync rate limiter;
     // if rate-limited, keep `sync_dirty = '1'` and schedule an alarm so trailing edits flush safely.
     const wantSync = syncDirty || (indexChanged && !throttleFts) || (graphChanged && !throttleFts) || force;
     if (wantSync) {
-      const status = await syncPageDocToStorage(this.env, this.name, Y.encodeStateAsUpdate(this.document)).catch(() => 'error' as const);
+      const status = await syncPageDocToStorage(this.env, this.name, Y.encodeStateAsUpdate(this.document)).catch((err) => {
+        logError(this.env, 'storage', `page mirror ${this.name}`, err);
+        return 'error' as const;
+      });
       if (status === 'synced' || status === 'no_storage' || status === 'missing_page') {
         this.setKv('sync_dirty', '0');
       } else {
@@ -577,7 +581,7 @@ export class PageRoom extends YServer<Env> {
       throw new HttpError(413, "this workspace's storage limit is reached");
     }
     await syncWorkspaceManifest(this.env, workspaceId).catch(() => undefined);
-    if (kind === 'auto') await this.pruneAuto().catch((err) => console.error('pruning history failed', err));
+    if (kind === 'auto') await this.pruneAuto().catch((err) => logError(this.env, 'storage', 'pruning history failed', err));
     this.ensureTables();
     this.setKv('last_snapshot_at', String(version.created_at));
     this.setKv('last_snapshot_sv', this.stateVector());

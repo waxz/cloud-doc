@@ -1,3 +1,4 @@
+import { logError } from './errors.js';
 import * as Y from 'yjs';
 import { requirePage, visibleProjects } from './access.js';
 import { avatarUrl, requireUser, type User } from './auth.js';
@@ -353,7 +354,7 @@ export async function handleMcp(req: Request, env: Env, user: User | null, token
       return json({ jsonrpc: '2.0', id: message.id, result: toolResult(result) }, 200, { 'mcp-protocol-version': PROTOCOL_VERSION });
     } catch (error) {
       const messageText = error instanceof HttpError ? error.message : 'tool call failed';
-      if (!(error instanceof HttpError)) console.error('MCP tool failed', error);
+      if (!(error instanceof HttpError)) logError(env, 'request', 'MCP tool failed', error);
       return json({ jsonrpc: '2.0', id: message.id, result: toolError(messageText) }, 200, { 'mcp-protocol-version': PROTOCOL_VERSION });
     }
   }

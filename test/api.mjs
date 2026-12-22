@@ -2187,6 +2187,38 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
   console.log('✓ regression: large deletions are worked off over several requests');
 }
 
+// --- error log and memory cleaning (admin) ---
+{
+  await bob.expect(403, 'GET', '/api/admin/errors');
+  await bob.expect(403, 'DELETE', '/api/admin/errors');
+  await bob.expect(403, 'POST', '/api/admin/clean');
+  await alice.ok('DELETE', '/api/admin/errors');
+  // a storage that stops answering is a server-side failure worth recording
+  const gone = await startWebDav();
+  await fetch(`${gone.url}/x/`, { method: 'MKCOL', headers: { authorization: `Basic ${btoa(`${gone.user}:${gone.pass}`)}` } });
+  const flaky = await alice.ok('POST', '/api/users/me/storages', { name: 'Flaky', url: `${gone.url}/x`, username: gone.user, password: gone.pass });
+  const wsE = await alice.ok('POST', '/api/workspaces', { name: `Errors ${run}`, storageId: flaky.id });
+  const project = (await alice.ok('GET', `/api/workspaces/${wsE.id}/projects`))[0];
+  const page = await alice.ok('POST', `/api/projects/${project.id}/pages`, {});
+  const file = await alice.ok('POST', `/api/pages/${page.id}/files`, png, { 'content-type': 'image/png', 'x-filename': 'e.png' });
+  gone.close();
+  await sleep(500);
+  for (let i = 0; i < 2; i++) assert.equal((await alice.call('GET', `${file.url}?token=secret`)).status, 502);
+  await sleep(500);
+  const logged = await alice.ok('GET', '/api/admin/errors');
+  const entry = logged.find((e) => e.context === `GET ${file.url}`);
+  assert.ok(entry, `the failed download is logged: ${JSON.stringify(logged)}`);
+  assert.equal(entry.count, 2, 'repeats are counted in one entry');
+  assert.ok(!JSON.stringify(logged).includes('secret'), 'query strings stay out of the log');
+  const cleaned = await alice.ok('POST', '/api/admin/clean');
+  assert.equal(typeof cleaned.expiredRows, 'number');
+  assert.equal(typeof cleaned.queuedDeletes, 'number');
+  assert.equal((await alice.ok('GET', '/api/me')).user.email, alice.email, 'the session survives cleaning');
+  await alice.ok('DELETE', '/api/admin/errors');
+  assert.deepEqual(await alice.ok('GET', '/api/admin/errors'), []);
+  console.log('✓ error log and memory cleaning: admins only, repeats counted, secrets left out');
+}
+
 a.close();
 dav.close();
 console.log('\nAll API checks passed');

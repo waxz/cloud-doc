@@ -52,6 +52,12 @@ function pruneColdD1Statements(env: Env, now: number): D1PreparedStatement[] {
   ];
 }
 
+/** Removes expired sessions, links, old notices and figures now, and says how many rows went. */
+export async function pruneColdD1(env: Env): Promise<number> {
+  const results = await env.DB.batch(pruneColdD1Statements(env, Date.now()));
+  return results.reduce((n, r) => n + (r.meta?.changes ?? 0), 0);
+}
+
 /** Writes the gathered counts if it's been a while. Call with ctx.waitUntil. */
 export async function flushUsage(env: Env, force = false): Promise<void> {
   if (!pending.size || (!force && Date.now() - lastFlush < FLUSH_MS)) return;

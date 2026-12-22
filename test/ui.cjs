@@ -524,6 +524,16 @@ const errors = [];
   await alice.getByText('Saved.').waitFor();
   await alice.getByLabel('Largest single file (MB)').fill('');
   await btn(alice, 'Save limits').click();
+  await alice.getByRole('tab', { name: 'Errors' }).click();
+  await btn(alice, 'Clean memory').click();
+  await alice.getByText(/Memory cleaned:/).waitFor();
+  await alice.evaluate(() => window.dispatchEvent(new ErrorEvent('error', { message: 'sample browser failure' })));
+  await btn(alice, 'Refresh').click();
+  await alice.locator('.error-entry', { hasText: 'sample browser failure' }).waitFor();
+  await shot(alice, 'ui-admin-errors');
+  await btn(alice, 'Clear log').click();
+  await alice.getByText('Log cleared.').waitFor();
+  await alice.locator('.error-entry', { hasText: 'sample browser failure' }).waitFor({ state: 'detached' });
   await alice.keyboard.press('Escape');
   console.log('✓ limits: usage and limits in workspace settings, playground defaults in the admin panel');
 

@@ -1,3 +1,4 @@
+import { logError } from './errors.js';
 import * as Y from 'yjs';
 import {
   atLeast,
@@ -146,7 +147,7 @@ export async function createPage(req: Request, env: Env, u: User | null, pid: st
       body: JSON.stringify({ title }),
     })).catch(() => undefined);
   }
-  if (workspace) inBackground(syncWorkspaceManifest(env, workspace.workspace_id));
+  if (workspace) inBackground(env, syncWorkspaceManifest(env, workspace.workspace_id));
   return json(row, 201);
 }
 
@@ -271,7 +272,7 @@ export async function movePage(req: Request, env: Env, u: User | null, id: strin
       ).bind(targetProjectId, subtreeJson),
       env.DB.prepare('UPDATE web_clips SET project_id = ? WHERE page_id IN (SELECT value FROM json_each(?))').bind(targetProjectId, subtreeJson),
     ]);
-    inBackground(syncWorkspaceManifest(env, dstWid));
+    inBackground(env, syncWorkspaceManifest(env, dstWid));
     const row = await env.DB.prepare(`SELECT ${PAGE_COLS} FROM pages WHERE id = ?`).bind(id).first();
     return json({ ...(row as Record<string, unknown>), workspace_id: dstWid });
   }
@@ -321,7 +322,7 @@ export async function movePage(req: Request, env: Env, u: User | null, id: strin
     if (!res.ok) throw new HttpError(502, `could not update moved page "${p.title || 'Untitled'}"`);
   });
   await detachMovedFiles(env, user, [...fileMap.keys()], subtreeIds).catch(() => undefined);
-  inBackground(Promise.all([syncWorkspaceManifest(env, srcWid), syncWorkspaceManifest(env, dstWid)]));
+  inBackground(env, Promise.all([syncWorkspaceManifest(env, srcWid), syncWorkspaceManifest(env, dstWid)]));
   const row = await env.DB.prepare(`SELECT ${PAGE_COLS} FROM pages WHERE id = ?`).bind(id).first();
   return json({ ...(row as Record<string, unknown>), workspace_id: dstWid });
 }
@@ -441,7 +442,7 @@ export async function copyPage(req: Request, env: Env, u: User | null, id: strin
     if (postCopyStmts.length) await env.DB.batch(postCopyStmts);
   }
 
-  inBackground(syncWorkspaceManifest(env, dstWid));
+  inBackground(env, syncWorkspaceManifest(env, dstWid));
   const created = await env.DB.prepare(`SELECT ${PAGE_COLS} FROM pages WHERE id = ?`).bind(rootNewId).first();
   return json({ page: created, workspaceId: dstWid, projectId: targetProjectId, copiedCount: sourcePages.length }, 201);
 }
@@ -744,7 +745,7 @@ export async function deletePageTree(
     ),
     env.DB.prepare('DELETE FROM pages WHERE id = ?').bind(id), // the rest follows via ON DELETE CASCADE
   ]);
-  await cleanUp?.().catch((err) => console.error('storage cleanup failed', err));
+  await cleanUp?.().catch((err) => logError(env, 'storage', 'storage cleanup failed', err));
   for (let i = 0; i < realIds.length; i += 20) {
     await Promise.allSettled(
       realIds.slice(i, i + 20).map(async (pid) => {
@@ -1043,7 +1044,7 @@ async function dropVersions(env: Env, rows: { id: string; storage_key: string; s
     if (v.storage_id) {
       if (!storages.has(v.storage_id)) storages.set(v.storage_id, await storageById(env, v.storage_id));
       const storage = storages.get(v.storage_id);
-      if (storage) await storageClient(env, storage).delete(v.storage_key).catch((err) => console.error('version cleanup failed', err));
+      if (storage) await storageClient(env, storage).delete(v.storage_key).catch((err) => logError(env, 'storage', 'version cleanup failed', err));
     }
   }
   if (rows.length) await env.DB.batch(rows.map((v) => env.DB.prepare('DELETE FROM page_versions WHERE id = ?').bind(v.id)));
@@ -1325,7 +1326,7 @@ export async function addComment(req: Request, env: Env, u: User | null, id: str
     await notifyCommentMentions(env, id, commentId, user.id, body, b.mentionIds, members);
   }
   await tellRoom(env, id, '/notify', { type: 'comments', from: req.headers.get('x-tab-id') });
-  inBackground(syncPageCommentsToStorage(env, id));
+  inBackground(env, syncPageCommentsToStorage(env, id));
   return json(row ? { ...(row as Record<string, unknown>), author_avatar: user.avatar } : row, 201);
 }
 
@@ -1543,7 +1544,7 @@ export async function updateComment(req: Request, env: Env, u: User | null, cid:
   // Moving a highlight with the text changes nothing anyone else needs to reload.
   const anchorOnly = Object.keys(b).every((k) => k === 'quoteStart' || k === 'quoteEnd' || k === 'quote');
   if (!anchorOnly) await tellRoom(env, c.page_id, '/notify', { type: 'comments', from: req.headers.get('x-tab-id') });
-  inBackground(syncPageCommentsToStorage(env, c.page_id));
+  inBackground(env, syncPageCommentsToStorage(env, c.page_id));
   return noContent();
 }
 
@@ -1616,7 +1617,7 @@ export async function deleteComment(req: Request, env: Env, u: User | null, cid:
     ).bind(cid).run();
   }
   await tellRoom(env, c.page_id, '/notify', { type: 'comments', from: req.headers.get('x-tab-id') });
-  inBackground(syncPageCommentsToStorage(env, c.page_id));
+  inBackground(env, syncPageCommentsToStorage(env, c.page_id));
   return noContent();
 }
 
