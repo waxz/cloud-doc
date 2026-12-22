@@ -184,6 +184,7 @@ export function PageReader({ pageId, updatedAt, dark, workspaceName, workspaceHr
 
   // Loads what there is to read, and again every minute while the tab is visible (or when the sidebar hears of a change).
   const version = useRef(0);
+  const reload = useRef(() => {});
   useEffect(() => {
     if (!interactive) return;
     let alive = true;
@@ -194,8 +195,9 @@ export function PageReader({ pageId, updatedAt, dark, workspaceName, workspaceHr
       setInfo(nextInfo);
       const changed = nextInfo.page.updated_at ?? 0;
       if (first || changed !== version.current) {
-        const data = await previewData(pageId);
-        const fresh = data && data.updatedAt === changed ? data.snapshot : await api.pageSnapshot(pageId, changed || undefined);
+        const data = first ? await previewData(pageId) : null;
+        // Without a date it has just come from the server; with one it is this browser's copy, good only if unchanged.
+        const fresh = data && (data.updatedAt === undefined || data.updatedAt === changed) ? data.snapshot : await api.pageSnapshot(pageId, changed || undefined);
         if (!alive) return;
         const drawn = draw(fresh);
         version.current = changed;
@@ -207,6 +209,7 @@ export function PageReader({ pageId, updatedAt, dark, workspaceName, workspaceHr
       const comments = await api.comments(pageId);
       if (alive && comments.length) needEditor.current();
     };
+    reload.current = () => void load(false).catch(() => {});
     // Whatever goes wrong, the editor's page screen knows how to say so.
     load(true).catch(() => alive && needEditor.current());
     const stop = pollWhenVisible(() => void load(false).catch(() => {}), 60_000, 15_000);
@@ -214,7 +217,11 @@ export function PageReader({ pageId, updatedAt, dark, workspaceName, workspaceHr
       alive = false;
       stop();
     };
-  }, [pageId, updatedAt, interactive]);
+  }, [pageId, interactive]);
+  // The sidebar hears of a change before the next check is due.
+  useEffect(() => {
+    if (updatedAt && version.current && updatedAt > version.current) reload.current();
+  }, [updatedAt]);
 
   // Something first drawn from this browser's copy, before the server has answered.
   useEffect(() => {
