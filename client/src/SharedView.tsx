@@ -1,4 +1,5 @@
 import { ActionIcon, Alert, Badge, Burger, Button, Drawer, Group, Loader, Text, Tooltip } from '@mantine/core';
+import { ThemeMenu } from './ThemeMenu';
 import { useDisclosure, useMediaQuery } from '@mantine/hooks';
 import { IconFileText, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand } from '@tabler/icons-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -173,6 +174,7 @@ export function SharedView({ token, pageId, me, dark, onSignIn, onError }: Props
               me={me?.user ?? null}
               dark={dark}
               leading={leading}
+              trailing={<ThemeMenu size="md" />}
               linkFor={(id) => href.share(token, id)}
               onTitle={onTitle}
               onError={onError}

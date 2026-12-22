@@ -1,0 +1,144 @@
+/* ---- theme picker ---- */
+.theme-swatch {
+  display: grid; place-items: center; width: 26px; height: 26px; border-radius: 8px;
+  border: 1px solid var(--line);
+}
+.theme-swatch::after { content: ''; width: 9px; height: 9px; border-radius: 50%; background: currentColor; }
+
+/* ---- polish shared by every theme ---- */
+::selection { background: color-mix(in srgb, var(--accent) 28%, transparent); }
+:where(a, button, [role='button'], [role='tab'], [role='menuitem']):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+* { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--ink-muted) 34%, transparent) transparent; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}
+/* With the sidebar open on a narrow screen, the header had no room for the page's own path: the workspace
+   (already named in the sidebar) shrinks to its icon, and the project keeps a readable name. */
+@media (min-width: 48.01em) and (max-width: 90em) {
+  body:not(.nav-hidden) .crumb-root.crumb-workspace { flex: none; }
+  body:not(.nav-hidden) .crumb-root.crumb-workspace .crumb-root-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  body:not(.nav-hidden) .crumb-root.crumb-project { min-width: 96px; }
+}
+
+/* ---- special themes: what they share ----
+   A workspace can tint its pages (.ws-bg-*); a chosen theme wins over that. */
+:root[data-theme] :is([class*='ws-bg-'], [class*='ws-bg-'] .page-header) { background: transparent; }
+:root[data-theme] .page-header { background: color-mix(in srgb, var(--canvas) 90%, transparent); }
+:root[data-theme] :is(.studio-primary-btn) { background: var(--accent) !important; color: var(--on-accent) !important; box-shadow: none !important; }
+:root[data-theme] .studio-primary-btn * { color: var(--on-accent) !important; }
+
+:root[data-theme][data-mantine-color-scheme] {
+  --mantine-color-body: var(--canvas);
+  --mantine-color-text: var(--ink);
+  --mantine-color-bright: var(--ink-heading);
+  --mantine-color-dimmed: var(--ink-muted);
+  --mantine-color-placeholder: var(--ink-muted);
+  --mantine-color-default: var(--surface);
+  --mantine-color-default-color: var(--ink);
+  --mantine-color-default-hover: var(--btn-bg-elevated-hover);
+  --mantine-color-default-border: var(--btn-border);
+  --mantine-color-anchor: var(--accent-text);
+  --mantine-primary-color-filled: var(--accent);
+  --mantine-primary-color-filled-hover: color-mix(in srgb, var(--accent) 86%, var(--ink-heading));
+  --mantine-primary-color-contrast: var(--on-accent);
+  --mantine-primary-color-light: var(--accent-soft);
+  --mantine-primary-color-light-hover: var(--active);
+  --mantine-primary-color-light-color: var(--accent-text);
+  --mantine-color-indigo-filled: var(--accent);
+  --mantine-color-indigo-filled-hover: color-mix(in srgb, var(--accent) 86%, var(--ink-heading));
+  --mantine-color-indigo-light: var(--accent-soft);
+  --mantine-color-indigo-light-hover: var(--active);
+  --mantine-color-indigo-light-color: var(--accent-text);
+  --mantine-color-indigo-outline: var(--accent);
+  --mantine-color-indigo-4: var(--accent);
+  --mantine-color-indigo-5: var(--accent);
+  --mantine-color-indigo-6: var(--accent);
+  --mantine-color-indigo-7: var(--accent-text);
+}
+:root[data-theme] .mantine-Button-root[data-variant='filled']:not([style*='--button-bg: var(--mantine-color-red']) { --button-color: var(--on-accent); }
+:root[data-theme] :is(.mantine-Paper-root, .mantine-Modal-content, .mantine-Modal-header, .mantine-Menu-dropdown, .mantine-Popover-dropdown) { background-color: var(--surface-elevated); }
+:root[data-theme] .mantine-Input-input:not([data-variant='unstyled']) { background-color: var(--surface); }
+
+:root[data-theme] .page-header::before { background: var(--accent); }
+:root[data-theme] .workspace-hub-hero { background: var(--surface); }
+:root[data-theme] .page .bn-container { --bn-colors-editor-text: var(--ink); }
+
+/* ================= Paper: warm stock, serif ink, ruled edges ================= */
+:root[data-theme='paper'] {
+  --canvas: #f4ecd8; --side: #ebe0c6; --surface: #fbf5e6; --surface-elevated: #fdf8ec;
+  --line: #d8c9a6; --hover: rgb(94 66 32 / 7%); --active: rgb(138 75 42 / 13%);
+  --ink: #3b2f22; --ink-heading: #241a10; --ink-muted: #6f5f49; --muted: #6f5f49;
+  --accent: #8a4b2a; --accent-2: #a9772f; --accent-text: #74391b; --accent-soft: rgb(138 75 42 / 11%); --on-accent: #fff8ea;
+  --btn-bg: rgb(94 66 32 / 5%); --btn-bg-hover: rgb(94 66 32 / 10%); --btn-bg-elevated: #fdf8ec; --btn-bg-elevated-hover: #f6edd8;
+  --btn-border: rgb(94 66 32 / 18%); --btn-border-hover: rgb(138 75 42 / 45%);
+  --card-shadow: 0 1px 2px rgb(70 48 20 / 10%), 0 6px 18px rgb(70 48 20 / 8%);
+  --font-serif: 'Iowan Old Style', 'Palatino Linotype', Palatino, 'Book Antiqua', Charter, Georgia, serif;
+}
+:root[data-theme='paper'] :is(body, .main) {
+  background-color: var(--canvas);
+  /* paper grain: two faint offset dot grids */
+  background-image: radial-gradient(rgb(94 66 32 / 6%) .6px, transparent .7px), radial-gradient(rgb(255 255 255 / 45%) .6px, transparent .7px);
+  background-size: 5px 5px, 7px 7px;
+}
+:root[data-theme='paper'] .page-header::before { display: none; }
+:root[data-theme='paper'] :is(.title, .workspace-hub-hero h2) { font-family: var(--font-serif); }
+:root[data-theme='paper'] .page .title-row { border-bottom: 3px double var(--line); }
+:root[data-theme='paper'] .page .bn-block-content[data-content-type='codeBlock'] { background-color: #efe5cc; }
+
+/* ============ Newsletter: white stock, heavy serif heads, red rules ============ */
+:root[data-theme='newsletter'] {
+  --canvas: #fffdf9; --side: #f6f2ea; --surface: #ffffff; --surface-elevated: #ffffff;
+  --line: #ddd6c9; --hover: rgb(20 16 10 / 5%); --active: rgb(180 35 44 / 9%);
+  --ink: #222019; --ink-heading: #0d0b07; --ink-muted: #625c4f; --muted: #625c4f;
+  --accent: #b4232c; --accent-2: #0d0b07; --accent-text: #99161f; --accent-soft: rgb(180 35 44 / 8%); --on-accent: #ffffff;
+  --btn-bg: transparent; --btn-bg-hover: rgb(20 16 10 / 6%); --btn-bg-elevated: #ffffff; --btn-bg-elevated-hover: #f6f2ea;
+  --btn-border: #cfc7b8; --btn-border-hover: #0d0b07;
+  --card-shadow: none;
+  --font-serif: Georgia, 'Times New Roman', 'Noto Serif', serif;
+  --mantine-radius-sm: 2px; --mantine-radius-md: 3px; --mantine-radius-lg: 4px; --mantine-radius-default: 3px;
+}
+:root[data-theme='newsletter'] .main { background-image: none; }
+:root[data-theme='newsletter'] .page-header::before { background: var(--ink-heading); height: 4px; opacity: 1; }
+:root[data-theme='newsletter'] :is(.title, .page .title) { font-family: var(--font-serif); font-weight: 800; letter-spacing: -.025em; line-height: 1.08; font-size: clamp(30px, 5vw, 46px); }
+:root[data-theme='newsletter'] .page .title-row { border-bottom: 1px solid var(--ink-heading); box-shadow: 0 3px 0 -2px var(--canvas), 0 4px 0 -2px var(--ink-heading); margin-bottom: 8px; }
+:root[data-theme='newsletter'] .page .bn-block-content[data-content-type='heading'] { font-family: var(--font-serif); letter-spacing: -.01em; }
+:root[data-theme='newsletter'] .page .bn-block-content[data-content-type='heading'][data-level='2'] { border-top: 1px solid var(--line); padding-top: 14px; }
+/* drop cap on the opening paragraph, while reading */
+:root[data-theme='newsletter'] .page .bn-editor[contenteditable='false'] > .bn-block-group > .bn-block-outer:first-child [data-content-type='paragraph'] > p::first-letter {
+  float: left; font-family: var(--font-serif); font-weight: 800; font-size: 3.35em; line-height: .86; padding: .05em .1em 0 0; color: var(--accent);
+}
+:root[data-theme='newsletter'] :is(.studio-stat-pill, .nav-new-project-btn) { border-radius: 2px; }
+:root[data-theme='newsletter'] .workspace-hub-hero h2 { font-family: var(--font-serif); font-weight: 800; letter-spacing: -.02em; }
+
+/* ================= Hacker: phosphor green on black, monospace ================= */
+/* The editor carries its own colour-scheme attribute, which would reset the colours to the plain dark ones: repeat them there. */
+:root[data-theme='hacker'], :root[data-theme='hacker'] [data-mantine-color-scheme] {
+  --canvas: #050805; --side: #070c07; --surface: #0a120b; --surface-elevated: #0d170f;
+  --line: #17371f; --hover: rgb(53 224 111 / 9%); --active: rgb(53 224 111 / 16%);
+  --ink: #b9f5c8; --ink-heading: #dcffe4; --ink-muted: #6fae80; --muted: #6fae80;
+  --accent: #35e06f; --accent-2: #b6f23a; --accent-text: #6dff9d; --accent-soft: rgb(53 224 111 / 13%); --on-accent: #021005;
+  --btn-bg: rgb(53 224 111 / 6%); --btn-bg-hover: rgb(53 224 111 / 14%); --btn-bg-elevated: #0d170f; --btn-bg-elevated-hover: #122216;
+  --btn-border: rgb(53 224 111 / 26%); --btn-border-hover: #35e06f;
+  --card-shadow: 0 0 0 1px rgb(53 224 111 / 10%), 0 0 24px rgb(53 224 111 / 6%);
+  --font-ui-sans: ui-monospace, 'SFMono-Regular', 'JetBrains Mono', Menlo, Consolas, monospace;
+  --font-serif: var(--font-ui-sans);
+  --mantine-radius-xs: 0; --mantine-radius-sm: 2px; --mantine-radius-md: 2px; --mantine-radius-lg: 3px; --mantine-radius-default: 2px;
+}
+:root[data-theme='hacker'][data-mantine-color-scheme] { --mantine-font-family: var(--font-ui-sans); --mantine-font-family-headings: var(--font-ui-sans); }
+:root[data-theme='hacker'] :is(.title, .page .title, .page .bn-block-content[data-content-type='heading'], .workspace-hub-hero h2) { text-shadow: 0 0 10px rgb(53 224 111 / 45%); }
+:root[data-theme='hacker'] .page .title-row { border-bottom: 1px dashed var(--line); }
+:root[data-theme='hacker'] .page .bn-block-content[data-content-type='heading']::before { content: '>'; margin-right: .55ch; color: var(--accent); }
+:root[data-theme='hacker'] :is(.navbar, .page-header) { border-color: var(--line) !important; }
+/* faint scanlines; never in the way of the pointer */
+:root[data-theme='hacker'] body::after {
+  content: ''; position: fixed; inset: 0; z-index: 10000; pointer-events: none;
+  background: repeating-linear-gradient(to bottom, transparent 0 2px, rgb(0 0 0 / 16%) 2px 3px);
+}
+@media print { :root[data-theme='hacker'] body::after { display: none; } }
+/* Mantine's dark greys are blue-tinted: swap them for green-black ones. */
+:root[data-theme='hacker'][data-mantine-color-scheme] {
+  --mantine-color-dark-0: #dcffe4; --mantine-color-dark-1: #b9f5c8; --mantine-color-dark-2: #6fae80; --mantine-color-dark-3: #4d8a5e;
+  --mantine-color-dark-4: #17371f; --mantine-color-dark-5: #122216; --mantine-color-dark-6: #0d170f; --mantine-color-dark-7: #0a120b;
+  --mantine-color-dark-8: #070c07; --mantine-color-dark-9: #050805;
+}
+:root[data-theme='hacker'] .mantine-SegmentedControl-indicator { background-color: var(--active); }

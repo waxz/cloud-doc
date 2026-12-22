@@ -2,14 +2,17 @@ import '@mantine/core/styles.css';
 import '@blocknote/core/fonts/inter.css';
 import '@blocknote/mantine/style.css';
 import './styles.css';
+import './themes.css';
 import { MantineProvider, createTheme, type MantineColorsTuple } from '@mantine/core';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { watchBrowserErrors } from './errorLog';
+import { restoreTheme } from './themes';
 import { syncVisualViewport } from './viewport';
 
 syncVisualViewport();
 watchBrowserErrors();
+restoreTheme();
 
 const UI_FONT = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
 

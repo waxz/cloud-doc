@@ -19,7 +19,6 @@ import {
   Title,
   Tooltip,
   UnstyledButton,
-  useMantineColorScheme,
 } from '@mantine/core';
 import { useDisclosure, useMediaQuery } from '@mantine/hooks';
 import {
@@ -35,7 +34,6 @@ import {
   IconHome,
   IconLock,
   IconLogout,
-  IconMoon,
   IconLayoutSidebarLeftCollapse,
   IconLayoutSidebarLeftExpand,
   IconPaperclip,
@@ -45,10 +43,10 @@ import {
   IconSettings,
   IconShare,
   IconShieldLock,
-  IconSun,
   IconUsersGroup,
   IconX,
 } from '@tabler/icons-react';
+import { ThemeMenu } from './ThemeMenu';
 import { DeletePageDialog } from './DeletePageDialog';
 import { WorkspaceForm } from './WorkspaceForm';
 import { AdminPanel, Loading, OnceOpened, PageView, ProjectSettings, UserSettings, WebClips, WorkspaceFiles, WorkspaceSettings } from './lazy';
@@ -118,7 +116,6 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
   }, [navHidden, hideNav]);
   const phone = useMediaQuery('(max-width: 48em)');
   const [navWidth, setNavWidth] = useState(() => readStoredWidth('cloud-doc-nav-width', 288, 220, 480));
-  const { toggleColorScheme } = useMantineColorScheme();
   const [projects, setProjects] = useState<Project[]>([]);
   const [pages, setPages] = useState<Record<string, Page[]>>({});
   const [treeLoaded, setTreeLoaded] = useState(false);
@@ -471,13 +468,7 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
       <ActionIcon variant="default" size={phone ? 'lg' : 'md'} aria-label="Show sidebar" onClick={() => hideNav(false)}><IconLayoutSidebarLeftExpand size={18} /></ActionIcon>
     </Tooltip>
   );
-  const themeToggle = (
-    <Tooltip label={dark ? 'Light mode' : 'Dark mode'}>
-      <ActionIcon variant="default" size={phone ? 'lg' : 'md'} aria-label={dark ? 'Light mode' : 'Dark mode'} onClick={() => toggleColorScheme()}>
-        {dark ? <IconSun size={18} /> : <IconMoon size={18} />}
-      </ActionIcon>
-    </Tooltip>
-  );
+  const themeToggle = <ThemeMenu size={phone ? 'lg' : 'md'} />;
   const burger = phone ? <Burger opened={navOpen} onClick={nav.toggle} size="sm" aria-label="Pages" /> : navHidden ? showSidebar : null;
 
   return (

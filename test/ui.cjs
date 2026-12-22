@@ -468,9 +468,24 @@ const errors = [];
   assert.equal(await alice.getByRole('menuitem', { name: 'Storage', exact: true }).count(), 0, 'storage lives inside Settings');
   await alice.keyboard.press('Escape');
   const schemeBefore = await alice.evaluate(() => document.documentElement.getAttribute('data-mantine-color-scheme'));
-  await alice.getByRole('button', { name: /^(Dark|Light) mode$/ }).first().click();
-  assert.notEqual(await alice.evaluate(() => document.documentElement.getAttribute('data-mantine-color-scheme')), schemeBefore, 'the switch in the page header changes the theme');
-  await alice.getByRole('button', { name: /^(Dark|Light) mode$/ }).first().click();
+  const pickTheme = async (name) => {
+    await alice.getByRole('button', { name: 'Theme', exact: true }).first().click();
+    await alice.getByRole('menuitem', { name, exact: true }).click();
+  };
+  const rootAttr = (name) => alice.evaluate((n) => document.documentElement.getAttribute(n), name);
+  await pickTheme(schemeBefore === 'dark' ? 'Light' : 'Dark');
+  assert.notEqual(await rootAttr('data-mantine-color-scheme'), schemeBefore, 'the theme menu in the page header changes the theme');
+  for (const [name, id, scheme] of [['Paper', 'paper', 'light'], ['Newsletter', 'newsletter', 'light'], ['Hacker', 'hacker', 'dark']]) {
+    await pickTheme(name);
+    assert.equal(await rootAttr('data-theme'), id);
+    assert.equal(await rootAttr('data-mantine-color-scheme'), scheme);
+    await shot(alice, `ui-theme-${id}`);
+  }
+  await alice.reload();
+  await alice.getByRole('button', { name: 'Theme', exact: true }).first().waitFor();
+  assert.equal(await rootAttr('data-theme'), 'hacker', 'the theme is remembered');
+  await pickTheme(schemeBefore === 'dark' ? 'Dark' : 'Light');
+  assert.equal(await rootAttr('data-theme'), null);
   // fold a project: its pages go, its name and count stay
   await alice.getByRole('button', { name: 'Collapse Leadership' }).click();
   assert.equal(await nav(alice).getByText('Hiring plan').count(), 0, 'a folded project hides its pages');
@@ -1246,10 +1261,12 @@ const errors = [];
     await alice.keyboard.press('Enter');
     await alice.keyboard.type('const answer: number = 42;');
     await codeBlock.locator('span.shiki', { hasText: 'const' }).waitFor({ timeout: 5000 });
-    await alice.getByRole('button', { name: 'Dark mode' }).click();
+    await alice.getByRole('button', { name: 'Theme', exact: true }).first().click();
+    await alice.getByRole('menuitem', { name: 'Dark', exact: true }).click();
     const codeBgDark = await codeBlock.evaluate((el) => getComputedStyle(el).backgroundColor);
     assert.equal(codeBgDark, 'rgb(22, 27, 34)', `dark theme code block switches to dark background; got ${codeBgDark}`);
-    await alice.getByRole('button', { name: 'Light mode' }).click();
+    await alice.getByRole('button', { name: 'Theme', exact: true }).first().click();
+    await alice.getByRole('menuitem', { name: 'Light', exact: true }).click();
     // Changing language works after Read->Edit toggle and after full page reload
     await alice.locator('.page-bar').getByText('Read', { exact: true }).click();
     assert.equal(await codeBlock.locator('select').isDisabled(), true, 'code language selector is disabled in Read mode');
