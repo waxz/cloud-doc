@@ -23,9 +23,10 @@ import {
   Tooltip,
 } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { IconChartBar, IconDatabase, IconCheck, IconCopy, IconLink, IconPlus, IconSettings, IconTrash, IconUserPlus, IconUsers } from '@tabler/icons-react';
+import { IconAlertTriangle, IconChartBar, IconDatabase, IconCheck, IconCopy, IconLink, IconPlus, IconSettings, IconTrash, IconUserPlus, IconUsers } from '@tabler/icons-react';
 import { useCallback, useEffect, useState } from 'react';
 import { type AdminUser, api, type InstanceSettings, type RegistrationLink, type Storage, type User } from './api';
+import { ErrorLog } from './ErrorLog';
 import { href } from './route';
 import { StoragePanel } from './StoragePanel';
 import { UsagePanel } from './UsagePanel';
@@ -74,6 +75,9 @@ export function AdminPanel({ me, opened, onClose, onChanged, onError }: Props) {
           </Tabs.Tab>
           <Tabs.Tab value="links" leftSection={<IconLink size={16} />}>
             Registration links
+          </Tabs.Tab>
+          <Tabs.Tab value="errors" leftSection={<IconAlertTriangle size={16} />}>
+            Errors
           </Tabs.Tab>
         </Tabs.List>
         <Tabs.Panel value="users">
@@ -138,6 +142,9 @@ export function AdminPanel({ me, opened, onClose, onChanged, onError }: Props) {
         </Tabs.Panel>
         <Tabs.Panel value="settings">
           <InstanceSettings onError={onError} />
+        </Tabs.Panel>
+        <Tabs.Panel value="errors">
+          <ErrorLog onError={onError} />
         </Tabs.Panel>
         <Tabs.Panel value="links">
           <Links links={links} onChanged={load} onError={onError} />

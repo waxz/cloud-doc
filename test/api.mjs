@@ -778,9 +778,13 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
   const lost = files[5];
   for (const k of [...dav.files.keys()]) if (k.includes(`/${lost.id}-`)) dav.files.delete(k);
 
+  // Saving a page can add an automatic version beside the eight asked for, so count what is really there.
+  const versionCount = (await alice.ok('GET', `/api/pages/${first.id}/versions`)).length;
+  assert.ok(versionCount >= 8, 'the asked-for versions exist');
+
   const steps = { pages: 0, comments: 0, files: 0, versions: 0, finish: 0 };
   let b = await alice.ok('POST', `/api/workspaces/${big.id}/backup`, { storageId: home.id });
-  assert.deepEqual(b.totals, { pages: 30, comments: 70, files: 14, versions: 8 }, 'totals counted up front');
+  assert.deepEqual(b.totals, { pages: 30, comments: 70, files: 14, versions: versionCount }, 'totals counted up front');
   const folder = b.folder;
   while (!b.done) {
     steps[b.state.phase]++; if (process.env.DEBUG_BACKUP) console.log(JSON.stringify({ ...b.state, skipped: undefined }));
@@ -791,7 +795,7 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
   assert.equal(b.skipped.length, 1, 'the unreadable file is reported, not fatal');
   assert.equal(b.skipped[0].id, lost.id);
   const manifest = JSON.parse(new TextDecoder().decode(dav.files.get([...dav.files.keys()].find((k) => k.endsWith(`${folder}/manifest.json`))).body));
-  assert.deepEqual(manifest.counts, { pages: 30, comments: 70, files: 14, versions: 8 });
+  assert.deepEqual(manifest.counts, { pages: 30, comments: 70, files: 14, versions: versionCount });
   assert.equal(manifest.complete, true);
 
   // safety on export
@@ -2119,6 +2123,100 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
 
   await alice.ok('DELETE', `/api/pages/${extPage.data.id}?files=delete`);
   console.log('✓ extension token auth, CORS, PDF upload/embed, highlight note sync, and logout');
+}
+
+// --- security regressions: read-only files, per-page share limits, shared-storage import, moves, passwords ---
+{
+  const wsX = await alice.ok('POST', '/api/workspaces', { name: `Regress ${run}`, storageId: home.id });
+  await alice.ok('POST', `/api/workspaces/${wsX.id}/members`, { email: bob.email, role: 'member' });
+  const locked = await alice.ok('POST', `/api/workspaces/${wsX.id}/projects`, { name: 'Locked', readOnly: true });
+  const lockedPage = await alice.ok('POST', `/api/projects/${locked.id}/pages`, {});
+  const html = new TextEncoder().encode('<!doctype html><p>original</p>');
+  const doc = await alice.ok('POST', `/api/pages/${lockedPage.id}/files`, html, { 'content-type': 'text/html', 'x-filename': 'a.html' });
+  const conn = await alice.connect(lockedPage.id);
+  const block = new Y.XmlElement('html');
+  block.setAttribute('url', doc.url);
+  conn.doc.getXmlFragment('document-store').push([block]);
+  await sleep(2500);
+  conn.close();
+  await sleep(1500);
+  assert.equal((await bob.call('PUT', `/api/files/${doc.id}`, new TextEncoder().encode('<p>defaced</p>'), { 'content-type': 'text/html' })).status, 403, 'a read-only member cannot overwrite a file');
+  console.log('✓ regression: read-only members cannot overwrite HTML files');
+
+  const open = (await alice.ok('GET', `/api/workspaces/${wsX.id}/projects`)).find((p) => p.name === 'General');
+  const root = await alice.ok('POST', `/api/projects/${open.id}/pages`, {});
+  const secret = await alice.ok('POST', `/api/projects/${open.id}/pages`, { parentId: root.id });
+  const hidden = await alice.ok('POST', `/api/pages/${secret.id}/files`, png, { 'content-type': 'image/png', 'x-filename': 's.png' });
+  await alice.ok('PATCH', `/api/pages/${secret.id}/share-role`, { role: 'none' });
+  const share = await alice.ok('POST', `/api/pages/${root.id}/shares`, { role: 'viewer', includeSubpages: true });
+  const guest = new Client('guest');
+  await guest.ok('GET', `/api/share/${share.token}`);
+  assert.equal((await guest.call('GET', hidden.url)).status, 401, 'a file on a not-shared subpage stays private');
+  console.log('✓ regression: share links respect per-page "not shared" for files');
+
+  // a second storage entry naming the same folder must not lose files when the old one is "removed"
+  const twin = await alice.ok('POST', '/api/users/me/storages', { name: 'Home again', url: davUrl('alice'), username: dav.user, password: dav.pass });
+  let moved = await alice.ok('POST', `/api/workspaces/${wsX.id}/migrate`, { toStorageId: twin.id, removeOld: true, start: true });
+  for (let i = 0; !moved.done && i < 40; i++) moved = await alice.ok('POST', `/api/workspaces/${wsX.id}/migrate`, { toStorageId: twin.id, removeOld: true });
+  assert.deepEqual([...(await alice.ok('GET', hidden.url))], [...png], 'the file survived');
+  console.log('✓ regression: moving between two entries for one folder keeps the files');
+
+  const other = new Client('bob-again');
+  await other.ok('POST', '/api/auth/login', { email: bob.email, password: 'correct horse battery' });
+  const token = await other.ok('POST', '/api/mcp-tokens', { name: 'old' });
+  assert.ok(token);
+  await bob.ok('PATCH', '/api/settings/profile', { currentPassword: 'correct horse battery', newPassword: 'another long password' });
+  assert.equal((await bob.call('GET', '/api/me')).status, 200, 'the session changing the password stays');
+  await other.expect(401, 'GET', '/api/me');
+  assert.deepEqual(await bob.ok('GET', '/api/mcp-tokens'), [], 'MCP tokens are revoked');
+  console.log('✓ regression: a password change ends other sessions and MCP tokens');
+
+  // more files than one request may delete from storage: the rest follow later
+  const bulk = await alice.ok('POST', `/api/projects/${open.id}/pages`, {});
+  const many = [];
+  for (let i = 0; i < 25; i++) many.push(await alice.ok('POST', `/api/pages/${bulk.id}/files`, png, { 'content-type': 'image/png', 'x-filename': `bulk${i}.png` }));
+  const stored = () => [...dav.files.keys()].filter((k) => many.some((f) => k.includes(f.id))).length;
+  assert.equal(stored(), 25);
+  assert.equal((await alice.ok('DELETE', `/api/pages/${bulk.id}?files=delete`)).filesDeleted, 25);
+  // Up to 20 go with the request; the once-a-minute background pass may or may not have taken the rest yet.
+  assert.ok(stored() <= 5, `most are gone at once (${stored()} left)`);
+  for (const f of many) await alice.expect(404, 'GET', f.url);
+  const spare = await alice.ok('POST', `/api/pages/${root.id}/files`, png, { 'content-type': 'image/png', 'x-filename': 'spare.png' });
+  await alice.ok('DELETE', `/api/files/${spare.id}?force=1`);
+  assert.equal(stored(), 0, 'the next deletion finishes the job');
+  console.log('✓ regression: large deletions are worked off over several requests');
+}
+
+// --- error log and memory cleaning (admin) ---
+{
+  await bob.expect(403, 'GET', '/api/admin/errors');
+  await bob.expect(403, 'DELETE', '/api/admin/errors');
+  await bob.expect(403, 'POST', '/api/admin/clean');
+  await alice.ok('DELETE', '/api/admin/errors');
+  // a storage that stops answering is a server-side failure worth recording
+  const gone = await startWebDav();
+  await fetch(`${gone.url}/x/`, { method: 'MKCOL', headers: { authorization: `Basic ${btoa(`${gone.user}:${gone.pass}`)}` } });
+  const flaky = await alice.ok('POST', '/api/users/me/storages', { name: 'Flaky', url: `${gone.url}/x`, username: gone.user, password: gone.pass });
+  const wsE = await alice.ok('POST', '/api/workspaces', { name: `Errors ${run}`, storageId: flaky.id });
+  const project = (await alice.ok('GET', `/api/workspaces/${wsE.id}/projects`))[0];
+  const page = await alice.ok('POST', `/api/projects/${project.id}/pages`, {});
+  const file = await alice.ok('POST', `/api/pages/${page.id}/files`, png, { 'content-type': 'image/png', 'x-filename': 'e.png' });
+  gone.close();
+  await sleep(500);
+  for (let i = 0; i < 2; i++) assert.equal((await alice.call('GET', `${file.url}?token=secret`)).status, 502);
+  await sleep(500);
+  const logged = await alice.ok('GET', '/api/admin/errors');
+  const entry = logged.find((e) => e.context === `GET ${file.url}`);
+  assert.ok(entry, `the failed download is logged: ${JSON.stringify(logged)}`);
+  assert.equal(entry.count, 2, 'repeats are counted in one entry');
+  assert.ok(!JSON.stringify(logged).includes('secret'), 'query strings stay out of the log');
+  const cleaned = await alice.ok('POST', '/api/admin/clean');
+  assert.equal(typeof cleaned.expiredRows, 'number');
+  assert.equal(typeof cleaned.queuedDeletes, 'number');
+  assert.equal((await alice.ok('GET', '/api/me')).user.email, alice.email, 'the session survives cleaning');
+  await alice.ok('DELETE', '/api/admin/errors');
+  assert.deepEqual(await alice.ok('GET', '/api/admin/errors'), []);
+  console.log('✓ error log and memory cleaning: admins only, repeats counted, secrets left out');
 }
 
 a.close();

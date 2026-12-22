@@ -11,6 +11,9 @@ import * as pages from './pages.js';
 import * as settings from './settings.js';
 import { useStorageKey } from './secret.js';
 import { checkRate } from './ratelimit.js';
+import { drainStorageTrash } from './storage.js';
+import { clearErrors, listErrors, logError } from './errors.js';
+import { cleanMemory } from './maintenance.js';
 import { adminStats, flushUsage, offloadColdData, recordUsage } from './usage.js';
 import { NAME_HEADER, ROLE_HEADER } from './page-room.js';
 import * as mcp from './mcp.js';
@@ -91,6 +94,9 @@ route('DELETE', '/api/admin/shared-storages/:s/grants/:u', (r, e, u, [s, id]) =>
 route('GET', '/api/admin/settings', (r, e, u) => settings.adminGetSettings(e, u));
 route('PUT', '/api/admin/settings', (r, e, u) => settings.adminSetSettings(r, e, u));
 route('GET', '/api/admin/stats', (r, e, u) => adminStats(e, u));
+route('GET', '/api/admin/errors', (r, e, u) => listErrors(e, u));
+route('DELETE', '/api/admin/errors', (r, e, u) => clearErrors(e, u));
+route('POST', '/api/admin/clean', (r, e, u) => cleanMemory(e, u));
 route('POST', '/api/admin/maintenance/offload-cold', (r, e, u) => offloadColdData(r, e, u));
 route('GET', '/api/admin/links', (r, e, u) => settings.adminListLinks(e, u));
 route('GET', '/api/admin/workspaces', (r, e, u) => settings.adminListWorkspaces(e, u));
@@ -217,6 +223,8 @@ async function sync(req: Request, env: Env, user: User | null): Promise<Response
   return res ?? json({ error: 'not found' }, 404);
 }
 
+let lastDrain = 0;
+
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     env = withD1RetryEnv(env);
@@ -278,9 +286,11 @@ export default {
         }
       }
     } catch (err) {
-      if (err instanceof HttpError) res = json({ error: err.message }, err.status);
-      else {
-        console.error(err);
+      if (err instanceof HttpError) {
+        res = json({ error: err.message }, err.status);
+        if (err.status >= 500) logError(env, 'request', `${req.method} ${p}`, err);
+      } else {
+        logError(env, 'request', `${req.method} ${p}`, err);
         res = json({ error: 'internal error' }, 500);
       }
     }
@@ -298,6 +308,11 @@ export default {
       }
       recordUsage(user, req, res);
       ctx.waitUntil(flushUsage(env));
+      // Work off deletions that did not fit in the request that asked for them (at most about once a minute).
+      if (user && Date.now() - lastDrain > 60_000) {
+        lastDrain = Date.now();
+        ctx.waitUntil(drainStorageTrash(env).catch((err) => logError(env, 'storage', 'storage cleanup failed', err)));
+      }
     }
     return res;
   },

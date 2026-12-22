@@ -4,7 +4,7 @@ import type { Env } from './env.js';
 import { HttpError, json, newId, noContent, readJson, str } from './http.js';
 import { deletePageTree } from './pages.js';
 import { defaultLimits, deleteWorkspaceData, maxFileBytes, workspaceLimits, workspaceUsage } from './storage.js';
-import { syncWorkspaceManifest } from './sync-storage.js';
+import { inBackground, syncWorkspaceManifest } from './sync-storage.js';
 import { usableStorage } from './settings.js';
 
 export interface WorkspaceStyle {
@@ -123,7 +123,7 @@ export async function renameWorkspace(req: Request, env: Env, u: User | null, wi
     await env.DB.prepare('UPDATE workspaces SET name = ?, style_json = ? WHERE id = ?')
       .bind(nextName, JSON.stringify(nextStyle), wid)
       .run();
-    await syncWorkspaceManifest(env, wid).catch(() => undefined);
+    inBackground(env, syncWorkspaceManifest(env, wid));
   }
   return json({ id: wid, name: nextName, style: nextStyle });
 }
@@ -427,7 +427,7 @@ export async function createProject(req: Request, env: Env, u: User | null, wid:
     // The creator administers it, even if the project is private.
     env.DB.prepare("INSERT INTO project_members (project_id, user_id, role) VALUES (?, ?, 'admin')").bind(id, user.id),
   ]);
-  await syncWorkspaceManifest(env, wid).catch(() => undefined);
+  inBackground(env, syncWorkspaceManifest(env, wid));
   return json({ id, name, defaultRole, readOnly: !!body.readOnly, role: 'admin' }, 201);
 }
 

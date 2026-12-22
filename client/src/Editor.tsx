@@ -10,7 +10,9 @@ import {
   FormattingToolbarController,
   getDefaultReactSlashMenuItems,
   getFormattingToolbarItems,
+  LinkToolbarController,
   useBlockNoteEditor,
+  useEditorSelectionChange,
   useEditorState,
   usePortalElement,
   useSelectedBlocks,
@@ -825,8 +827,10 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
   const [linkDraft, setLinkDraft] = useState<{ url: string; existingUrl: string; text: string; from: number; to: number } | null>(null);
   const [markdownBusy, setMarkdownBusy] = useState(false);
   const [highlightComments, setHighlightComments] = useState<Comment[]>([]);
+  const [hasSelection, setHasSelection] = useState(false);
   const [activeThread, setActiveThread] = useState<string | null>(null);
   const lastDocTextRef = useRef<string>('');
+  const hasTextAnchorsRef = useRef(false);
   const pendingAnchorSaves = useRef<Map<string, { start: number; end: number; quote?: string; timer: any }>>(new Map());
 
   useEffect(() => {
@@ -1358,6 +1362,18 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
     return () => window.removeEventListener('cloud-doc-comments-changed', load);
   }, [pageId]);
 
+  useEditorSelectionChange(() => setHasSelection(!editor.prosemirrorState.selection.empty), editor);
+
+  // Reading the whole text on every keystroke is only worth it while some highlight can move with it.
+  useEffect(() => {
+    const has = highlightComments.some((c) => !c.quote_pdf_url && c.quote_start !== null && c.quote_end !== null);
+    if (has && !hasTextAnchorsRef.current) {
+      const editorEl = document.querySelector<HTMLElement>('.page .bn-editor');
+      if (editorEl) lastDocTextRef.current = getEditorFullText(editorEl);
+    }
+    hasTextAnchorsRef.current = has;
+  }, [highlightComments]);
+
   useEffect(() => {
     const unsub = editor.onChange(() => {
       // Preserve link URLs + descriptions as `[desc](url)` inside code blocks instead of stripping links.
@@ -1375,6 +1391,7 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
         return false;
       };
       if (walk(editor.document)) return;
+      if (!hasTextAnchorsRef.current) return;
       const editorEl = document.querySelector<HTMLElement>('.page .bn-editor');
       if (!editorEl) return;
       const newText = getEditorFullText(editorEl);
@@ -1432,7 +1449,7 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
     let placed: Placed[] = [];
     const resolve = () => {
       placed = [];
-      const fullText = getEditorFullText(editorEl);
+      const fullText = highlightComments.length ? getEditorFullText(editorEl) : '';
       const lower = fullText.toLocaleLowerCase();
       for (const comment of highlightComments) {
         if (comment.quote_pdf_url && !comment.quote_page) {
@@ -2806,7 +2823,9 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
       )}
       <div style={viewMode === 'markdown' ? { display: 'none' } : undefined}>
       <PageContext.Provider value={{ pageId, canComment: canComment && !!onComment, canEdit }}>
-      <BlockNoteView editor={editor} theme={dark ? 'dark' : 'light'} editable={editable} formattingToolbar={false} slashMenu={false}>
+      <BlockNoteView editor={editor} theme={dark ? 'dark' : 'light'} editable={editable} formattingToolbar={false} slashMenu={false} linkToolbar={false}>
+        {/* With text selected the formatting toolbar is up (link button included); the link popup would cover it. */}
+        {(!editable || !hasSelection) && <LinkToolbarController />}
         {editable && (
           <FormattingToolbarController
             formattingToolbar={toolbar}

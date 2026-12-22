@@ -518,12 +518,22 @@ const errors = [];
   // and the playground defaults live in the admin panel
   await userMenu(alice, 'Admin');
   await alice.getByRole('tab', { name: 'Settings' }).click();
-  await alice.getByText('Limits for a playground').waitFor();
+  await alice.getByText('Global limits & defaults').waitFor();
   await alice.getByLabel('Largest single file (MB)').fill('25');
   await btn(alice, 'Save limits').click();
   await alice.getByText('Saved.').waitFor();
   await alice.getByLabel('Largest single file (MB)').fill('');
   await btn(alice, 'Save limits').click();
+  await alice.getByRole('tab', { name: 'Errors' }).click();
+  await btn(alice, 'Clean memory').click();
+  await alice.getByText(/Memory cleaned:/).waitFor();
+  await alice.evaluate(() => window.dispatchEvent(new ErrorEvent('error', { message: 'sample browser failure' })));
+  await btn(alice, 'Refresh').click();
+  await alice.locator('.error-entry', { hasText: 'sample browser failure' }).waitFor();
+  await shot(alice, 'ui-admin-errors');
+  await btn(alice, 'Clear log').click();
+  await alice.getByText('Log cleared.').waitFor();
+  await alice.locator('.error-entry', { hasText: 'sample browser failure' }).waitFor({ state: 'detached' });
   await alice.keyboard.press('Escape');
   console.log('✓ limits: usage and limits in workspace settings, playground defaults in the admin panel');
 
@@ -1219,6 +1229,7 @@ const errors = [];
     // Turn the linked line into a Code Block and verify link converts to `[Release Docs](https://example.com/docs)` and stays visible on hover
     await alice.locator('.bn-editor').getByText('Docs link:').first().click({ position: { x: 8, y: 10 } });
     await alice.keyboard.press('Home');
+    // The selection ends in a link: the link popup must not open over this toolbar.
     await alice.keyboard.press('Shift+End');
     await editBar.waitFor({ timeout: 5000 });
     await editBar.locator('button').first().click();

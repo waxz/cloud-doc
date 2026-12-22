@@ -77,6 +77,15 @@ export function bearerToken(req: Request): string | undefined {
   return token;
 }
 
+/** Ends every other session of the user, and their MCP tokens; the session making this request stays. */
+export async function revokeOtherAccess(req: Request, env: Env, userId: string): Promise<void> {
+  const token = bearerToken(req) ?? getCookie(req, SESSION_COOKIE);
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND id != ?').bind(userId, token ? await sha256Hex(token) : ''),
+    env.DB.prepare('DELETE FROM mcp_tokens WHERE user_id = ?').bind(userId),
+  ]);
+}
+
 export async function currentUser(req: Request, env: Env): Promise<User | null> {
   const token = bearerToken(req) ?? getCookie(req, SESSION_COOKIE);
   if (!token) return null;
@@ -154,7 +163,7 @@ const PLAYGROUND_PRUNE_INTERVAL_MS = 5 * 60 * 1000;
 
 /**
  * Automatically deletes expired playground accounts created via open registration.
- * Only removes plain non-admin accounts (`can_create_workspaces = 0`) that only belong
+ * Only removes accounts that signed themselves up: plain non-admin accounts (`can_create_workspaces = 0`) that only belong
  * to the configured playground workspace as `member` and own no files or page versions.
  */
 export async function pruneExpiredPlaygroundUsers(env: Env, { force = false } = {}): Promise<number> {
@@ -169,6 +178,7 @@ export async function pruneExpiredPlaygroundUsers(env: Env, { force = false } = 
   const res = await env.DB.prepare(
     `DELETE FROM users
      WHERE role != 'admin'
+       AND self_signup = 1
        AND can_create_workspaces = 0
        AND created_at <= ?
        AND EXISTS (
@@ -275,6 +285,7 @@ export async function recover(req: Request, env: Env): Promise<Response> {
   await env.DB.batch([
     env.DB.prepare('UPDATE users SET password_hash = ?, disabled = 0 WHERE id = ?').bind(await hashPassword(env, password), target.id),
     env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(target.id),
+    env.DB.prepare('DELETE FROM mcp_tokens WHERE user_id = ?').bind(target.id),
     env.DB.prepare('DELETE FROM login_failures WHERE email = ? OR email LIKE ?').bind(failureKey(RECOVERY_KEY, req), `${target.email.toLowerCase()}:%`),
   ]);
   console.warn(`recovery mode used: password reset for admin ${target.id}`);
@@ -357,6 +368,7 @@ export async function recoverWithLink(req: Request, env: Env): Promise<Response>
     env.DB.prepare('UPDATE users SET password_hash = ? WHERE id = ?').bind(await hashPassword(env, password), target.id),
     env.DB.prepare('UPDATE password_recovery_links SET used_at = ? WHERE user_id = ? AND used_at IS NULL').bind(now, target.id),
     env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(target.id),
+    env.DB.prepare('DELETE FROM mcp_tokens WHERE user_id = ?').bind(target.id),
     env.DB.prepare('DELETE FROM login_failures WHERE email = ? OR email LIKE ?').bind(key, `${target.email.toLowerCase()}:%`),
   ]);
   const user: User = {
@@ -408,24 +420,30 @@ export async function signup(req: Request, env: Env): Promise<Response> {
   try {
     await env.DB.batch([
       // Playground accounts are plain members who can't make workspaces of their own: they use the one they joined.
-      env.DB.prepare('INSERT INTO users (id, email, name, password_hash, role, can_create_workspaces, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(
+      env.DB.prepare('INSERT INTO users (id, email, name, password_hash, role, can_create_workspaces, created_at, self_signup) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(
         user.id,
         email,
         name,
         await hashPassword(env, password),
         user.role,
         playground ? 0 : 1,
-        Date.now()
+        Date.now(),
+        playground ? 1 : 0
       ),
       ...(playground
         ? [env.DB.prepare("INSERT OR IGNORE INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'member')").bind(playground, user.id)]
         : []),
-      // Workspaces that invited this email before the account existed.
-      env.DB.prepare(
-        `INSERT INTO workspace_members (workspace_id, user_id, role)
-         SELECT workspace_id, ?, role FROM workspace_invites WHERE email = ?`
-      ).bind(user.id, email),
-      env.DB.prepare('DELETE FROM workspace_invites WHERE email = ?').bind(email),
+      // Workspaces that invited this email before the account existed. Not for open sign-up: nothing
+      // proves the address is theirs, so anyone could claim someone else's invitation.
+      ...(playground
+        ? []
+        : [
+            env.DB.prepare(
+              `INSERT INTO workspace_members (workspace_id, user_id, role)
+               SELECT workspace_id, ?, role FROM workspace_invites WHERE email = ?`
+            ).bind(user.id, email),
+            env.DB.prepare('DELETE FROM workspace_invites WHERE email = ?').bind(email),
+          ]),
       ...(link ? [env.DB.prepare('UPDATE registration_links SET used_by = ? WHERE token = ?').bind(user.id, link.token)] : []),
       // What the link allocates: a place in a workspace, and a shared storage with a limit.
       ...(link?.workspace_id

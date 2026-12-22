@@ -1,4 +1,10 @@
-import { api, getPrefs, getSession, isHttpUrl } from './api.js';
+import {
+  api,
+  getPrefs,
+  getSession,
+  isHttpUrl,
+  isPrivateAddress,
+} from './api.js';
 import { collectHtmlMediaUrls, rewriteHtmlResourceUrls } from './html-utils.js';
 
 function sanitizeHtmlFileName(title, fallbackUrl) {
@@ -170,6 +176,13 @@ function captureActiveDocumentHtml(options) {
     el.remove();
   }
 
+  // What was typed or filled into forms (passwords, hidden tokens) stays out of the saved copy.
+  for (const el of clone.querySelectorAll('input')) {
+    const type = (el.getAttribute('type') || 'text').toLowerCase();
+    if (!['button', 'submit', 'reset', 'checkbox', 'radio', 'image'].includes(type)) el.removeAttribute('value');
+  }
+  for (const el of clone.querySelectorAll('textarea')) el.textContent = '';
+
   // Strip inline event handlers and resolve URL attributes
   for (const el of clone.querySelectorAll('*')) {
     for (const attr of [...el.attributes]) {
@@ -320,11 +333,21 @@ function guessAssetName(assetUrl, contentType) {
   return `${base}${extMap[mime] || ''}`;
 }
 
+const MEDIA_TYPE = /^\s*(?:(?:image|audio|video|font)\/|application\/octet-stream|text\/vtt)/i;
+
+function sameOrigin(a, b) {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Downloads external image/audio/video resources into Cloud Doc storage for `pageId`
  * and rewrites HTML URLs to `/api/files/...`.
  */
-export async function localizeHtmlMedia(pageId, rawHtml, sourceUrl = '', onProgress, precollectedUrls = null) {
+export async function localizeHtmlMedia(pageId, rawHtml, sourceUrl = '', onProgress, precollectedUrls = null, { freshScrape = false } = {}) {
   const urls = Array.isArray(precollectedUrls) && precollectedUrls.length
     ? precollectedUrls
     : collectHtmlMediaUrls(rawHtml, sourceUrl);
@@ -342,10 +365,14 @@ export async function localizeHtmlMedia(pageId, rawHtml, sourceUrl = '', onProgr
         const nextUrl = queue.shift();
         let saved = null;
         try {
-          const res = await fetch(nextUrl, { credentials: 'include' });
-          if (res.ok) {
+          // The URLs come from the page being saved, so treat them as hostile. The user's cookies go only to the
+          // site that was just scraped, and nothing else is fetched from a private address on their behalf.
+          const ownSite = freshScrape && sameOrigin(nextUrl, sourceUrl);
+          if (!ownSite && isPrivateAddress(nextUrl)) throw new Error('private address');
+          const res = await fetch(nextUrl, { credentials: ownSite ? 'include' : 'omit' });
+          if (res.ok && (ownSite || !isPrivateAddress(res.url))) {
             const ct = res.headers.get('content-type') || '';
-            if (!ct.toLowerCase().startsWith('text/html')) {
+            if (MEDIA_TYPE.test(ct)) {
               const bytes = new Uint8Array(await res.arrayBuffer());
               if (bytes.byteLength > 0 && bytes.byteLength <= 30 * 1024 * 1024) {
                 saved = await api.uploadAsset(pageId, guessAssetName(nextUrl, ct), bytes, ct || 'application/octet-stream');
@@ -408,7 +435,7 @@ export async function scrapeAndSaveTab({ tabId, url = '', title = '', keywords =
   let finalHtml = scraped.html;
   let mediaStats = null;
   if (useDownloadMedia) {
-    mediaStats = await localizeHtmlMedia(created.id, finalHtml, sourceUrl, onProgress, scraped.mediaUrls);
+    mediaStats = await localizeHtmlMedia(created.id, finalHtml, sourceUrl, onProgress, scraped.mediaUrls, { freshScrape: true });
     finalHtml = mediaStats.html;
   }
   const filename = sanitizeHtmlFileName(pageTitle, sourceUrl);

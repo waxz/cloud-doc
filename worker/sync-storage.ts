@@ -1,5 +1,12 @@
+import { logError } from './errors.js';
+import { waitUntil } from 'cloudflare:workers';
 import type { Env } from './env.js';
 import { pageCommentsKey, pageDocKey, storageClient, workspaceManifestKey, workspaceOfPage, workspacePrimaryStorage } from './storage.js';
+
+/** Lets a copy to storage finish after the response has gone out: nothing the caller sees depends on it. */
+export function inBackground(env: Env, task: Promise<unknown>): void {
+  waitUntil(task.catch((err) => logError(env, 'storage', 'storage mirror failed', err)));
+}
 
 export const SYNC_DOC_COOLDOWN_MS = 60_000;
 const SYNC_COOLDOWNS = { manifest: 30_000, doc: SYNC_DOC_COOLDOWN_MS, comments: 15_000 } as const;

@@ -461,6 +461,7 @@ function detachActiveDocument(reason = '') {
   pageCount = 0;
   pdfPages.innerHTML = '';
   if (htmlFrame) htmlFrame.srcdoc = '';
+  releaseHtmlMedia();
   resetOutlineState();
   htmlOutlineNodes = [];
   document.title = 'Cloud Doc — Viewer, Notes & Clipper';
@@ -1978,6 +1979,15 @@ async function saveHtmlInspectChanges() {
 let htmlFixBusy = false;
 const htmlMediaBlobCache = new Map();
 const htmlMediaInflight = new Map();
+let htmlMediaGeneration = 0;
+
+/** A blob URL keeps the file's bytes in memory until it is revoked: drop them with the document that used them. */
+function releaseHtmlMedia() {
+  htmlMediaGeneration++;
+  for (const url of htmlMediaBlobCache.values()) URL.revokeObjectURL(url);
+  htmlMediaBlobCache.clear();
+  htmlMediaInflight.clear();
+}
 
 async function resolveBlobUrlForCloudPath(cloudPathOrUrl) {
   if (!session?.token || !session?.serverUrl) return '';
@@ -1991,16 +2001,18 @@ async function resolveBlobUrlForCloudPath(cloudPathOrUrl) {
   }
   if (htmlMediaBlobCache.has(normalized)) return htmlMediaBlobCache.get(normalized);
   if (htmlMediaInflight.has(normalized)) return htmlMediaInflight.get(normalized);
+  const generation = htmlMediaGeneration;
   const task = (async () => {
     try {
       const bytes = await api.fetchFileBytes(normalized);
+      if (generation !== htmlMediaGeneration) return ''; // the document was closed meanwhile
       const blobUrl = URL.createObjectURL(new Blob([bytes]));
       htmlMediaBlobCache.set(normalized, blobUrl);
       return blobUrl;
     } catch {
       return '';
     } finally {
-      htmlMediaInflight.delete(normalized);
+      if (generation === htmlMediaGeneration) htmlMediaInflight.delete(normalized);
     }
   })();
   htmlMediaInflight.set(normalized, task);
@@ -2322,6 +2334,7 @@ async function openHtmlFromText(rawHtml, name, canonicalUrl, { cloudFile = false
   overviewActive = false;
   currentHtmlRaw = String(rawHtml || '');
   currentHtmlName = name || 'page.html';
+  releaseHtmlMedia();
   currentHtmlUrl = canonicalUrl || `local:${currentHtmlName}`;
   currentHtmlSourceUrl = sourceUrl || '';
   isCloudDocHtml = !!cloudFile;
@@ -2376,6 +2389,7 @@ async function openPdfFromBytes(bytes, name, canonicalUrl, cloudFile) {
   docMode = 'pdf';
   overviewActive = false;
   currentHtmlRaw = '';
+  releaseHtmlMedia();
   currentHtmlUrl = '';
   currentHtmlFingerprint = '';
   currentHtmlSourceUrl = '';
@@ -4601,7 +4615,17 @@ function buildClipCard(c, { onRefresh } = {}) {
   return card;
 }
 
-async function loadClips() {
+/** Whether the URL points at a file on the signed-in server (not an outside site with a similar path). */
+function isOwnFileUrl(url) {
+  if (url.startsWith('/api/files/')) return true;
+  try {
+    return new URL(url).origin === new URL(session.serverUrl).origin;
+  } catch {
+    return false;
+  }
+}
+
+async function loadClips({ quiet = false } = {}) {
   if (!clipsList) return;
   const wid = workspaceSelect.value;
   if (!wid || !session?.token) {
@@ -4609,7 +4633,8 @@ async function loadClips() {
     clipsKeywordsEl?.classList.add('hidden');
     return;
   }
-  clipsList.innerHTML = '<div class="empty-state">Loading bookmarks &amp; HTML…</div>';
+  // A background refresh keeps what is on screen (and the scroll position) until the new list is ready.
+  if (!quiet) clipsList.innerHTML = '<div class="empty-state">Loading bookmarks &amp; HTML…</div>';
   try {
     const q = clipsSearch?.value.trim() || '';
     const kind = clipsKindSelect?.value || 'all';
@@ -4659,18 +4684,26 @@ async function loadClips() {
       clipsList.appendChild(buildClipCard(c, { onRefresh: () => void syncWorkspaceState({ source: 'clip-change' }) }));
     }
   } catch (err) {
-    clipsList.innerHTML = `<div class="empty-state">${err?.message || 'Could not load bookmarks & HTML'}</div>`;
+    if (!quiet) showEmptyState(clipsList, err?.message || 'Could not load bookmarks & HTML');
   }
 }
 
-async function loadCloudPdfs() {
-  cloudPdfsList.innerHTML = '<div class="empty-state">Loading PDF-notes manager…</div>';
+/** Error text can come from the server, so it is set as text, never as markup. */
+function showEmptyState(list, message) {
+  const el = document.createElement('div');
+  el.className = 'empty-state';
+  el.textContent = message;
+  list.replaceChildren(el);
+}
+
+async function loadCloudPdfs({ quiet = false } = {}) {
+  if (!quiet) cloudPdfsList.innerHTML = '<div class="empty-state">Loading PDF-notes manager…</div>';
   try {
     await persistReadingStateNow().catch(() => undefined);
     cachedManagerItems = await gatherManagerItems();
     renderManagerList();
   } catch (err) {
-    cloudPdfsList.innerHTML = `<div class="empty-state">${err?.message || 'Could not load PDF-notes manager'}</div>`;
+    if (!quiet) showEmptyState(cloudPdfsList, err?.message || 'Could not load PDF-notes manager');
   }
 }
 
@@ -5371,7 +5404,8 @@ async function syncWorkspaceState({ source = 'poll' } = {}) {
       const fileIds = new Set((filesRes.files || []).map((f) => f.id.toLowerCase()));
       const activeDocUrl = docMode === 'html' ? currentHtmlUrl : (docMode === 'pdf' ? currentPdfUrl : '');
       const activeFid = extractCloudDocFileId(activeDocUrl);
-      if (activeFid && !fileIds.has(activeFid)) {
+      // The list is one workspace's (and capped), so absence alone doesn't mean deleted: ask for the file itself.
+      if (activeFid && !fileIds.has(activeFid) && isOwnFileUrl(activeDocUrl) && await api.fileGone(activeDocUrl)) {
         const sessions = await listPdfSessions().catch(() => []);
         for (const s of sessions) {
           if (s.fileId?.toLowerCase() === activeFid) void removePdfSession({ id: s.id }).catch(() => undefined);
@@ -5402,8 +5436,9 @@ async function syncWorkspaceState({ source = 'poll' } = {}) {
       renderHighlights();
       renderDiscussion();
     }
-    if (activeTab === 'clips') tasks.push(loadClips());
-    if (activeTab === 'files') tasks.push(loadCloudPdfs());
+    const quiet = source === 'poll' || source === 'focus';
+    if (activeTab === 'clips') tasks.push(loadClips({ quiet }));
+    if (activeTab === 'files') tasks.push(loadCloudPdfs({ quiet }));
     if (overviewActive || !hasActiveDocument()) tasks.push(renderWelcomeRecent());
     await Promise.allSettled(tasks);
   } finally {
@@ -5592,7 +5627,7 @@ setInterval(() => {
   if (!document.hidden && session?.token) {
     void syncWorkspaceState({ source: 'poll' });
   }
-}, 15_000);
+}, 30_000);
 
 window.addEventListener('focus', () => {
   if (session?.token) {

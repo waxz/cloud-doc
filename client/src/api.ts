@@ -1,4 +1,5 @@
 import { clearCachedPages } from './cache';
+import { noteBrowserError } from './errorLog';
 
 export type Role = 'viewer' | 'commenter' | 'editor' | 'admin';
 export type WorkspaceRole = 'owner' | 'admin' | 'member';
@@ -503,6 +504,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   }
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
+    if (res.status >= 500) noteBrowserError(`${method} ${path}`, `${res.status} ${body.error ?? res.statusText}`);
     throw new ApiError(res.status, body.error ?? res.statusText, body);
   }
   return (res.status === 204 ? undefined : await res.json()) as T;
@@ -540,6 +542,16 @@ const afterAuthChange = <T>(promise: Promise<T>) =>
     forget('');
     void clearCachedPages();
   });
+
+export interface LoggedError {
+  id: string;
+  source: 'request' | 'storage' | 'sync';
+  message: string;
+  context: string;
+  count: number;
+  first_at: number;
+  at: number;
+}
 
 export const api = {
   me: () => call<Me>('GET', '/api/me'),
@@ -752,6 +764,14 @@ export const api = {
     call<{ state: { workspaceId: string; failed: { kind: string; id: string; error: string }[] }; done: boolean; totals?: Record<string, number>; workspace?: { id: string; name: string } }>('POST', '/api/import', body),
 
   adminStats: () => call<AdminStats>('GET', '/api/admin/stats'),
+  adminErrors: () => call<LoggedError[]>('GET', '/api/admin/errors'),
+  adminClearErrors: () => call<void>('DELETE', '/api/admin/errors'),
+  adminCleanMemory: () => call<{ expiredRows: number; queuedDeletes: number }>('POST', '/api/admin/clean'),
+  /** Forgets what this tab and browser keep only for speed. */
+  cleanBrowserMemory: async () => {
+    forget('');
+    await clearCachedPages();
+  },
   adminOffloadCold: (minIdleDays = 30) => call<ColdOffloadResult>('POST', '/api/admin/maintenance/offload-cold', { minIdleDays }),
   adminUsers: () => call<AdminUser[]>('GET', '/api/admin/users'),
   adminCreateUser: (u: { email: string; name: string; password: string } & UserPatch) => call<{ id: string }>('POST', '/api/admin/users', u),

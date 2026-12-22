@@ -6,6 +6,8 @@ What Cloud Doc does, and what it leaves to you.
 
 - **Access is checked on the server** for every request (roles per project, workspace roles, share links). The sidebar tree, search, comments, files and usage figures only ever contain what the caller may see. Live sync takes the role from the Worker, never from the client, and refuses connections that come from another site.
 - **Sessions** are random tokens in an `HttpOnly; Secure; SameSite=Lax` cookie, stored hashed. Passwords are PBKDF2-SHA256 with a per-password salt, and failed sign-ins are limited. The API accepts only `application/json` bodies, which together with `SameSite` shuts out cross-site form posts.
+- **Changing or resetting a password** ends the account's other sessions and its MCP tokens.
+- **The error log** (*Admin → Errors*) is for admins only. It keeps the newest 200 distinct server failures, without query strings, share or sign-up tokens, or logins in storage addresses.
 - **Uploaded files are untrusted.** They are served from the app's own origin, so HTML, SVG and XML download instead of displaying, every file carries a `sandbox` content-security policy and `nosniff`, and pictures, video and PDFs show only inside pages.
 - **Browser hardening** (`client/public/_headers`): a content-security policy (scripts only from the app itself), `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy` and a same-origin opener policy. API answers are `Cache-Control: no-store`.
 - **Live rooms are bounded**: at most 50 connections per page, oversized messages are refused, cursor floods are dropped and sync floods close the socket. Moving highlights needs editor access.

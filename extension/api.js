@@ -9,6 +9,19 @@ export class ApiError extends Error {
   }
 }
 
+/** Loopback, link-local and LAN hosts, judged by the address as written (names that resolve there are not seen). */
+export function isPrivateAddress(url) {
+  let host;
+  try {
+    host = new URL(url).hostname.toLowerCase().replace(/\.$/, '');
+  } catch {
+    return true;
+  }
+  if (host === 'localhost' || /\.(?:localhost|local|internal|lan|home\.arpa)$/.test(host)) return true;
+  if (host.startsWith('[')) return /^\[(?:::|f[cd]|fe[89ab])/.test(host);
+  return /^(?:0|10|127)\.|^169\.254\.|^192\.168\.|^172\.(?:1[6-9]|2\d|3[01])\./.test(host);
+}
+
 export function normalizeServerUrl(raw) {
   const trimmed = String(raw || '').trim().replace(/\/+$/, '');
   if (!trimmed) throw new Error('Server URL is required');
@@ -20,6 +33,10 @@ export function normalizeServerUrl(raw) {
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new Error('Server URL must start with http:// or https://');
+  }
+  // The password and the session token travel with every sign-in and request.
+  if (url.protocol === 'http:' && !isPrivateAddress(url.href)) {
+    throw new Error('Use https:// (plain http is only allowed for localhost and local network addresses)');
   }
   return url.origin;
 }
@@ -280,6 +297,18 @@ export const api = {
       headers: { 'content-type': 'text/html; charset=utf-8' },
       timeoutMs: 120_000,
     }),
+  /** True only when the server says this file no longer exists. Reads one byte at most. */
+  async fileGone(filePathOrUrl) {
+    const raw = String(filePathOrUrl || '').trim();
+    const path = /^https?:/.test(raw) ? new URL(raw).pathname : raw;
+    try {
+      const res = await request('GET', normalizeCloudFilePath(path), undefined, { rawResponse: true, headers: { range: 'bytes=0-0' } });
+      await res.body?.cancel();
+      return false;
+    } catch (err) {
+      return err?.status === 404 || err?.status === 410;
+    }
+  },
   async fetchFileBytes(filePathOrUrl) {
     const session = await getSession();
     if (!session?.serverUrl) throw new ApiError(401, 'Not signed in');

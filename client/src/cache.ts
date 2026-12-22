@@ -84,12 +84,16 @@ export async function writeCachedPage(
   try {
     const tx = db.transaction(STORE_NAME, 'readwrite');
     const store = tx.objectStore(STORE_NAME);
-    const allReq = store.getAll();
-    allReq.onsuccess = () => {
-      const list = (allReq.result as CachedPage[]) ?? [];
-      if (list.length <= MAX_CACHED_PAGES) return;
-      list.sort((a, b) => a.cachedAt - b.cachedAt);
-      for (const old of list.slice(0, list.length - MAX_CACHED_PAGES)) store.delete(old.id);
+    // Count first: reading every entry (each with its page snapshot) on every write is the costly part.
+    const countReq = store.count();
+    countReq.onsuccess = () => {
+      if (countReq.result <= MAX_CACHED_PAGES) return;
+      const allReq = store.getAll();
+      allReq.onsuccess = () => {
+        const list = (allReq.result as CachedPage[]) ?? [];
+        list.sort((a, b) => a.cachedAt - b.cachedAt);
+        for (const old of list.slice(0, list.length - MAX_CACHED_PAGES)) store.delete(old.id);
+      };
     };
   } catch {
     // Ignore background prune errors.

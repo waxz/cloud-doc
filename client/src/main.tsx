@@ -5,9 +5,11 @@ import './styles.css';
 import { MantineProvider, createTheme, type MantineColorsTuple } from '@mantine/core';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import { watchBrowserErrors } from './errorLog';
 import { syncVisualViewport } from './viewport';
 
 syncVisualViewport();
+watchBrowserErrors();
 
 const UI_FONT = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
 
