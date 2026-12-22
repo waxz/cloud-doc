@@ -65,6 +65,8 @@ import { Awareness } from 'y-protocols/awareness';
 import * as Y from 'yjs';
 import { api, TAB_ID, type Comment, type WorkspaceStyle } from './api';
 import { readCachedPage, writeCachedPage } from './cache';
+import { announcePageReady } from './pageReady';
+import { defaultReadingSettings, loadReadingSettings, READING_SETTINGS_KEY, type ReadingSettings } from './readingSettings';
 import { attachLiveMode } from './liveMode';
 import { href, navigate } from './route';
 import { IconArticle, IconEyeOff, IconKeyboardHide, IconLayoutColumns, IconLink, IconMessageCircle, IconTextSize } from '@tabler/icons-react';
@@ -81,37 +83,6 @@ export interface Person {
 }
 
 export type Editor = BlockNoteEditor<Schema['blockSchema'], Schema['inlineContentSchema'], Schema['styleSchema']>;
-
-interface ReadingSettings {
-  fontSize: number;
-  lineHeight: number;
-  fontFamily: 'auto' | 'serif' | 'sans';
-}
-
-const READING_SETTINGS_KEY = 'cloud-doc-reading-settings';
-
-function defaultReadingSettings(): ReadingSettings {
-  const mobile = window.matchMedia('(max-width: 48em)').matches;
-  return { fontSize: mobile ? 16 : 19, lineHeight: mobile ? 1.65 : 1.8, fontFamily: 'auto' };
-}
-
-function loadReadingSettings(): ReadingSettings {
-  const defaults = defaultReadingSettings();
-  try {
-    const stored = JSON.parse(localStorage.getItem(READING_SETTINGS_KEY) ?? 'null') as Partial<ReadingSettings> | null;
-    if (
-      stored
-      && Number.isInteger(stored.fontSize) && stored.fontSize! >= 16 && stored.fontSize! <= 24
-      && Number.isFinite(stored.lineHeight) && stored.lineHeight! >= 1.5 && stored.lineHeight! <= 2.2
-    ) {
-      const fontFamily = stored.fontFamily === 'serif' || stored.fontFamily === 'sans' ? stored.fontFamily : 'auto';
-      return { fontSize: stored.fontSize!, lineHeight: stored.lineHeight!, fontFamily };
-    }
-  } catch {
-    // Reading preferences are optional when browser storage is unavailable or malformed.
-  }
-  return defaults;
-}
 
 /** Prevent the `/` slash menu from hijacking an in-progress `[./note.md]` citation. */
 const shouldOpenSlashMenu = (tr: { selection: { $from: { parent: { textBetween(from: number, to: number): string }; parentOffset: number } } }) => {
@@ -1083,6 +1054,13 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
     return () => doc.off('update', onUpdate);
   }, [doc, synced]);
   const updatedAt = Math.max(knownUpdatedAt ?? 0, editedAt);
+
+  // Once the text is here and drawn, the first-view preview can go.
+  useEffect(() => {
+    if (!synced && !cacheReady) return;
+    let frame = requestAnimationFrame(() => (frame = requestAnimationFrame(() => announcePageReady())));
+    return () => cancelAnimationFrame(frame);
+  }, [synced, cacheReady]);
 
   const readStats = useMemo(() => {
     if (editable || !synced) return null;

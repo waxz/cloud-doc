@@ -62,6 +62,7 @@ import { ShareDialog } from './ShareDialog';
 import { getFavorites, markCreatedPageForEdit, requestFind } from './util';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, atLeast, type DeletePreview, type Me, type Page, type Project, type SearchHit, type SearchResult, type WebClip, type Workspace } from './api';
+import { PageOpening } from './PageOpening';
 import { PageTree } from './PageTree';
 import { href, navigate } from './route';
 import { colorFor, errorText, pollWhenVisible, readStoredWidth, saveStoredWidth, startWidthDrag, timeAgo } from './util';
@@ -882,6 +883,12 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
       </AppShell.Navbar>
       <AppShell.Main className={`main${workspace.style?.background && workspace.style.background !== 'default' ? ` ws-bg-${workspace.style.background}` : ''}`}>
         {pageId ? (
+          <PageOpening
+            key={pageId}
+            pageId={pageId}
+            updatedAt={Object.values(pages).flat().find((p) => p.id === pageId)?.updated_at}
+            className={workspace.style?.font ? `ws-font-${workspace.style.font}` : ''}
+          >
           <Loading>
           <PageView
             key={pageId}
@@ -908,6 +915,7 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
             onNeedStorage={() => setUserSettings('storage')}
           />
           </Loading>
+          </PageOpening>
         ) : (() => {
           const activeProject = projectId ? projects.find((p) => p.id === projectId) ?? null : null;
           const displayedProjects = activeProject ? [activeProject] : projects;

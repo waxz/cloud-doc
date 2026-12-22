@@ -2,6 +2,8 @@
 // sign-in check, instead of one after the other once each earlier step has finished.
 import { api } from './api';
 import { loadPageView } from './pageCode';
+import { loadPreview } from './previewCode';
+import { previewData } from './previewData';
 
 let early: { id: string; page: ReturnType<typeof api.page> } | undefined;
 
@@ -10,6 +12,8 @@ export function startPageEarly() {
   if (!id) return;
   // A failure here is reported by whoever asks for the same thing next.
   loadPageView().catch(() => {});
+  loadPreview().catch(() => {});
+  void previewData(id);
   const page = api.page(id);
   page.catch(() => {});
   early = { id, page };

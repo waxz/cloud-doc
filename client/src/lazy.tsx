@@ -2,6 +2,7 @@ import { Component, lazy, type ReactNode, Suspense, useRef } from 'react';
 import { Button, Loader, Stack, Text } from '@mantine/core';
 
 import { loadPageView } from './pageCode';
+import { announcePageReady } from './pageReady';
 
 // Heavy screens load when first needed, so signing in and the sidebar don't wait for the
 // editor, the PDF viewer or the admin pages.
@@ -23,6 +24,9 @@ export const UserSettings = lazy(() => import('./UserSettings').then((m) => ({ d
  */
 class LoadErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
   state = { error: null as Error | null };
+  componentDidCatch() {
+    announcePageReady(true);
+  }
   static getDerivedStateFromError(error: Error) {
     return { error };
   }
