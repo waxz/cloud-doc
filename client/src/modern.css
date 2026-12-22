@@ -74,13 +74,11 @@
 .nav-places .nav-quick { margin-top: 0; }
 .navbar .nav-search-mode { margin-top: 4px; }
 
-/* ---- the first view of a page while the editor loads (PageOpening) ---- */
+/* ---- reading without the editor, and what shows while it loads (PageOpening, PageReader) ---- */
 .page-opening { position: relative; display: flex; flex-direction: column; min-height: 100%; }
 .page-opening > :first-child { flex: 1; }
 .page-preview { position: absolute; inset: 0; bottom: auto; z-index: 15; pointer-events: none; min-height: 100%; }
-.page-preview-head { height: 52px; }
 .page-preview:has(.page) .page { background: var(--canvas); }
-.preview-bar { display: flex; align-items: center; justify-content: space-between; }
-.preview-tools { height: 31px; }
-.preview-title { overflow-wrap: anywhere; }
-.preview-spacer { visibility: hidden; width: 117px; }
+/* the real header underneath takes over as soon as it exists */
+.page-preview .page-header { visibility: hidden; }
+.reader-spacer { visibility: hidden; width: 117px; }

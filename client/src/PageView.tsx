@@ -584,7 +584,7 @@ export function PageView({ workspaceId, workspaceName, workspaceHref, workspaceS
                   </Menu.Dropdown>
                 </Menu>
                 {canShare && (
-                  <Button size="compact-sm" variant="filled" radius="md" leftSection={<IconShare size={14} />} onClick={() => setShareOpen(true)} ml={2}>
+                  <Button size="compact-sm" variant="filled" radius="md" leftSection={<IconShare size={14} />} data-share onClick={() => setShareOpen(true)} ml={2}>
                     Share
                   </Button>
                 )}

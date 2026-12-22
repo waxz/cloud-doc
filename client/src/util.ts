@@ -103,6 +103,7 @@ export function requestFind(request: FindRequest): void {
   pendingFind = request;
   window.dispatchEvent(new CustomEvent('cloud-doc-find'));
 }
+export const hasPendingFind = (pageId: string): boolean => pendingFind?.pageId === pageId;
 export function takeFind(pageId: string): FindRequest | null {
   if (!pendingFind || pendingFind.pageId !== pageId) return null;
   const request = pendingFind;

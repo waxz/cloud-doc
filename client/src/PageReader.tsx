@@ -1,0 +1,398 @@
+// A page for reading, without the editor: title and text drawn with the editor's own class names, so the same styles
+// apply. It needs Yjs but not BlockNote. Anything it can't show faithfully (tables, images, code, equations, colours,
+// comments and highlights) or can't do (editing, commenting, the side panels) is handed to the editor: see PageOpening.
+import { ActionIcon, Breadcrumbs, Button, CloseButton, Divider, Group, SegmentedControl, Stack, Text, UnstyledButton } from '@mantine/core';
+import { useMediaQuery } from '@mantine/hooks';
+import { IconDots, IconFolder, IconHome, IconShare } from '@tabler/icons-react';
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import * as Y from 'yjs';
+import { api, atLeast, type PageInfo } from './api';
+import { writeCachedPage } from './cache';
+import { takeEarlyPage } from './early';
+import { previewData } from './previewData';
+import type { Intent } from './readerIntent';
+import { loadReadingSettings } from './readingSettings';
+import { href, navigate } from './route';
+import { pollWhenVisible, timeAgo } from './util';
+
+const TAGS: Record<string, 'p' | 'blockquote'> = { paragraph: 'p', bulletListItem: 'p', numberedListItem: 'p', checkListItem: 'p', quote: 'blockquote' };
+
+class Unsupported extends Error {}
+
+type Delta = { insert: unknown; attributes?: Record<string, any> }[];
+
+interface Drawn {
+  nodes: ReactNode[];
+  headings: { id: string; level: number; text: string }[];
+  /** Nothing was left out or simplified, so this can stand as the page. */
+  complete: boolean;
+  stopped: boolean;
+}
+
+function Link({ to, children }: { to: string; children: ReactNode }) {
+  let url: URL | null = null;
+  try {
+    url = new URL(to, window.location.origin);
+  } catch {
+    /* not a URL */
+  }
+  if (!url || !/^(https?:|mailto:)$/.test(url.protocol)) return <a>{children}</a>;
+  const internal = url.origin === window.location.origin;
+  return (
+    <a
+      href={url.href}
+      {...(internal ? {} : { target: '_blank', rel: 'noopener noreferrer nofollow' })}
+      onClick={(e) => {
+        if (!internal || e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0 || url.pathname.startsWith('/api/')) return;
+        e.preventDefault();
+        navigate(url.pathname + url.search);
+      }}
+    >
+      {children}
+    </a>
+  );
+}
+
+function inline(node: Y.XmlElement, out: Drawn): ReactNode[] {
+  return node.toArray().flatMap((child, i) => {
+    if (child instanceof Y.XmlElement) {
+      if (child.nodeName === 'hardBreak') return [<br key={i} />];
+      throw new Unsupported();
+    }
+    return ((child as Y.XmlText).toDelta() as Delta).map((op, j) => {
+      if (typeof op.insert !== 'string') throw new Unsupported();
+      if (op.insert.includes('[./')) out.complete = false; // the editor turns these into citations
+      let node: ReactNode = op.insert;
+      let link = '';
+      for (const [mark, value] of Object.entries(op.attributes ?? {})) {
+        if (mark === 'code') node = <code>{node}</code>;
+        else if (mark === 'bold') node = <strong>{node}</strong>;
+        else if (mark === 'italic') node = <em>{node}</em>;
+        else if (mark === 'underline') node = <u>{node}</u>;
+        else if (mark === 'strike') node = <s>{node}</s>;
+        else if (mark === 'link') link = String((value as { href?: unknown })?.href ?? '');
+        else out.complete = false; // colours and anything newer
+      }
+      if (link) node = <Link to={link}>{node}</Link>;
+      return <span key={`${i}-${j}`}>{node}</span>;
+    });
+  });
+}
+
+const plainText = (node: Y.XmlElement) =>
+  node.toArray().map((c) => (c instanceof Y.XmlText ? (c.toDelta() as Delta).map((op) => (typeof op.insert === 'string' ? op.insert : '')).join('') : '')).join('');
+
+const coloured = (attrs: Record<string, any>) => ['textColor', 'backgroundColor'].some((k) => attrs[k] && attrs[k] !== 'default');
+
+function blocks(group: Y.XmlElement, out: Drawn): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  let number = 0;
+  for (const container of group.toArray()) {
+    if (out.stopped) break;
+    try {
+      if (!(container instanceof Y.XmlElement) || container.nodeName !== 'blockContainer') throw new Unsupported();
+      const [content, children] = container.toArray() as Y.XmlElement[];
+      if (!content) continue;
+      const type = content.nodeName;
+      const attrs = content.getAttributes() as Record<string, any>;
+      const id = String(container.getAttribute('id') ?? nodes.length);
+      if (coloured(attrs) || coloured(container.getAttributes())) out.complete = false;
+      number = type === 'numberedListItem' ? (number ? number + 1 : Number(attrs.start) || 1) : 0;
+      let body: ReactNode;
+      if (type === 'divider') body = <hr />;
+      else if (type === 'codeBlock') {
+        out.complete = false; // the editor colours it and adds a copy button
+        body = <pre><code className="bn-inline-content">{inline(content, out)}</code></pre>;
+      } else {
+        const Tag = type === 'heading' ? (`h${Math.min(6, Number(attrs.level) || 1)}` as 'h1') : TAGS[type];
+        if (!Tag || (type === 'heading' && attrs.isToggleable)) throw new Unsupported();
+        body = <Tag className="bn-inline-content">{inline(content, out)}</Tag>;
+        const text = type === 'heading' ? plainText(content).trim() : '';
+        if (text) out.headings.push({ id, level: Number(attrs.level) || 1, text });
+      }
+      const nested = children ? blocks(children, out) : [];
+      nodes.push(
+        <div className="bn-block-outer" data-id={id} key={id}>
+          <div className="bn-block" data-id={id}>
+            <div
+              className="bn-block-content"
+              data-content-type={type}
+              data-level={type === 'heading' ? attrs.level : undefined}
+              data-index={number || undefined}
+              data-text-alignment={attrs.textAlignment && attrs.textAlignment !== 'left' ? attrs.textAlignment : undefined}
+            >
+              {type === 'checkListItem' && <div><input type="checkbox" checked={attrs.checked === true || attrs.checked === 'true'} disabled readOnly /></div>}
+              {body}
+            </div>
+            {nested.length > 0 && <div className="bn-block-group">{nested}</div>}
+          </div>
+        </div>
+      );
+    } catch (e) {
+      if (!(e instanceof Unsupported)) throw e;
+      out.stopped = true;
+      out.complete = false;
+    }
+  }
+  return nodes;
+}
+
+function draw(snapshot: Uint8Array) {
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, snapshot);
+  const meta = doc.getMap<string>('meta');
+  const fragment = doc.getXmlFragment('document-store');
+  const out: Drawn = { nodes: [], headings: [], complete: true, stopped: false };
+  const root = fragment.get(0);
+  if (root instanceof Y.XmlElement) out.nodes = blocks(root, out);
+  const words = fragment.toString().replace(/<[^>]+>/g, ' ').trim().split(/\s+/).filter(Boolean).length;
+  const page = { ...out, title: meta.get('title') ?? '', icon: meta.get('icon') ?? '', layout: meta.get('layout') ?? '', words };
+  doc.destroy();
+  return page;
+}
+
+const fitHeight = (el: HTMLTextAreaElement | null) => {
+  if (!el) return;
+  el.style.height = 'auto';
+  el.style.height = `${el.scrollHeight}px`;
+};
+
+export interface ReaderProps {
+  pageId: string;
+  /** The page's last change as the sidebar knows it: a newer one is fetched. */
+  updatedAt?: number;
+  dark: boolean;
+  workspaceName: string;
+  workspaceHref: string;
+  projectHref: (projectId: string) => string;
+  onOpenProject: (projectId: string) => void;
+  leading: ReactNode;
+  trailing: ReactNode;
+}
+
+export function PageReader({ pageId, updatedAt, dark, workspaceName, workspaceHref, projectHref, onOpenProject, leading, trailing, interactive, onNeedEditor }: ReaderProps & {
+  /** False once the editor has been asked for: this is then only what shows until it arrives. */
+  interactive: boolean;
+  onNeedEditor: (intent?: Intent) => void;
+}) {
+  const phone = useMediaQuery('(max-width: 48em)');
+  const [info, setInfo] = useState<PageInfo | null>(null);
+  const [page, setPage] = useState<ReturnType<typeof draw> | null>(null);
+  const [outline, setOutline] = useState(true);
+  const needEditor = useRef(onNeedEditor);
+  needEditor.current = onNeedEditor;
+
+  // Loads what there is to read, and again every minute while the tab is visible (or when the sidebar hears of a change).
+  const version = useRef(0);
+  useEffect(() => {
+    if (!interactive) return;
+    let alive = true;
+    const load = async (first: boolean) => {
+      const nextInfo = await ((first && takeEarlyPage(pageId)) || api.page(pageId));
+      if (!alive) return;
+      if (nextInfo.linkTarget) return needEditor.current();
+      setInfo(nextInfo);
+      const changed = nextInfo.page.updated_at ?? 0;
+      if (first || changed !== version.current) {
+        const data = await previewData(pageId);
+        const fresh = data && data.updatedAt === changed ? data.snapshot : await api.pageSnapshot(pageId, changed || undefined);
+        if (!alive) return;
+        const drawn = draw(fresh);
+        version.current = changed;
+        setPage(drawn);
+        if (changed) void writeCachedPage(pageId, { updatedAt: changed, info: nextInfo, snapshot: fresh });
+        if (!drawn.complete) return needEditor.current();
+      }
+      // Comments and highlights are the editor's to show.
+      const comments = await api.comments(pageId);
+      if (alive && comments.length) needEditor.current();
+    };
+    // Whatever goes wrong, the editor's page screen knows how to say so.
+    load(true).catch(() => alive && needEditor.current());
+    const stop = pollWhenVisible(() => void load(false).catch(() => {}), 60_000, 15_000);
+    return () => {
+      alive = false;
+      stop();
+    };
+  }, [pageId, updatedAt, interactive]);
+
+  // Something first drawn from this browser's copy, before the server has answered.
+  useEffect(() => {
+    let alive = true;
+    previewData(pageId).then((data) => {
+      if (!alive || !data) return;
+      try {
+        const drawn = draw(data.snapshot);
+        setPage((current) => current ?? drawn);
+      } catch {
+        /* the editor shows the page instead */
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [pageId]);
+
+  // Selecting text to comment on or highlight needs the editor; the selection is handed over to it.
+  const canComment = !!info && atLeast(info.role, 'commenter');
+  useEffect(() => {
+    if (!interactive || !canComment) return;
+    let timer = 0;
+    const check = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const selection = window.getSelection();
+        if (!selection?.rangeCount || !selection.toString().trim()) return;
+        const range = selection.getRangeAt(0);
+        const point = (node: Node, offset: number) => {
+          const content = (node instanceof Element ? node : node.parentElement)?.closest('.page-reader .bn-block-content');
+          const id = content?.closest('[data-id]')?.getAttribute('data-id');
+          if (!content || !id) return null;
+          const before = document.createRange();
+          before.selectNodeContents(content);
+          before.setEnd(node, offset);
+          return { id, offset: before.toString().length };
+        };
+        const start = point(range.startContainer, range.startOffset);
+        const end = point(range.endContainer, range.endOffset);
+        if (start && end) needEditor.current({ type: 'select', start, end });
+      }, 600);
+    };
+    document.addEventListener('selectionchange', check);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('selectionchange', check);
+    };
+  }, [interactive, canComment]);
+
+  if (!page) return <div className="page-main"><div className="page-loading page-loading-static" role="status">Opening page…</div></div>;
+
+  const settings = loadReadingSettings();
+  const font = settings.fontFamily === 'auto' ? '' : ` is-font-${settings.fontFamily}`;
+  const open = (selector: string) => onNeedEditor({ type: 'click', selector });
+  const changed = info?.page.updated_at ?? updatedAt;
+  const top = Math.min(3, ...page.headings.map((h) => h.level));
+  const crumb = (key: string, to: string, label: string, icon: ReactNode, onClick?: () => void) => (
+    <a
+      key={key}
+      href={to}
+      className={`crumb crumb-root crumb-${key}`}
+      title={label}
+      onClick={(e) => {
+        e.preventDefault();
+        onClick?.();
+        navigate(to);
+      }}
+    >
+      <span className="crumb-root-icon" aria-hidden="true">{icon}</span>
+      <span className="crumb-root-label">{label}</span>
+    </a>
+  );
+
+  return (
+    <>
+      <div className="page-main">
+        <Group justify="space-between" className="page-header" wrap="nowrap" gap="xs">
+          <Group gap={6} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
+            {leading}
+            <Breadcrumbs separator={<span className="crumb-sep" aria-hidden="true">/</span>} className="crumbs" separatorMargin={4}>
+              {[
+                crumb('workspace', workspaceHref, workspaceName, <IconHome size={13} stroke={1.9} />),
+                ...(info?.project ? [crumb('project', projectHref(info.project.id) ?? href.workspace(info.project.workspace_id), info.project.name, <IconFolder size={13} stroke={1.9} />, () => onOpenProject(info.project!.id))] : []),
+                <span key="title" className="crumb current">{page.title || 'Untitled'}</span>,
+              ]}
+            </Breadcrumbs>
+          </Group>
+          <Group gap={5} wrap="nowrap" style={{ flex: 'none' }}>
+            {trailing}
+            <ActionIcon variant="default" size={phone ? 'lg' : 'md'} aria-label={phone ? 'Page actions' : 'Page options'} onClick={() => open('[aria-label="Page options"], [aria-label="Page actions"]')}>
+              <IconDots size={phone ? 18 : 17} />
+            </ActionIcon>
+            {!phone && info && atLeast(info.role, 'editor') && (
+              <Button size="compact-sm" radius="md" ml={2} leftSection={<IconShare size={14} />} onClick={() => open('.page-header [data-share]')}>
+                Share
+              </Button>
+            )}
+          </Group>
+        </Group>
+        <div
+          className={`page is-reading${page.layout === 'article' ? ' is-article' : ''}${font}`}
+          style={{ '--article-font-size': `${settings.fontSize}px`, '--article-line-height': settings.lineHeight } as CSSProperties}
+        >
+          <Group justify="space-between" className="page-bar" wrap="nowrap">
+            <span className={`live-pill ${interactive ? 'is-reading' : 'is-connecting'}`}>
+              <span className="live-dot" aria-hidden="true" />
+              <span className="live-pill-text">{interactive ? 'Reading' : 'Opening editor…'}</span>
+            </span>
+            <Group gap="xs" wrap="nowrap" className="page-bar-tools">
+              {info && atLeast(info.role, 'editor') && (
+                <SegmentedControl
+                  size="xs"
+                  value="read"
+                  onChange={(mode) => open(`.page-bar input[value="${mode}"]`)}
+                  data={[
+                    { value: 'edit', label: 'Edit' },
+                    { value: 'markdown', label: 'Markdown' },
+                    { value: 'read', label: 'Read' },
+                  ]}
+                />
+              )}
+            </Group>
+          </Group>
+          <div className="title-row">
+            {page.icon && <span className="page-icon">{page.icon}</span>}
+            {/* the editor's own title box, read-only, so it looks and wraps the same */}
+            <textarea className="title" placeholder="Untitled" rows={1} readOnly aria-label="Page title" value={page.title} ref={fitHeight} />
+          </div>
+          <div className="page-story-bar">
+            <div className="page-story-meta">
+              {!!changed && <time className="page-updated" dateTime={new Date(changed).toISOString()}>Updated {timeAgo(changed)}</time>}
+              {page.words >= 30 && (
+                <>
+                  {!!changed && <span aria-hidden="true">·</span>}
+                  <span>{Math.max(1, Math.round(page.words / 220))} min read</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{page.words.toLocaleString()} words</span>
+                </>
+              )}
+            </div>
+            {/* room for the editor's highlight switch, so the text doesn't move when it takes over */}
+            <div className="page-story-actions"><span className="story-bar-btn reader-spacer" /></div>
+          </div>
+          <div className="bn-root bn-container bn-mantine" data-color-scheme={dark ? 'dark' : 'light'} data-mantine-color-scheme={dark ? 'dark' : 'light'}>
+            <div className="bn-editor bn-default-styles">
+              <div className="bn-block-group">{page.nodes}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div className="right-col" />
+      {outline && !phone && interactive && (
+        <aside className="outline-float" aria-label="Outline">
+          <Group justify="space-between" mb={6}>
+            <Text fw={650} size="sm">Outline</Text>
+            <CloseButton size="md" onClick={() => setOutline(false)} aria-label="Close outline" />
+          </Group>
+          <Stack gap={2}>
+            {page.headings.length === 0 && <Text size="sm" c="dimmed" py={4}>No headings yet.</Text>}
+            {page.headings.map((h) => (
+              <UnstyledButton
+                key={h.id}
+                className="outline-item"
+                style={{ paddingLeft: 8 + Math.max(0, Math.min(h.level, 3) - top) * 14 }}
+                onClick={() => document.querySelector(`.page [data-id="${CSS.escape(h.id)}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' })}
+              >
+                {h.text}
+              </UnstyledButton>
+            ))}
+            <Divider my={6} />
+            <Group justify="space-between" px={4}>
+              <Text size="xs" c="dimmed">{page.words.toLocaleString()} words</Text>
+              {page.words > 0 && <Text size="xs" c="dimmed">~{Math.max(1, Math.round(page.words / 220))} min read</Text>}
+            </Group>
+          </Stack>
+        </aside>
+      )}
+    </>
+  );
+}

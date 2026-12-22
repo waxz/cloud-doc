@@ -11,7 +11,8 @@ export function startPageEarly() {
   const id = /^\/w\/[^/]+\/p\/([^/]+)\/?$/.exec(window.location.pathname)?.[1];
   if (!id) return;
   // A failure here is reported by whoever asks for the same thing next.
-  loadPageView().catch(() => {});
+  // The editor's code is only fetched now for a link to a comment; otherwise PageReader decides whether it is needed.
+  if (new URLSearchParams(window.location.search).has('comment')) loadPageView().catch(() => {});
   loadPreview().catch(() => {});
   void previewData(id);
   const page = api.page(id);

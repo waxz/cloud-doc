@@ -313,9 +313,8 @@ const errors = [];
   await shot(bob, 'ui-workspace-overview');
   await treeRow(bob, 'Roadmap').click();
   await editorHas(bob, 'Ship the beta in March.');
-  // bob's first page: its text preview shows until the editor has it, then goes
-  await bob.locator('.page-preview').waitFor({ state: 'detached', timeout: 15000 });
-  assert.equal(await bob.locator('.title').evaluate((el) => el.readOnly), true, 'opened existing page defaults to Read mode');
+  // (in the light reader or in the editor, whichever the page needs: the mode switch says Read in both)
+  assert.equal(await bob.locator('.page-bar input[value="read"]').first().isChecked(), true, 'opened existing page defaults to Read mode');
   await bob.locator('.outline-float').waitFor({ timeout: 5000 });
   await bob.locator('.page-header .crumb-workspace').waitFor({ state: 'visible', timeout: 5000 });
   await bob.locator('.page-header .crumb-project', { hasText: 'General' }).waitFor({ state: 'visible', timeout: 5000 });
@@ -727,6 +726,10 @@ const errors = [];
   const broken = await alice.context().newPage();
   await broken.route('**/assets/PageView-*.js', (r) => r.abort());
   await broken.goto(alice.url());
+  // a page the light reader can show still reads; the message comes when the editor is asked for
+  const options = broken.locator('.page-reader [aria-label="Page options"]');
+  await Promise.race([options.waitFor(), broken.getByText("This page couldn't be shown").waitFor()]);
+  if (await options.count()) await options.click();
   await broken.getByText("This page couldn't be shown").waitFor({ timeout: 15000 });
   await broken.getByRole('button', { name: 'Reload' }).waitFor();
   await broken.close();

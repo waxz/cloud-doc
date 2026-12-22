@@ -882,7 +882,20 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
             key={pageId}
             pageId={pageId}
             updatedAt={Object.values(pages).flat().find((p) => p.id === pageId)?.updated_at}
-            className={workspace.style?.font ? `ws-font-${workspace.style.font}` : ''}
+            direct={!!commentId || pendingUpload?.pageId === pageId}
+            workspaceName={workspace.displayName ?? workspace.name}
+            workspaceHref={href.workspace(wid)}
+            projectHref={(pid) => href.workspaceProject(wid, pid)}
+            onOpenProject={ensureProjectOpen}
+            leading={burger}
+            trailing={pageTrailing}
+            className={[
+              localStorage.getItem('cloud-doc-wide') === '1' ? 'is-wide' : '',
+              localStorage.getItem('cloud-doc-hide-annotations') === '1' ? 'hide-annotations' : '',
+              workspace.style?.background && workspace.style.background !== 'default' ? `ws-bg-${workspace.style.background}` : '',
+              workspace.style?.margin && workspace.style.margin !== 'medium' ? `ws-margin-${workspace.style.margin}` : '',
+              workspace.style?.font ? `ws-font-${workspace.style.font}` : '',
+            ].filter(Boolean).join(' ')}
           >
           <Loading>
           <PageView
