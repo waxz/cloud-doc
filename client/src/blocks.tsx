@@ -2,8 +2,7 @@ import { BlockNoteSchema, createCodeBlockSpec, defaultBlockSpecs, defaultInlineC
 import { CODE_LANGUAGES, resolveCodeLanguage } from './codeHighlight';
 import { createReactBlockSpec, createReactInlineContentSpec, ResizableFileBlockWrapper } from '@blocknote/react';
 import { IconArrowAutofitHeight, IconArrowAutofitWidth, IconChevronDown, IconChevronUp, IconCloudDownload, IconDownload, IconExternalLink, IconFile, IconFileTypePdf, IconLink, IconPhoto, IconScissors, IconTrash, IconWorld, IconX, IconZoomIn, IconZoomOut } from '@tabler/icons-react';
-import katex from 'katex';
-import 'katex/dist/katex.min.css';
+import { Tex } from './tex';
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { api, type Comment } from './api';
@@ -2054,12 +2053,6 @@ export const latexBlock = createReactBlockSpec(
   {
     render: (props) => {
       const source = props.block.props.source;
-      let html = '';
-      try {
-        html = katex.renderToString(source || '\\text{Enter LaTeX}', { displayMode: true, throwOnError: false, maxExpand: 1000, maxSize: 500 });
-      } catch {
-        html = `<code>${source.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char] ?? char))}</code>`;
-      }
       return (
         <div className="latex-block">
           {props.editor.isEditable ? (
@@ -2070,7 +2063,7 @@ export const latexBlock = createReactBlockSpec(
               onChange={(event) => props.editor.updateBlock(props.block, { props: { source: event.currentTarget.value } })}
             />
           ) : null}
-          <div className="latex-preview" dangerouslySetInnerHTML={{ __html: html }} />
+          <div className="latex-preview"><Tex source={source || '\\text{Enter LaTeX}'} display /></div>
         </div>
       );
     },
@@ -2096,12 +2089,6 @@ export const latexInline = createReactInlineContentSpec(
           /* editor view may not be mounted yet */
         }
       }, []);
-      let html = '';
-      try {
-        html = katex.renderToString(source || '\\text{LaTeX}', { displayMode: false, throwOnError: false, maxExpand: 1000, maxSize: 500 });
-      } catch {
-        html = `<code>${source.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char] ?? char))}</code>`;
-      }
       return (
         <span className="latex-inline">
           {editor.isEditable ? (
@@ -2121,7 +2108,7 @@ export const latexInline = createReactInlineContentSpec(
               onChange={(event) => updateInlineContent({ type: 'latex-inline', props: { source: event.currentTarget.value } })}
             />
           ) : null}
-          <span dangerouslySetInnerHTML={{ __html: html }} />
+          <Tex source={source || '\\text{LaTeX}'} />
         </span>
       );
     },

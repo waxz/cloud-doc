@@ -8,6 +8,7 @@ import './themes.css';
 import { MantineProvider, createTheme, type MantineColorsTuple } from '@mantine/core';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import { startPageEarly } from './early';
 import { watchBrowserErrors } from './errorLog';
 import { restoreTheme } from './themes';
 import { syncVisualViewport } from './viewport';
@@ -15,6 +16,7 @@ import { syncVisualViewport } from './viewport';
 syncVisualViewport();
 watchBrowserErrors();
 restoreTheme();
+startPageEarly();
 
 const UI_FONT = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
 

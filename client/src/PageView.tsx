@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState, useRef, useMemo } from 'react';
 import { api, ApiError, atLeast, type FileInfo, type PageInfo, type User, type WorkspaceStyle } from './api';
 import { isHtmlComment } from './blocks';
 import { readCachedPage, writeCachedPage } from './cache';
+import { takeEarlyPage } from './early';
 import { CommentsPanel } from './CommentsPanel';
 import { type Editor, PageEditor, type Person } from './Editor';
 import { FilesPanel, insertFile, uploadInto } from './FilesPanel';
@@ -209,7 +210,7 @@ export function PageView({ workspaceId, workspaceName, workspaceHref, workspaceS
       setInfo((cur) => cur ?? cached.info!);
       setTitle((cur) => cur || cached.info!.page.title);
     });
-    api.page(pageId).then(
+    (takeEarlyPage(pageId) ?? api.page(pageId)).then(
       (data) => {
         if (cancelled) return;
         if (data.linkTarget) {

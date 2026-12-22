@@ -1,9 +1,11 @@
 import { Component, lazy, type ReactNode, Suspense, useRef } from 'react';
 import { Button, Loader, Stack, Text } from '@mantine/core';
 
+import { loadPageView } from './pageCode';
+
 // Heavy screens load when first needed, so signing in and the sidebar don't wait for the
 // editor, the PDF viewer or the admin pages.
-export const PageView = lazy(() => import('./PageView').then((m) => ({ default: m.PageView })));
+export const PageView = lazy(() => loadPageView().then((m) => ({ default: m.PageView })));
 export const AdminPanel = lazy(() => import('./AdminPanel').then((m) => ({ default: m.AdminPanel })));
 export const WorkspaceSettings = lazy(() => import('./Settings').then((m) => ({ default: m.WorkspaceSettings })));
 export const ProjectSettings = lazy(() => import('./Settings').then((m) => ({ default: m.ProjectSettings })));
