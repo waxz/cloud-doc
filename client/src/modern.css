@@ -41,7 +41,6 @@
 .nav-head .mantine-ActionIcon-root[data-variant='default']:hover,
 .outline-float .mantine-CloseButton-root:hover,
 .page-header .mantine-Burger-root:hover { background: var(--hover); border-color: transparent; color: var(--ink-heading); }
-.header-panel-group { background: transparent !important; border-color: transparent !important; box-shadow: none !important; }
 .mantine-Button-root[data-variant='default'] { box-shadow: none; }
 
 /* the page */

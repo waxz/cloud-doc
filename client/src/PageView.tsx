@@ -1,6 +1,7 @@
 import { ActionIcon, Breadcrumbs, Button, CloseButton, Drawer, Group, Loader, Menu, Text, Tooltip } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { IconArrowsHorizontal, IconArrowsMinimize, IconDots, IconEye, IconEyeOff, IconFolder, IconHistory, IconHome, IconListDetails, IconHighlight, IconMessages, IconPaperclip, IconShare, IconStar, IconStarFilled } from '@tabler/icons-react';
+import { IconArrowsHorizontal, IconArrowsMinimize, IconDots, IconEye, IconEyeOff, IconFolder, IconHistory, IconHome, IconListDetails, IconHighlight, IconMessages, IconPaperclip, IconShare, IconStar, IconStarFilled, IconCheck,
+} from '@tabler/icons-react';
 import { useCallback, useEffect, useState, useRef, useMemo } from 'react';
 import { api, ApiError, atLeast, type FileInfo, type PageInfo, type User, type WorkspaceStyle } from './api';
 import { isHtmlComment } from './blocks';
@@ -566,6 +567,14 @@ export function PageView({ workspaceId, workspaceName, workspaceHref, workspaceS
                     </ActionIcon>
                   </Menu.Target>
                   <Menu.Dropdown>
+                    {panels
+                      .filter((p) => p.show)
+                      .map((p) => (
+                        <Menu.Item key={p.key} leftSection={p.icon} rightSection={panel === p.key ? <IconCheck size={14} /> : null} onClick={() => toggle(p.key)}>
+                          {PANEL_TITLE[p.key]}
+                        </Menu.Item>
+                      ))}
+                    <Menu.Divider />
                     {me && <Menu.Item leftSection={starred ? <IconStarFilled size={16} /> : <IconStar size={16} />} onClick={() => toggleFavorite(pageId)}>{starred ? 'Remove from favorites' : 'Add to favorites'}</Menu.Item>}
                     <Menu.Item leftSection={wide ? <IconArrowsMinimize size={16} /> : <IconArrowsHorizontal size={16} />} onClick={toggleWide}>{wide ? 'Reading width' : 'Full width'}</Menu.Item>
                     <Menu.Divider />
@@ -573,25 +582,6 @@ export function PageView({ workspaceId, workspaceName, workspaceHref, workspaceS
                     {exportItems}
                   </Menu.Dropdown>
                 </Menu>
-                <div className="header-panel-group" role="group" aria-label="Page panels">
-                  {panels
-                    .filter((p) => p.show)
-                    .map((p) => (
-                      <Tooltip key={p.key} label={PANEL_TITLE[p.key]}>
-                        <ActionIcon
-                          className="header-panel-btn"
-                          variant={panel === p.key ? 'light' : 'subtle'}
-                          color={panel === p.key ? undefined : 'gray'}
-                          size="sm"
-                          onClick={() => toggle(p.key)}
-                          aria-label={PANEL_TITLE[p.key]}
-                          aria-pressed={panel === p.key}
-                        >
-                          {p.icon}
-                        </ActionIcon>
-                      </Tooltip>
-                    ))}
-                </div>
                 {canShare && (
                   <Button size="compact-sm" variant="filled" radius="md" leftSection={<IconShare size={14} />} onClick={() => setShareOpen(true)} ml={2}>
                     Share

@@ -1073,6 +1073,17 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
   }, [editor]);
 
   const editable = synced && canEdit && viewMode === 'edit' && (!oversize || !!canAdmin);
+  // "Last updated": the saved time, moved on by edits made here since the page was opened.
+  const [editedAt, setEditedAt] = useState(0);
+  useEffect(() => {
+    const onUpdate = (_update: Uint8Array, _origin: unknown, _doc: unknown, transaction: { local: boolean }) => {
+      if (transaction.local && synced) setEditedAt((at) => (Date.now() - at > 30_000 ? Date.now() : at));
+    };
+    doc.on('update', onUpdate);
+    return () => doc.off('update', onUpdate);
+  }, [doc, synced]);
+  const updatedAt = Math.max(knownUpdatedAt ?? 0, editedAt);
+
   const readStats = useMemo(() => {
     if (editable || !synced) return null;
     const plain = doc.getXmlFragment('document-store').toString().replace(/<[^>]+>/g, ' ').trim();
@@ -2652,13 +2663,19 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
           }}
         />
       </div>
-      {(readStats || highlightComments.some((c) => c.id === c.thread_id)) && (() => {
+      {(updatedAt > 0 || readStats || highlightComments.some((c) => c.id === c.thread_id)) && (() => {
         const threadCount = new Set(highlightComments.map((c) => c.thread_id)).size;
         return (
           <div className="page-story-bar">
             <div className="page-story-meta">
+              {updatedAt > 0 && (
+                <time className="page-updated" dateTime={new Date(updatedAt).toISOString()} title={new Date(updatedAt).toLocaleString()}>
+                  Updated {timeAgo(updatedAt)}
+                </time>
+              )}
               {readStats && (
                 <>
+                  {updatedAt > 0 && <span aria-hidden="true">·</span>}
                   <span>{readStats.minutes} min read</span>
                   <span aria-hidden="true">·</span>
                   <span>{readStats.words.toLocaleString()} words</span>

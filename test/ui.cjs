@@ -31,6 +31,10 @@ const errors = [];
   };
   const shot = (p, name) => p.screenshot({ path: `${SHOTS}/${name}.png` });
   const btn = (p, name) => p.getByRole('button', { name, exact: true });
+  const openPanel = async (p, name) => {
+    await p.getByRole('button', { name: 'Page options', exact: true }).click();
+    await p.getByRole('menuitem', { name, exact: true }).click();
+  };
   const headingSize = (p, withAttr = true) => p.evaluate((hasAttr) => {
     const block = document.createElement('div');
     block.className = 'bn-block-outer';
@@ -331,7 +335,7 @@ const errors = [];
   await panel.locator('.composer').getByRole('button', { name: 'Add emoji' }).click();
   await bob.locator('.emoji', { hasText: '🤔' }).click();
   await submitTwice(bob, panel.getByRole('button', { name: 'Save note', exact: true }));
-  await alice.getByRole('button', { name: 'Highlights', exact: true }).click();
+  await openPanel(alice, 'Highlights');
   await alice.getByText('Is March realistic?').waitFor({ timeout: 8000 });
   await alice.locator('.dthread-actions').getByRole('button', { name: 'Reply', exact: true }).first().click();
   await alice.locator('.thread-composer .bn-editor').click();
@@ -345,7 +349,7 @@ const errors = [];
   await alice.getByRole('button', { name: /Resolved · 1/ }).click();
   await alice.getByText(/Resolved by/).waitFor();
   // and a page-level discussion
-  await alice.getByRole('button', { name: 'Discussion', exact: true }).click();
+  await openPanel(alice, 'Discussion');
   await alice.locator('.composer .comment-editor .bn-editor').click();
   await alice.keyboard.type('Kickoff #plan with https://example.com ');
   await alice.locator('.side-panel .composer').getByRole('button', { name: 'Add emoji' }).click();
@@ -367,7 +371,7 @@ const errors = [];
   console.log('✓ comments: highlight from the toolbar, live reply, resolve, discussion with tag and link');
 
   // --- history in Alice's storage ---
-  await alice.getByRole('button', { name: 'History' }).click();
+  await openPanel(alice, 'History');
   await btn(alice, 'Save a version now').click();
   await alice.locator('.version').first().waitFor();
   await alice.click('.bn-editor p >> nth=0', { position: { x: 4, y: 8 } }); // not on the highlighted word, which would open its comment
@@ -383,7 +387,7 @@ const errors = [];
   console.log('✓ history: save, preview, restore reaches other editors');
 
   // --- files panel ---
-  await alice.getByRole('button', { name: 'Files', exact: true }).click();
+  await openPanel(alice, 'Files');
   await alice.locator('.side-panel').getByText('diagram.png').waitFor();
   await alice.locator('.side-panel').getByText('checklist.pdf').waitFor();
   // the workspace's Files window lists them too, with where they are used
@@ -452,7 +456,10 @@ const errors = [];
   assert.equal(await visitor.getAttribute('.bn-editor', 'contenteditable'), 'false', 'visitor is read-only');
   assert.equal(guestSockets, 0, 'a guest opens no live connection');
   assert.equal(await btn(visitor, 'Share').count(), 0);
-  assert.equal(await visitor.getByRole('button', { name: 'History' }).count(), 0, 'no history through a link');
+  await visitor.getByRole('button', { name: 'Page options' }).click();
+  await visitor.getByRole('menuitem', { name: 'Outline' }).waitFor();
+  assert.equal(await visitor.getByRole('menuitem', { name: 'History' }).count(), 0, 'no history through a link');
+  await visitor.keyboard.press('Escape');
   console.log('✓ private project hidden; public link is read-only');
 
   // --- explorer: fold a project, search titles, workspace buttons on top, dark mode in the page header ---
@@ -683,7 +690,7 @@ const errors = [];
     await page.getByRole('button', { name: 'Close outline' }).click();
     await page.locator('.outline-float').waitFor({ state: 'detached' });
     assert.equal(await width(), before, `${who}: closing the outline leaves the page exactly where it was`);
-    await page.getByRole('button', { name: 'Outline', exact: true }).click();
+    await openPanel(page, 'Outline');
     await page.locator('.outline-float').waitFor();
     await page.waitForTimeout(300);
     assert.equal(await width(), before, `${who}: opening the outline leaves the page exactly where it was`);
@@ -693,7 +700,7 @@ const errors = [];
   console.log('✓ outline: default open floating card on desktop; the page width never changes');
 
   // --- history: what it takes up, and a way to clear it ---
-  await alice.getByRole('button', { name: 'History', exact: true }).click();
+  await openPanel(alice, 'History');
   await alice.getByText("This page's history").waitFor();
   await btn(alice, 'Save a version now').click();
   await alice.getByText(/1 version \(/).waitFor();
@@ -951,7 +958,7 @@ const errors = [];
   await submitTwice(alice, btn(alice, 'Save note'));
   await alice.getByText('Shared note: verify the subgroup analysis. #methods', { exact: true }).waitFor();
   await bob.goto(alice.url());
-  await bob.getByRole('button', { name: 'Highlights', exact: true }).click();
+  await openPanel(bob, 'Highlights');
   await bob.locator('.side-panel').getByText('Shared note: verify the subgroup analysis. #methods', { exact: true }).waitFor();
   console.log('✓ research paper: selected text becomes an anchored shared note visible to a collaborator');
 
@@ -989,11 +996,12 @@ const errors = [];
   await newPage(alice, 'General');
   await alice.locator('.bn-editor').waitFor();
   await alice.fill('.title', 'Cited Companion');
+  await alice.locator('.page-updated').waitFor();
   await alice.locator('.bn-editor').click();
   await alice.keyboard.type('Reference [./Roadmap');
   await alice.getByText('[./Roadmap.md]').first().click();
   await alice.locator('.bn-editor a[href*="/p/"]', { hasText: '[./Roadmap.md]' }).waitFor();
-  await btn(alice, 'Highlights').click();
+  await openPanel(alice, 'Highlights');
   await alice.locator('.side-panel-resizer').waitFor();
   const resizerBox = await alice.locator('.side-panel-resizer').boundingBox();
   await alice.mouse.move(resizerBox.x + resizerBox.width / 2, resizerBox.y + 80);
@@ -1002,7 +1010,7 @@ const errors = [];
   await alice.mouse.up();
   const cachedWidth = await alice.evaluate(() => Number(localStorage.getItem('cloud-doc-side-panel-width')));
   assert.ok(cachedWidth > 400, `side panel width is cached after dragging (${cachedWidth})`);
-  await btn(alice, 'Highlights').click();
+  await openPanel(alice, 'Highlights');
   console.log('✓ [./note.md] citations work in editor and resizable side panel width persists');
 
   // a second workspace, made from the workspace menu: lands in it, with no error about it not existing
@@ -1223,7 +1231,7 @@ const errors = [];
     }
 
     // 2. Remote URL download via Files panel "From URL"
-    await alice.getByRole('button', { name: 'Files', exact: true }).click();
+    await openPanel(alice, 'Files');
     await alice.getByRole('button', { name: 'From URL' }).click();
     await alice.getByLabel('Remote file URL').fill(`http://127.0.0.1:${remotePort}/remote-diagram.png`);
     await alice.getByRole('button', { name: 'Save', exact: true }).click();

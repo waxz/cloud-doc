@@ -15,6 +15,10 @@ const OUT = new URL('../docs/screenshots/', import.meta.url).pathname;
 fs.mkdirSync(OUT, { recursive: true });
 const PASSWORD = 'correct horse battery';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const openPanel = async (p, name) => {
+  await p.getByRole('button', { name: 'Page options', exact: true }).click();
+  await p.getByRole('menuitem', { name, exact: true }).click();
+};
 
 // ---------- a tiny API client ----------
 class Client {
@@ -224,10 +228,10 @@ const benBrowser = await mkctx(); await login(benBrowser, 'ben'); await benBrows
 // ---- the shots ----
 await openPage(adaPage, 'launch');
 await adaPage.getByText('Read', { exact: true }).first().click({ force: true }); await sleep(500);
-await adaPage.getByRole('button', { name: 'Highlights', exact: true }).click(); await sleep(1500);
+await openPanel(adaPage, 'Highlights'); await sleep(1500);
 await adaPage.locator('.thread').first().click(); await sleep(1800);
 await shot(adaPage, 'highlights');
-await adaPage.getByRole('button', { name: 'Discussion', exact: true }).click(); await sleep(1200);
+await openPanel(adaPage, 'Discussion'); await sleep(1200);
 await shot(adaPage, 'discussion');
 await adaPage.getByRole('button', { name: 'Close panel' }).click(); await sleep(400);
 await adaPage.getByText('Edit', { exact: true }).first().click({ force: true }); await sleep(2500);
@@ -268,7 +272,7 @@ await adaPage.keyboard.press('Escape'); await sleep(400);
 const darkPage = await mkctx({ colorScheme: 'dark' });
 await login(darkPage, 'ada'); await openPage(darkPage, 'launch');
 await darkPage.getByText('Read', { exact: true }).first().click({ force: true }); await sleep(500);
-await darkPage.getByRole('button', { name: 'Highlights', exact: true }).click(); await sleep(1500);
+await openPanel(darkPage, 'Highlights'); await sleep(1500);
 await darkPage.locator('.thread').first().click(); await sleep(1800);
 await shot(darkPage, 'dark');
 
