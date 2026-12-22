@@ -487,6 +487,17 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
     </Tooltip>
   );
   const themeToggle = <ThemeMenu size={phone ? 'lg' : 'md'} />;
+  const currentProject = pageId ? projects.find((p) => (pages[p.id] ?? []).some((x) => x.id === pageId)) : undefined;
+  const pageTrailing = (
+    <>
+      {!phone && currentProject && atLeast(currentProject.role, 'editor') && (
+        <Button size="compact-sm" variant="default" leftSection={<IconPlus size={14} />} onClick={() => createPage(currentProject.id, null)} aria-label="New doc">
+          New doc
+        </Button>
+      )}
+      {themeToggle}
+    </>
+  );
   const burger = phone ? <Burger opened={navOpen} onClick={nav.toggle} size="sm" aria-label="Pages" /> : navHidden ? showSidebar : null;
 
   return (
@@ -566,23 +577,16 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
               </Tooltip>
             )}
           </Group>
-          <nav className="nav-quick" aria-label="Workspace">
+          <nav className="nav-quick" aria-label="Main">
+            <UnstyledButton className={`nav-quick-item${!pageId && !projectId ? ' is-current' : ''}`} onClick={() => open(null)}>
+              <IconHome size={17} stroke={1.7} />
+              <span>Home</span>
+            </UnstyledButton>
             <UnstyledButton className="nav-quick-item" onClick={() => setInboxOpen(true)} aria-label={inbox.unread ? `Inbox, ${inbox.unread} unread` : 'Inbox'}>
               <IconInbox size={17} stroke={1.7} />
               <span>Inbox</span>
               {inbox.unread > 0 && <span className="nav-badge">{inbox.unread}</span>}
             </UnstyledButton>
-            {([
-              ['Files', 'Workspace files', IconPaperclip, () => setFilesOpen(true)],
-              ['Clips', 'Bookmarks and HTML', IconBookmark, () => setClipsOpen(true)],
-              ['Graph', 'Open knowledge graph', IconAffiliate, () => setGraphOpen(true)],
-              ['Settings', 'Workspace settings', IconUsersGroup, () => setWsSettings(true)],
-            ] as const).map(([label, name, Icon, onClick]) => (
-              <UnstyledButton key={label} className="nav-quick-item" onClick={onClick} aria-label={name}>
-                <Icon size={17} stroke={1.7} />
-                <span>{label}</span>
-              </UnstyledButton>
-            ))}
           </nav>
           <TextInput
             mt={6}
@@ -700,7 +704,7 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
           ) : (
             <>
             <div className="explorer-head">
-              <span>Explorer</span>
+              <span>Projects</span>
               {projects.length > 0 && (
                 <Tooltip label={allCollapsed ? 'Expand all projects' : 'Collapse all projects'}>
                   <ActionIcon size="sm" variant="subtle" color="gray" aria-label={allCollapsed ? 'Expand all projects' : 'Collapse all projects'} onClick={() => setAllCollapsed(!allCollapsed)}>
@@ -744,7 +748,10 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
                     style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, flex: 1 }}
                   >
                     <IconChevronRight className={`project-chevron${collapsed[project.id] ? '' : ' open'}`} size={phone ? 16 : 14} />
-                    {collapsed[project.id] ? <IconFolder size={16} stroke={1.7} className="project-folder" /> : <IconFolderOpen size={16} stroke={1.7} className="project-folder" />}
+                    {(() => {
+                      const Folder = collapsed[project.id] ? IconFolder : IconFolderOpen;
+                      return <Folder size={16} stroke={1.9} className="project-folder" style={{ color: `var(--mantine-color-${colorFor(project.id)}-6)` }} />;
+                    })()}
                     <Text size="sm" fw={600} truncate="end">
                       {project.name}
                     </Text>
@@ -816,14 +823,24 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
               New project
             </Button>
           )}
-          {!titleHits && !hits && (
-            <UnstyledButton className="nav-quick-item nav-trash" onClick={() => setTrashOpen(true)} aria-label="Trash">
-              <IconTrash size={17} stroke={1.7} />
-              <span>Trash</span>
-            </UnstyledButton>
-          )}
         </AppShell.Section>
         <SidebarTasks />
+        <AppShell.Section px="xs" py={6} className="nav-places">
+          <nav className="nav-quick" aria-label="Workspace">
+            {([
+              ['Files', 'Workspace files', IconPaperclip, () => setFilesOpen(true)],
+              ['Clips', 'Bookmarks and HTML', IconBookmark, () => setClipsOpen(true)],
+              ['Graph', 'Open knowledge graph', IconAffiliate, () => setGraphOpen(true)],
+              ['Trash', 'Trash', IconTrash, () => setTrashOpen(true)],
+              ['Settings', 'Workspace settings', IconUsersGroup, () => setWsSettings(true)],
+            ] as const).map(([label, name, Icon, onClick]) => (
+              <UnstyledButton key={label} className="nav-quick-item" onClick={onClick} aria-label={name}>
+                <Icon size={17} stroke={1.7} />
+                <span>{label}</span>
+              </UnstyledButton>
+            ))}
+          </nav>
+        </AppShell.Section>
         <AppShell.Section p="xs" className="nav-footer">
           <Menu position="top-start" width={240} withinPortal>
             <Menu.Target>
@@ -879,7 +896,7 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
             me={me.user}
             dark={dark}
             leading={burger}
-            trailing={themeToggle}
+            trailing={pageTrailing}
             linkFor={linkFor}
             projectHref={(pid) => href.workspaceProject(wid, pid)}
             onOpenProject={ensureProjectOpen}

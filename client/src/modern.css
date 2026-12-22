@@ -65,3 +65,12 @@
 /* sign-in */
 .auth, .boot-screen { background-image: none; }
 .auth-card, [data-mantine-color-scheme='dark'] .auth-card { box-shadow: 0 1px 3px rgb(0 0 0 / 6%); backdrop-filter: none; }
+
+/* ---- layout after modern wiki tools: centred text, slash breadcrumbs, compact sidebar ---- */
+.page { margin-inline: auto; }
+.crumb-sep { font-size: 13px; opacity: .6; }
+.navbar { background: var(--side); }
+.nav-quick-item.is-current { background: var(--active); color: var(--ink-heading); }
+.nav-places { border-top: 1px solid var(--line); }
+.nav-places .nav-quick { margin-top: 0; }
+.navbar .nav-search-mode { margin-top: 4px; }
