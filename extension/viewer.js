@@ -4601,6 +4601,16 @@ function buildClipCard(c, { onRefresh } = {}) {
   return card;
 }
 
+/** Whether the URL points at a file on the signed-in server (not an outside site with a similar path). */
+function isOwnFileUrl(url) {
+  if (url.startsWith('/api/files/')) return true;
+  try {
+    return new URL(url).origin === new URL(session.serverUrl).origin;
+  } catch {
+    return false;
+  }
+}
+
 async function loadClips() {
   if (!clipsList) return;
   const wid = workspaceSelect.value;
@@ -4659,8 +4669,16 @@ async function loadClips() {
       clipsList.appendChild(buildClipCard(c, { onRefresh: () => void syncWorkspaceState({ source: 'clip-change' }) }));
     }
   } catch (err) {
-    clipsList.innerHTML = `<div class="empty-state">${err?.message || 'Could not load bookmarks & HTML'}</div>`;
+    showEmptyState(clipsList, err?.message || 'Could not load bookmarks & HTML');
   }
+}
+
+/** Error text can come from the server, so it is set as text, never as markup. */
+function showEmptyState(list, message) {
+  const el = document.createElement('div');
+  el.className = 'empty-state';
+  el.textContent = message;
+  list.replaceChildren(el);
 }
 
 async function loadCloudPdfs() {
@@ -4670,7 +4688,7 @@ async function loadCloudPdfs() {
     cachedManagerItems = await gatherManagerItems();
     renderManagerList();
   } catch (err) {
-    cloudPdfsList.innerHTML = `<div class="empty-state">${err?.message || 'Could not load PDF-notes manager'}</div>`;
+    showEmptyState(cloudPdfsList, err?.message || 'Could not load PDF-notes manager');
   }
 }
 
@@ -5371,7 +5389,8 @@ async function syncWorkspaceState({ source = 'poll' } = {}) {
       const fileIds = new Set((filesRes.files || []).map((f) => f.id.toLowerCase()));
       const activeDocUrl = docMode === 'html' ? currentHtmlUrl : (docMode === 'pdf' ? currentPdfUrl : '');
       const activeFid = extractCloudDocFileId(activeDocUrl);
-      if (activeFid && !fileIds.has(activeFid)) {
+      // The list is one workspace's (and capped), so absence alone doesn't mean deleted: ask for the file itself.
+      if (activeFid && !fileIds.has(activeFid) && isOwnFileUrl(activeDocUrl) && await api.fileGone(activeDocUrl)) {
         const sessions = await listPdfSessions().catch(() => []);
         for (const s of sessions) {
           if (s.fileId?.toLowerCase() === activeFid) void removePdfSession({ id: s.id }).catch(() => undefined);

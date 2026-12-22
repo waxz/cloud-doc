@@ -33,6 +33,26 @@ Scope: the Worker, the page room (Durable Object), D1 usage and the browser's re
 | 11 | Concurrent `/api/auth/signup` requests on an empty database could race initial admin setup. | **Fixed.** Post-insert first-user verification rolls back losing concurrent setup requests (`409`). |
 | 12 | Mutating `/api/*` endpoints (notably non-JSON `uploadFile`) lacked an `Origin` check; `login_failures` allowed account/recovery lockout DoS by email; `madeDirs` cache wasn't invalidated on storage URL update; exported HTML lacked a no-script CSP & KaTeX lacked bounds; `canRead` capped `file_refs` check at `LIMIT 25`. | **Fixed.** Enforced same-site `Origin`/`Sec-Fetch-Site` on mutating `/api/*` calls, keyed `login`/`recover` failures by IP + target, added `forgetStorageDirs`, added a no-script CSP to exported HTML and `maxExpand`/`maxSize` to KaTeX, and checked all `file_refs` in `canRead`. |
 
+## Second pass: files, sharing, moves, the extension
+
+| # | Finding | Status |
+|---|---|---|
+| 1 | Read-only and playground members could overwrite an HTML file a page used. | **Fixed.** Editing follows the project rules. |
+| 2 | A share link could download files of subpages marked "not shared". | **Fixed.** Each page using the file is checked. |
+| 3 | Later steps of a restore did not re-check who owns the source folder on a shared storage. | **Fixed.** Checked on every step. |
+| 4 | Open sign-up claimed pending invitations for an unverified email. | **Fixed.** Open sign-up leaves invitations alone. |
+| 5 | Offloaded pages were not moved with a workspace, and their storage could be deleted. | **Fixed.** |
+| 6 | "Move and remove old" between two entries for one folder could delete the only copy. | **Fixed.** |
+| 7 | A password change kept other sessions and MCP tokens. | **Fixed.** |
+| 8 | Playground auto-delete guessed which accounts had signed themselves up. | **Fixed.** Sign-up records it; accounts older than this release are never auto-deleted. |
+| 9 | Moved pages left web clips behind, and lost history when the old workspace was deleted. | **Fixed.** |
+| 10 | Extension: media downloads sent cookies anywhere; note edits typed during a save were dropped; an open file was closed as "deleted" after switching workspace; clips kept form values; server error text was put into HTML. | **Fixed.** |
+| 11 | Deleting many files ran one clip query each; the page cache read every entry on each write; desktop PDF canvases were never released. | **Fixed.** |
+| 12 | Extension media links are rewritten by string replacement in the service worker (no DOM there), which can rewrite the wrong link or miss relative ones. | Open. |
+| 13 | Extension polls the server every 15 s and reloads the visible list; blob URL caches are never released; plain `http://` servers are accepted. | Open. |
+| 14 | A remote download is buffered whole (up to 100 MB by default) in a 128 MB isolate. | Open. |
+| 15 | Deleting a large page tree can pass the free plan's per-request limits; storage mirrors run before the response; the editor reads the whole document on each keystroke. | Open. |
+
 ## Workspace migration and backup
 
 - *Move* copies each file and history snapshot to the chosen storage, repoints its row, then optionally deletes the old copy, so any interruption leaves every item readable from one place.

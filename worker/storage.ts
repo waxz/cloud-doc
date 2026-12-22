@@ -445,8 +445,32 @@ export async function deleteWorkspaceData(env: Env, workspaceId: string): Promis
   )
     .bind(workspaceId)
     .all<StorageRow>();
+  // Pages moved to another workspace keep their history (and offloaded copy) under this one's folder.
+  const folder = workspaceFolder(workspaceId);
+  const kept = await env.DB.prepare(
+    `SELECT 1 FROM page_versions v JOIN pages p ON p.id = v.page_id JOIN projects pr ON pr.id = p.project_id
+       WHERE pr.workspace_id != ?1 AND instr(v.storage_key, ?2) = 1
+     UNION ALL
+     SELECT 1 FROM pages p JOIN projects pr ON pr.id = p.project_id WHERE pr.workspace_id != ?1 AND instr(p.cold_key, ?2) = 1
+     LIMIT 1`
+  )
+    .bind(workspaceId, folder)
+    .first();
+  // Then only what is certainly this workspace's goes: its files, manifest and the folders of its own pages.
+  const doomed = [folder];
+  if (kept) {
+    const { results: own } = await env.DB.prepare('SELECT p.id FROM pages p JOIN projects pr ON pr.id = p.project_id WHERE pr.workspace_id = ?')
+      .bind(workspaceId)
+      .all<{ id: string }>();
+    doomed.splice(0, 1, `${folder}files/`, workspaceManifestKey(workspaceId));
+    for (const { id } of own) {
+      doomed.push(historyFolder(workspaceId, id), pageDocKey(workspaceId, id), pageCommentsKey(workspaceId, id));
+    }
+  }
   for (const s of results) {
-    await storageClient(env, s).delete(workspaceFolder(workspaceId)).catch((err) => console.error('storage cleanup failed', err));
+    for (const path of doomed) {
+      await storageClient(env, s).delete(path).catch((err) => console.error('storage cleanup failed', err));
+    }
   }
 }
 

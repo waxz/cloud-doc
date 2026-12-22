@@ -120,6 +120,8 @@ function DocSurface({
 
   const syncedSvRef = useRef<Uint8Array>(Y.encodeStateVector(doc));
   const dirtyRef = useRef(false);
+  const editsRef = useRef(0);
+  const syncRef = useRef<((onlyIfDirty?: boolean) => Promise<void>) | null>(null);
   const syncingRef = useRef(false);
   const canEditRef = useRef(false);
   const roleRef = useRef('viewer');
@@ -192,22 +194,29 @@ function DocSurface({
     if (syncingRef.current) return;
     if (onlyIfDirty && !dirtyRef.current) return;
     syncingRef.current = true;
+    const sentEdits = editsRef.current;
     if (dirtyRef.current) callbacksRef.current.onStatusChange('warn', 'Saving…');
     try {
       const update = dirtyRef.current && canEditRef.current
         ? Y.encodeStateAsUpdate(doc, syncedSvRef.current)
         : new Uint8Array(0);
       if (canEditRef.current) {
-        const res = await api.syncPageDoc(pageId, update, Y.encodeStateVector(doc));
+        // Remember what this request carries: edits typed while it is in flight must go with the next one.
+        const sentSv = Y.encodeStateVector(doc);
+        const res = await api.syncPageDoc(pageId, update, sentSv);
         if (res?.serverUpdate) {
           const remoteDelta = base64ToBytes(res.serverUpdate);
           if (remoteDelta.byteLength > 0) {
             Y.applyUpdate(doc, remoteDelta, 'sync-remote');
           }
         }
-        syncedSvRef.current = Y.encodeStateVector(doc);
-        dirtyRef.current = false;
-        callbacksRef.current.onStatusChange('ok', 'Saved');
+        syncedSvRef.current = sentSv;
+        dirtyRef.current = editsRef.current !== sentEdits;
+        if (dirtyRef.current) {
+          window.clearTimeout(debounceTimerRef.current);
+          debounceTimerRef.current = window.setTimeout(() => void syncRef.current?.(true), 900);
+        }
+        callbacksRef.current.onStatusChange(dirtyRef.current ? 'warn' : 'ok', dirtyRef.current ? 'Unsaved changes' : 'Saved');
         callbacksRef.current.onError('');
         if (window.parent && window.parent !== window) {
           window.parent.postMessage({ type: 'note-saved', pageId, title: String(meta.get('title') ?? res.title ?? '') }, window.location.origin);
@@ -226,6 +235,7 @@ function DocSurface({
       syncingRef.current = false;
     }
   }, [doc, pageId, scanBoundPdf]);
+  syncRef.current = syncWithServer;
 
   const loadInitial = useCallback(async (isCancelled?: () => boolean) => {
     callbacksRef.current.onStatusChange('warn', 'Loading…');
@@ -270,8 +280,14 @@ function DocSurface({
     return () => {
       cancelled = true;
       window.clearTimeout(debounceTimerRef.current);
+      // Switching pages right after typing: send what is left before the document is destroyed.
+      if (dirtyRef.current && canEditRef.current) {
+        dirtyRef.current = false;
+        void api.syncPageDoc(pageId, Y.encodeStateAsUpdate(doc, syncedSvRef.current), Y.encodeStateVector(doc))
+          .catch((err: unknown) => console.error('could not save the last note edits', err));
+      }
     };
-  }, [loadInitial]);
+  }, [loadInitial, doc, pageId]);
 
   useEffect(() => {
     return () => {
@@ -290,6 +306,7 @@ function DocSurface({
     const onUpdate = (_u: Uint8Array, origin: unknown) => {
       if (origin === 'snapshot' || origin === 'sync-remote') return;
       dirtyRef.current = true;
+      editsRef.current++;
       callbacksRef.current.onStatusChange('warn', 'Unsaved changes');
       window.clearTimeout(debounceTimerRef.current);
       debounceTimerRef.current = window.setTimeout(() => {

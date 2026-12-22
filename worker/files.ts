@@ -1,4 +1,4 @@
-import { atLeast, pageAccess, requirePage, requireProject, requireWorkspace, SHARE_COOKIE, visibleProjects, workspaceRole, type WorkspaceRole } from './access.js';
+import { atLeast, pageAccess, requirePage, requireProject, requireWorkspace, SHARE_COOKIE, visibleProjects, workspaceRole, type WorkspaceRole, playgroundWorkspaceId } from './access.js';
 import { requireUser, type User } from './auth.js';
 import type { Env } from './env.js';
 import { getCookie, HttpError, json, newId, noContent, readJson, str } from './http.js';
@@ -67,23 +67,14 @@ async function canRead(req: Request, env: Env, u: User | null, f: FileRow): Prom
   } else if (f.page_id && (await pageAccess(req, env, null, f.page_id))) {
     return true;
   }
-  const shareToken = getCookie(req, SHARE_COOKIE);
-  if (shareToken) {
-    const shared = await env.DB.prepare(
-      `WITH RECURSIVE shared_pages(id) AS (
-         SELECT ps.page_id FROM page_shares ps
-         WHERE ps.token = ?1 AND (ps.expires_at IS NULL OR ps.expires_at > ?2)
-         UNION ALL
-         SELECT p.id FROM pages p JOIN shared_pages sp ON p.parent_id = sp.id
-         WHERE EXISTS (SELECT 1 FROM page_shares ps WHERE ps.token = ?1 AND ps.include_subpages = 1)
-       )
-       SELECT 1 FROM shared_pages sp
-       WHERE sp.id = ?3 OR EXISTS (SELECT 1 FROM file_refs fr WHERE fr.file_id = ?4 AND fr.page_id = sp.id)
-       LIMIT 1`
-    )
-      .bind(shareToken, Date.now(), f.page_id ?? '', f.id)
-      .first();
-    if (shared) return true;
+  if (getCookie(req, SHARE_COOKIE)) {
+    // Ask pageAccess about each page using the file, so per-page "not shared" overrides and link scope apply.
+    const { results } = await env.DB.prepare('SELECT page_id FROM file_refs WHERE file_id = ? AND page_id IS NOT ?')
+      .bind(f.id, f.page_id)
+      .all<{ page_id: string }>();
+    for (const { page_id } of results) {
+      if (await pageAccess(req, env, u, page_id)) return true;
+    }
   }
   return false;
 }
@@ -111,6 +102,7 @@ async function canEditFile(req: Request, env: Env, u: User, f: FileRow): Promise
     const access = await pageAccess(req, env, u, f.page_id);
     if (access && !access.viaShare && atLeast(access.role, 'editor')) return true;
   }
+  // The same rules as projectRole: playground members and read-only projects give no right to edit.
   const ref = await env.DB.prepare(
     `SELECT 1 FROM file_refs fr
      JOIN pages p ON p.id = fr.page_id
@@ -118,10 +110,13 @@ async function canEditFile(req: Request, env: Env, u: User, f: FileRow): Promise
      JOIN workspace_members wm ON wm.workspace_id = pr.workspace_id AND wm.user_id = ?2
      LEFT JOIN project_members pm ON pm.project_id = pr.id AND pm.user_id = ?2
      WHERE fr.file_id = ?1
-       AND (wm.role IN ('owner', 'admin') OR COALESCE(pm.role, pr.default_role) IN ('editor', 'admin'))
+       AND (wm.role IN ('owner', 'admin')
+            OR (pr.workspace_id IS NOT ?3
+                AND (pm.role IS 'admin' OR pr.default_role IS 'admin'
+                     OR (pr.read_only = 0 AND (pm.role IS 'editor' OR pr.default_role IS 'editor')))))
      LIMIT 1`
   )
-    .bind(f.id, u.id)
+    .bind(f.id, u.id, await playgroundWorkspaceId(env))
     .first();
   return !!ref;
 }
@@ -527,11 +522,14 @@ async function removeFiles(env: Env, files: FileRow[]): Promise<void> {
     workspaces.add(f.workspace_id);
   }
   await env.DB.prepare('DELETE FROM files WHERE id IN (SELECT value FROM json_each(?))').bind(idsJson).run();
-  for (const fid of fileIds) {
-    await env.DB.prepare("DELETE FROM web_clips WHERE kind = 'html' AND (instr(file_url, ?) > 0 OR file_url = ?)")
-      .bind(`/api/files/${fid}/`, `/api/files/${fid}`)
-      .run();
-  }
+  // One statement for all of them: a query per file runs past the free plan's per-request limit.
+  await env.DB.prepare(
+    `DELETE FROM web_clips WHERE kind = 'html' AND EXISTS (
+       SELECT 1 FROM json_each(?) j
+       WHERE instr(web_clips.file_url, '/api/files/' || j.value || '/') > 0 OR web_clips.file_url = '/api/files/' || j.value)`
+  )
+    .bind(idsJson)
+    .run();
   for (const pid of touched) await tellRoom(env, pid, '/notify', { type: 'files' }).catch(() => undefined);
   for (const wid of workspaces) await syncWorkspaceManifest(env, wid).catch(() => undefined);
 }

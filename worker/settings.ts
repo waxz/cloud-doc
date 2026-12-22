@@ -1,5 +1,5 @@
 import { sealPassword } from './secret.js';
-import { adminContactEmail, avatarUrl, getAppSetting, hashPassword, pruneExpiredPlaygroundUsers, recoveryEnabled, requireAdmin, requireUser, type User, verifyPassword } from './auth.js';
+import { adminContactEmail, avatarUrl, getAppSetting, hashPassword, pruneExpiredPlaygroundUsers, recoveryEnabled, requireAdmin, requireUser, type User, verifyPassword, revokeOtherAccess } from './auth.js';
 import { forgetRateLimits } from './ratelimit.js';
 import type { Env } from './env.js';
 import { HttpError, json, newId, noContent, randomToken, readJson, str } from './http.js';
@@ -206,6 +206,10 @@ async function deleteStorageRow(env: Env, sid: string): Promise<Response> {
   if (used && used.n > 0) {
     throw new HttpError(409, `${used.n} file(s) and version(s) are stored here; delete them first or keep this storage`);
   }
+  const cold = await env.DB.prepare('SELECT COUNT(*) AS n FROM pages WHERE cold_storage_id = ?').bind(sid).first<{ n: number }>();
+  if (cold && cold.n > 0) {
+    throw new HttpError(409, `${cold.n} offloaded page(s) are stored here; move those workspaces to another storage first`);
+  }
   await env.DB.prepare('DELETE FROM storages WHERE id = ?').bind(sid).run();
   return noContent();
 }
@@ -369,6 +373,8 @@ export async function updateProfile(req: Request, env: Env, user: User | null): 
       throw new HttpError(403, 'current password is wrong');
     }
     await env.DB.prepare('UPDATE users SET password_hash = ? WHERE id = ?').bind(await hashPassword(env, b.newPassword), u.id).run();
+    // Whoever else holds a session or token may be why the password is being changed.
+    await revokeOtherAccess(req, env, u.id);
   }
   return noContent();
 }
@@ -476,6 +482,7 @@ export async function adminUpdateUser(req: Request, env: Env, user: User | null,
   if (sets.length) await env.DB.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`).bind(...args, uid).run();
   // Signing out a disabled user, or anyone whose password was reset.
   if (b.disabled === true || b.password !== undefined) await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(uid).run();
+  if (b.password !== undefined) await env.DB.prepare('DELETE FROM mcp_tokens WHERE user_id = ?').bind(uid).run();
   return noContent();
 }
 

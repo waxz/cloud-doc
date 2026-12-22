@@ -512,8 +512,16 @@ async function loadWorkspaceClips(workspaceId) {
       clipsList.appendChild(row);
     }
   } catch (err) {
-    clipsList.innerHTML = `<div class="empty-note">${err?.message || 'Could not load bookmarks & HTML'}</div>`;
+    showEmptyNote(clipsList, err?.message || 'Could not load bookmarks & HTML');
   }
+}
+
+/** Error text can come from the server, so it is set as text, never as markup. */
+function showEmptyNote(list, message) {
+  const el = document.createElement('div');
+  el.className = 'empty-note';
+  el.textContent = message;
+  list.replaceChildren(el);
 }
 
 function renderPopupPdfItems(items) {
@@ -783,7 +791,7 @@ async function loadWorkspacePdfs(workspaceId, { useCache = true } = {}) {
     writePopupCache(workspaceId, items);
   } catch (err) {
     if (!renderedCached) {
-      filesList.innerHTML = `<div class="empty-note">${err?.message || 'Could not load PDF notes'}</div>`;
+      showEmptyNote(filesList, err?.message || 'Could not load PDF notes');
     }
   }
 }

@@ -269,6 +269,7 @@ export async function movePage(req: Request, env: Env, u: User | null, id: strin
       env.DB.prepare(
         'UPDATE pages_fts SET project_id = ? WHERE rowid IN (SELECT rowid FROM pages WHERE id IN (SELECT value FROM json_each(?)))'
       ).bind(targetProjectId, subtreeJson),
+      env.DB.prepare('UPDATE web_clips SET project_id = ? WHERE page_id IN (SELECT value FROM json_each(?))').bind(targetProjectId, subtreeJson),
     ]);
     await syncWorkspaceManifest(env, dstWid).catch(() => undefined);
     const row = await env.DB.prepare(`SELECT ${PAGE_COLS} FROM pages WHERE id = ?`).bind(id).first();
@@ -303,6 +304,8 @@ export async function movePage(req: Request, env: Env, u: User | null, id: strin
     env.DB.prepare(
       'UPDATE pages_fts SET project_id = ? WHERE rowid IN (SELECT rowid FROM pages WHERE id IN (SELECT value FROM json_each(?)))'
     ).bind(targetProjectId, subtreeJson),
+    env.DB.prepare('UPDATE web_clips SET project_id = ?, workspace_id = ? WHERE page_id IN (SELECT value FROM json_each(?))')
+      .bind(targetProjectId, dstWid, subtreeJson),
     ...fileRefInserts,
   ]);
 

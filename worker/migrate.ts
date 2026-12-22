@@ -32,6 +32,7 @@ import documentSharePermission from '../migrations/0031_document_share_permissio
 import pdfFingerprint from '../migrations/0032_pdf_fingerprint.sql';
 import pageLinks from '../migrations/0033_page_links.sql';
 import webClips from '../migrations/0034_web_clips.sql';
+import selfSignup from '../migrations/0035_self_signup.sql';
 
 /**
  * Migrations bundled into the Worker, applied on first use so a plain
@@ -74,6 +75,7 @@ const MIGRATIONS: [name: string, sql: string][] = [
   ['0032_pdf_fingerprint.sql', pdfFingerprint],
   ['0033_page_links.sql', pageLinks],
   ['0034_web_clips.sql', webClips],
+  ['0035_self_signup.sql', selfSignup],
 ];
 
 /** Splits a migration into statements (no semicolons inside strings in these files). */

@@ -518,7 +518,7 @@ const errors = [];
   // and the playground defaults live in the admin panel
   await userMenu(alice, 'Admin');
   await alice.getByRole('tab', { name: 'Settings' }).click();
-  await alice.getByText('Limits for a playground').waitFor();
+  await alice.getByText('Global limits & defaults').waitFor();
   await alice.getByLabel('Largest single file (MB)').fill('25');
   await btn(alice, 'Save limits').click();
   await alice.getByText('Saved.').waitFor();

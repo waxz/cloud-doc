@@ -280,6 +280,18 @@ export const api = {
       headers: { 'content-type': 'text/html; charset=utf-8' },
       timeoutMs: 120_000,
     }),
+  /** True only when the server says this file no longer exists. Reads one byte at most. */
+  async fileGone(filePathOrUrl) {
+    const raw = String(filePathOrUrl || '').trim();
+    const path = /^https?:/.test(raw) ? new URL(raw).pathname : raw;
+    try {
+      const res = await request('GET', normalizeCloudFilePath(path), undefined, { rawResponse: true, headers: { range: 'bytes=0-0' } });
+      await res.body?.cancel();
+      return false;
+    } catch (err) {
+      return err?.status === 404 || err?.status === 410;
+    }
+  },
   async fetchFileBytes(filePathOrUrl) {
     const session = await getSession();
     if (!session?.serverUrl) throw new ApiError(401, 'Not signed in');

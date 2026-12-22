@@ -507,7 +507,8 @@ function PdfReader({ url, name, pageId: blockPageId, commentable: blockCommentab
     const visiblePages = new Set<number>();
 
     const recycleDistantCanvases = () => {
-      if (!isCoarse || !visiblePages.size) return;
+      // Desktop too (with a longer reach): a page's canvas is many MB, and a long PDF holds them all otherwise.
+      if (!visiblePages.size) return;
       const activeList = [...visiblePages];
       const minVis = Math.min(...activeList);
       const maxVis = Math.max(...activeList);

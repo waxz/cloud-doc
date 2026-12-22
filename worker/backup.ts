@@ -59,7 +59,7 @@ const workspacePages = `SELECT p.id FROM pages p JOIN projects pr ON pr.id = p.p
 // ---------- migrate: move a workspace's files and history to another storage ----------
 
 interface MoveRow {
-  kind: 'file' | 'version';
+  kind: 'file' | 'version' | 'page';
   id: string;
   storage_id: string;
   key: string;
@@ -97,11 +97,16 @@ export async function migrateStep(req: Request, env: Env, u: User | null, wid: s
 
   const skipJson = JSON.stringify(skip);
   const pending = `storage_id IS NOT NULL AND storage_id != ?2 AND id NOT IN (SELECT value FROM json_each(?3))`;
+  // Pages offloaded out of their Durable Object: the storage holds their only copy.
+  const coldPending = `cold_key IS NOT NULL AND cold_storage_id IS NOT NULL AND cold_storage_id != ?2 AND id NOT IN (SELECT value FROM json_each(?3))`;
   const { results } = await env.DB.prepare(
     `SELECT 'file' AS kind, id, storage_id, key, size, mime FROM files WHERE workspace_id = ?1 AND ${pending}
      UNION ALL
      SELECT 'version', id, storage_id, storage_key, size, 'application/octet-stream' FROM page_versions
        WHERE page_id IN (${workspacePages}) AND ${pending}
+     UNION ALL
+     SELECT 'page', id, cold_storage_id, cold_key, doc_bytes, 'application/octet-stream' FROM pages
+       WHERE id IN (${workspacePages}) AND ${coldPending}
      LIMIT ${MIGRATE_STEP}`
   )
     .bind(wid, target.id, skipJson)
@@ -118,12 +123,25 @@ export async function migrateStep(req: Request, env: Env, u: User | null, wid: s
       if (!sources.has(row.storage_id)) sources.set(row.storage_id, await storageById(env, row.storage_id));
       const from = sources.get(row.storage_id);
       if (!from) throw new HttpError(410, 'the storage holding this item was removed');
-      await checkQuota(env, target, user.id, wid, row.size);
-      const res = await storageClient(env, from).get(row.key);
-      if (!res.ok) throw new HttpError(res.status === 404 ? 404 : 502, `not readable from its storage (${res.status})`);
-      await to.put(row.key, res.body, row.mime, String(row.size));
-      await env.DB.prepare(`UPDATE ${row.kind === 'file' ? 'files' : 'page_versions'} SET storage_id = ? WHERE id = ?`).bind(target.id, row.id).run();
-      if (b.removeOld && from.id !== target.id) await storageClient(env, from).delete(row.key).catch(() => undefined);
+      // Two entries can name one folder. Copying onto itself and then deleting would lose the only copy.
+      const sameFolder = from.kind === target.kind && from.url === target.url && from.root_path === target.root_path;
+      if (!sameFolder || from.username !== target.username) {
+        await checkQuota(env, target, user.id, wid, row.size);
+        const res = await storageClient(env, from).get(row.key);
+        if (!res.ok) throw new HttpError(res.status === 404 ? 404 : 502, `not readable from its storage (${res.status})`);
+        if (row.kind === 'page') {
+          // doc_bytes is an estimate, so the length sent is that of the bytes actually read.
+          const bytes = new Uint8Array(await res.arrayBuffer());
+          await to.put(row.key, bytes, row.mime, String(bytes.byteLength));
+        } else {
+          await to.put(row.key, res.body, row.mime, String(row.size));
+        }
+      }
+      const repoint = row.kind === 'page'
+        ? 'UPDATE pages SET cold_storage_id = ? WHERE id = ?'
+        : `UPDATE ${row.kind === 'file' ? 'files' : 'page_versions'} SET storage_id = ? WHERE id = ?`;
+      await env.DB.prepare(repoint).bind(target.id, row.id).run();
+      if (b.removeOld && !sameFolder) await storageClient(env, from).delete(row.key).catch(() => undefined);
       moved++;
       bytes += row.size;
     } catch (err) {
@@ -132,7 +150,8 @@ export async function migrateStep(req: Request, env: Env, u: User | null, wid: s
   }
   const left = await env.DB.prepare(
     `SELECT (SELECT COUNT(*) FROM files WHERE workspace_id = ?1 AND ${pending})
-          + (SELECT COUNT(*) FROM page_versions WHERE page_id IN (${workspacePages}) AND ${pending}) AS n`
+          + (SELECT COUNT(*) FROM page_versions WHERE page_id IN (${workspacePages}) AND ${pending})
+          + (SELECT COUNT(*) FROM pages WHERE id IN (${workspacePages}) AND ${coldPending}) AS n`
   )
     .bind(wid, target.id, skipJson)
     .first<{ n: number }>();
@@ -356,6 +375,26 @@ function ownsScannedManifest(
     return true;
   }
   return existingOwned === true;
+}
+
+/** Refuses a backup or live folder that belongs to someone else on the same (shared) storage. */
+async function requireOwnManifest(
+  env: Env,
+  user: User,
+  m: Parameters<typeof ownsScannedManifest>[1] & { workspace?: { id?: unknown } }
+): Promise<void> {
+  const srcWid = m.workspace?.id;
+  let existingOwned: boolean | undefined;
+  if (typeof srcWid === 'string' && srcWid) {
+    const row = await env.DB.prepare(
+      `SELECT MAX(CASE WHEN wm.user_id = ?2 AND wm.role = 'owner' THEN 1 ELSE 0 END) AS owned
+       FROM workspaces w LEFT JOIN workspace_members wm ON wm.workspace_id = w.id WHERE w.id = ?1`
+    ).bind(srcWid, user.id).first<{ owned: number | null }>();
+    if (row && row.owned !== null) existingOwned = row.owned === 1;
+  }
+  if (!ownsScannedManifest(user, m, existingOwned)) {
+    throw new HttpError(403, 'this workspace belongs to another user on this storage');
+  }
 }
 
 /** Storage accessible to inspect/restore: own storage, granted shared storage, or an admin's own shared storage. */
@@ -615,18 +654,7 @@ export async function importStep(req: Request, env: Env, u: User | null): Promis
       if (bm.format !== FORMAT || bm.version !== VERSION) throw new HttpError(422, 'this folder is not a Cloud Doc backup this version can read');
       if (!bm.complete) throw new HttpError(422, 'this backup was never finished');
     }
-    const srcWid = rawManifest.workspace?.id;
-    let existingOwned: boolean | undefined;
-    if (typeof srcWid === 'string' && srcWid) {
-      const row = await env.DB.prepare(
-        `SELECT MAX(CASE WHEN wm.user_id = ?2 AND wm.role = 'owner' THEN 1 ELSE 0 END) AS owned
-         FROM workspaces w LEFT JOIN workspace_members wm ON wm.workspace_id = w.id WHERE w.id = ?1`
-      ).bind(srcWid, user.id).first<{ owned: number | null }>();
-      if (row && row.owned !== null) existingOwned = row.owned === 1;
-    }
-    if (!ownsScannedManifest(user, rawManifest, existingOwned)) {
-      throw new HttpError(403, 'this workspace belongs to another user on this storage');
-    }
+    await requireOwnManifest(env, user, rawManifest);
     const projectsList = rawManifest.projects;
     if (!Array.isArray(projectsList) || projectsList.length > MAX_PROJECTS) throw new HttpError(422, `a workspace restore can hold at most ${MAX_PROJECTS} projects`);
 
@@ -692,8 +720,10 @@ export async function importStep(req: Request, env: Env, u: User | null): Promis
   st.done ??= { pages: 0, comments: 0, files: 0, versions: 0 };
   let rows: Record<string, unknown>[] = [];
   let nextSeq: number | null = null;
+  // Each step names its source folder afresh, so each one checks again that the source is the caller's.
   if (kind === 'live') {
     const lm = await readMeta<LiveWorkspaceManifest>(from, `${base}/workspace.json`);
+    await requireOwnManifest(env, user, lm);
     if (st.phase === 'pages') {
       const sorted = sortPagesTopologically(lm.pages ?? []);
       rows = sorted.slice(st.seq * PAGE_STEP, (st.seq + 1) * PAGE_STEP) as unknown as Record<string, unknown>[];
@@ -724,6 +754,7 @@ export async function importStep(req: Request, env: Env, u: User | null): Promis
       nextSeq = (st.seq + 1) * VERSION_STEP < all.length ? st.seq + 1 : null;
     }
   } else {
+    await requireOwnManifest(env, user, await readMeta<Manifest>(from, `${base}/manifest.json`));
     const meta = await readMeta<{ rows: Record<string, unknown>[]; next: number | null }>(from, `${base}/meta/${st.phase}-${st.seq}.json`);
     rows = Array.isArray(meta.rows) ? meta.rows.slice(0, 100) : [];
     nextSeq = meta.next;
