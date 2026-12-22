@@ -45,6 +45,10 @@ import {
   IconShieldLock,
   IconUsersGroup,
   IconX,
+  IconArrowsMaximize,
+  IconArrowsMinimize,
+  IconDots,
+  IconFolderOpen,
 } from '@tabler/icons-react';
 import { ThemeMenu } from './ThemeMenu';
 import { DeletePageDialog } from './DeletePageDialog';
@@ -142,6 +146,11 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
     try { localStorage.setItem('cloud-doc-collapsed', JSON.stringify(next)); } catch { /* not remembered */ }
     return next;
   });
+  const setAllCollapsed = (shut: boolean) => {
+    const next: Record<string, boolean> = shut ? Object.fromEntries(projects.map((p) => [p.id, true])) : {};
+    try { localStorage.setItem('cloud-doc-collapsed', JSON.stringify(next)); } catch { /* not remembered */ }
+    setCollapsed(next);
+  };
   const ensureProjectOpen = useCallback((id: string) => {
     setCollapsed((c) => {
       if (!c[id]) return c;
@@ -463,6 +472,7 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
     setGraphOpen(false);
     nav.close();
   };
+  const allCollapsed = projects.length > 0 && projects.every((p) => collapsed[p.id]);
   const showSidebar = (
     <Tooltip label="Show sidebar (Ctrl+\)">
       <ActionIcon variant="default" size={phone ? 'lg' : 'md'} aria-label="Show sidebar" onClick={() => hideNav(false)}><IconLayoutSidebarLeftExpand size={18} /></ActionIcon>
@@ -498,19 +508,35 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
             <Menu position="bottom-start" width={260} withinPortal>
               <Menu.Target>
                 <UnstyledButton className="ws-switch" style={{ flex: 1, minWidth: 0 }}>
-                  <Avatar size={26} radius="sm" color={colorFor(wid)} variant="filled">
+                  <Avatar size={32} radius="md" color={colorFor(wid)} variant="filled" aria-hidden="true">
                     {(workspace.displayName ?? workspace.name).slice(0, 1).toUpperCase()}
                   </Avatar>
-                  <Text fw={600} size="sm" truncate="end" style={{ flex: 1 }}>
-                    {workspace.displayName ?? workspace.name}
-                  </Text>
+                  <span className="ws-names">
+                    <Text fw={650} size="sm" truncate="end">
+                      {workspace.displayName ?? workspace.name}
+                    </Text>
+                    <Text size="xs" c="dimmed" truncate="end">
+                      {projects.length} {projects.length === 1 ? 'project' : 'projects'}
+                    </Text>
+                  </span>
                   <IconSelector size={14} />
                 </UnstyledButton>
               </Menu.Target>
               <Menu.Dropdown>
                 <Menu.Label>Workspaces</Menu.Label>
                 {me.workspaces.map((w) => (
-                  <Menu.Item key={w.id} onClick={() => navigate(href.workspace(w.id))} fw={w.id === wid ? 600 : 400}>
+                  <Menu.Item
+                    key={w.id}
+                    onClick={() => navigate(href.workspace(w.id))}
+                    fw={w.id === wid ? 600 : 400}
+                    aria-current={w.id === wid}
+                    leftSection={
+                      <Avatar size={22} radius="sm" color={colorFor(w.id)} variant="filled" aria-hidden="true">
+                        {(w.displayName ?? w.name).slice(0, 1).toUpperCase()}
+                      </Avatar>
+                    }
+                    rightSection={w.id === wid ? <IconCheck size={14} /> : null}
+                  >
                     {w.displayName ?? w.name}
                   </Menu.Item>
                 ))}
@@ -532,20 +558,19 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
               </Tooltip>
             )}
           </Group>
-          <div className="nav-tools">
-            <Button variant="default" size={phone ? 'sm' : 'xs'} px={6} styles={{ section: { marginInlineEnd: 4 } }} leftSection={<IconUsersGroup size={15} />} onClick={() => setWsSettings(true)} aria-label="Workspace settings">
-              Settings
-            </Button>
-            <Button variant="default" size={phone ? 'sm' : 'xs'} px={6} styles={{ section: { marginInlineEnd: 4 } }} leftSection={<IconPaperclip size={15} />} onClick={() => setFilesOpen(true)} aria-label="Workspace files">
-              Files
-            </Button>
-            <Button variant="default" size={phone ? 'sm' : 'xs'} px={6} styles={{ section: { marginInlineEnd: 4 } }} leftSection={<IconBookmark size={15} />} onClick={() => setClipsOpen(true)} aria-label="Bookmarks and HTML">
-              Clips
-            </Button>
-            <Button variant="default" size={phone ? 'sm' : 'xs'} px={6} styles={{ section: { marginInlineEnd: 4 } }} leftSection={<IconAffiliate size={15} />} onClick={() => setGraphOpen(true)} aria-label="Open knowledge graph">
-              Graph
-            </Button>
-          </div>
+          <nav className="nav-quick" aria-label="Workspace">
+            {([
+              ['Files', 'Workspace files', IconPaperclip, () => setFilesOpen(true)],
+              ['Clips', 'Bookmarks and HTML', IconBookmark, () => setClipsOpen(true)],
+              ['Graph', 'Open knowledge graph', IconAffiliate, () => setGraphOpen(true)],
+              ['Settings', 'Workspace settings', IconUsersGroup, () => setWsSettings(true)],
+            ] as const).map(([label, name, Icon, onClick]) => (
+              <UnstyledButton key={label} className="nav-quick-item" onClick={onClick} aria-label={name}>
+                <Icon size={17} stroke={1.7} />
+                <span>{label}</span>
+              </UnstyledButton>
+            ))}
+          </nav>
           <TextInput
             mt={6}
             size="sm"
@@ -555,7 +580,10 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
             value={query}
             onChange={(e) => setQuery(e.currentTarget.value)}
             onKeyDown={(e) => { if (e.key === 'Escape') setQuery(''); }}
-            rightSection={query && <ActionIcon size="sm" variant="default" aria-label="Exit search" onClick={() => setQuery('')}><IconX size={14} /></ActionIcon>}
+            rightSectionWidth={query || phone ? undefined : 58}
+            rightSection={query
+              ? <ActionIcon size="sm" variant="default" aria-label="Exit search" onClick={() => setQuery('')}><IconX size={14} /></ActionIcon>
+              : !phone && <kbd className="nav-kbd">{/Mac|iP(hone|ad)/.test(navigator.platform) ? '⌘K' : 'Ctrl K'}</kbd>}
           />
           <SegmentedControl
             mt={6}
@@ -658,6 +686,16 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
             </Stack>
           ) : (
             <>
+            <div className="explorer-head">
+              <span>Explorer</span>
+              {projects.length > 0 && (
+                <Tooltip label={allCollapsed ? 'Expand all projects' : 'Collapse all projects'}>
+                  <ActionIcon size="sm" variant="subtle" color="gray" aria-label={allCollapsed ? 'Expand all projects' : 'Collapse all projects'} onClick={() => setAllCollapsed(!allCollapsed)}>
+                    {allCollapsed ? <IconArrowsMaximize size={14} /> : <IconArrowsMinimize size={14} />}
+                  </ActionIcon>
+                </Tooltip>
+              )}
+            </div>
             {favoritePages.length > 0 && (
               <div className="project">
                 <Text size="xs" fw={600} c="dimmed" tt="uppercase" className="project-head">Favorites</Text>
@@ -692,8 +730,9 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
                     aria-label={`${collapsed[project.id] ? 'Expand' : 'Collapse'} ${project.name}`}
                     style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, flex: 1 }}
                   >
-                    {collapsed[project.id] ? <IconChevronRight size={phone ? 16 : 14} /> : <IconChevronDown size={phone ? 16 : 14} />}
-                    <Text size="xs" fw={600} c="dimmed" tt="uppercase" truncate="end">
+                    <IconChevronRight className={`project-chevron${collapsed[project.id] ? '' : ' open'}`} size={phone ? 16 : 14} />
+                    {collapsed[project.id] ? <IconFolder size={16} stroke={1.7} className="project-folder" /> : <IconFolderOpen size={16} stroke={1.7} className="project-folder" />}
+                    <Text size="sm" fw={600} truncate="end">
                       {project.name}
                     </Text>
                     {project.readOnly && (
@@ -701,22 +740,28 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
                         <IconLock size={12} aria-label="Read only" style={{ flex: 'none', opacity: 0.6 }} />
                       </Tooltip>
                     )}
-                    {collapsed[project.id] && <Text size="xs" c="dimmed">({(pages[project.id] ?? []).length})</Text>}
+                    <span className="project-count">{(pages[project.id] ?? []).length}</span>
                   </UnstyledButton>
                   <Group gap={phone ? 4 : 3} wrap="nowrap" className="project-actions">
                     {atLeast(project.role, 'editor') && (
-                      <Tooltip label="Share project">
-                        <ActionIcon size={phone ? 'lg' : 'md'} variant="default" onClick={() => setShareProject(project)} aria-label={`Share ${project.name}`}>
-                          <IconShare size={phone ? 17 : 15} />
-                        </ActionIcon>
-                      </Tooltip>
-                    )}
-                    {atLeast(project.role, 'admin') && (
-                      <Tooltip label="Project settings">
-                        <ActionIcon size={phone ? 'lg' : 'md'} variant="default" onClick={() => setProjectDialog({ project })} aria-label={`Settings for ${project.name}`}>
-                          <IconSettings size={phone ? 17 : 15} />
-                        </ActionIcon>
-                      </Tooltip>
+                      <Menu position="bottom-end" width={200} withinPortal>
+                        <Menu.Target>
+                          <ActionIcon size={phone ? 'lg' : 'md'} variant="default" aria-label={`Menu for project ${project.name}`}>
+                            <IconDots size={phone ? 17 : 15} />
+                          </ActionIcon>
+                        </Menu.Target>
+                        <Menu.Dropdown>
+                          <Menu.Label>{project.name}</Menu.Label>
+                          <Menu.Item leftSection={<IconShare size={15} />} onClick={() => setShareProject(project)}>
+                            Share project
+                          </Menu.Item>
+                          {atLeast(project.role, 'admin') && (
+                            <Menu.Item leftSection={<IconSettings size={15} />} onClick={() => setProjectDialog({ project })}>
+                              Project settings
+                            </Menu.Item>
+                          )}
+                        </Menu.Dropdown>
+                      </Menu>
                     )}
                     {atLeast(project.role, 'editor') && (
                       <Tooltip label="New page">
@@ -779,6 +824,10 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
               </UnstyledButton>
             </Menu.Target>
             <Menu.Dropdown>
+              <Menu.Label>
+                Signed in as {me.user.email}
+                {me.user.role === 'admin' ? ' · Admin' : ''}
+              </Menu.Label>
               <Menu.Item leftSection={<IconSettings size={15} />} onClick={() => setUserSettings('profile')}>
                 Settings and storage
               </Menu.Item>

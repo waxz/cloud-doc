@@ -487,11 +487,16 @@ const errors = [];
   await pickTheme(schemeBefore === 'dark' ? 'Dark' : 'Light');
   assert.equal(await rootAttr('data-theme'), null);
   // fold a project: its pages go, its name and count stay
+  await alice.getByRole('button', { name: 'Collapse all projects' }).click();
+  assert.equal(await nav(alice).locator('.tree-row').count(), 0, 'collapse all folds every project');
+  await alice.getByRole('button', { name: 'Expand all projects' }).click();
+  await nav(alice).getByText('Hiring plan').first().waitFor();
+  await shot(alice, 'ui-sidebar');
   await alice.getByRole('button', { name: 'Collapse Leadership' }).click();
   assert.equal(await nav(alice).getByText('Hiring plan').count(), 0, 'a folded project hides its pages');
-  await nav(alice).getByText('(1)').waitFor();
+  await nav(alice).locator('.project-toggle[aria-expanded="false"] .project-count', { hasText: '1' }).waitFor();
   await alice.reload();
-  await nav(alice).getByText('(1)').waitFor(); // remembered
+  await nav(alice).locator('.project-toggle[aria-expanded="false"] .project-count', { hasText: '1' }).waitFor(); // remembered
   await alice.getByRole('button', { name: 'Expand Leadership' }).click();
   await nav(alice).getByText('Hiring plan').first().waitFor();
   // title search needs no request and finds by title only
@@ -553,12 +558,14 @@ const errors = [];
   console.log('✓ limits: usage and limits in workspace settings, playground defaults in the admin panel');
 
   // --- project settings: read only or editable ---
-  await alice.getByRole('button', { name: 'Settings for General' }).click();
+  await alice.getByRole('button', { name: 'Menu for project General' }).click();
+  await alice.getByRole('menuitem', { name: 'Project settings' }).click();
   await alice.getByRole('dialog').getByText('Project settings').waitFor();
   await alice.getByRole('switch', { name: /Read only/ }).check({ force: true });
   await btn(alice, 'Save').click();
   await nav(alice).locator('svg[aria-label="Read only"]').waitFor();
-  await alice.getByRole('button', { name: 'Settings for General' }).click();
+  await alice.getByRole('button', { name: 'Menu for project General' }).click();
+  await alice.getByRole('menuitem', { name: 'Project settings' }).click();
   await alice.getByRole('switch', { name: /Read only/ }).uncheck({ force: true });
   await btn(alice, 'Save').click();
   await nav(alice).locator('svg[aria-label="Read only"]').waitFor({ state: 'detached' });
@@ -1575,7 +1582,8 @@ const errors = [];
 
     // Per-document permissions belong to the document (not individual share URLs) + shared view sidebar hide button
     await alice.locator('.project-head').first().hover();
-    await btn(alice, 'Share General').click();
+    await btn(alice, 'Menu for project General').click();
+    await alice.getByRole('menuitem', { name: 'Share project' }).click();
     const projShareDlg = alice.getByRole('dialog', { name: /^Share project:/ });
     await projShareDlg.waitFor();
     await btn(projShareDlg, 'Per-document permissions').click();

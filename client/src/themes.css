@@ -17,7 +17,8 @@
 @media (min-width: 48.01em) and (max-width: 90em) {
   body:not(.nav-hidden) .crumb-root.crumb-workspace { flex: none; }
   body:not(.nav-hidden) .crumb-root.crumb-workspace .crumb-root-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  body:not(.nav-hidden) .crumb-root.crumb-project { min-width: 96px; }
+  body:not(.nav-hidden) .crumb-root.crumb-project { min-width: 76px; }
+  body:not(.nav-hidden) .crumb.current:not(.crumb-root) { min-width: 84px; }
 }
 
 /* ---- special themes: what they share ----

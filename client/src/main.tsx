@@ -2,6 +2,7 @@ import '@mantine/core/styles.css';
 import '@blocknote/core/fonts/inter.css';
 import '@blocknote/mantine/style.css';
 import './styles.css';
+import './sidebar.css';
 import './themes.css';
 import { MantineProvider, createTheme, type MantineColorsTuple } from '@mantine/core';
 import { createRoot } from 'react-dom/client';

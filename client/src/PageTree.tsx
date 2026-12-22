@@ -280,7 +280,10 @@ export function PageTree({
               </span>
             )}
           </div>
-          {isOpen && kids.length > 0 && <div role="group">{rows(p.id, depth + 1)}</div>}
+          {isOpen && kids.length > 0 && (
+            // --guide places the line that joins a page's subpages, under its chevron.
+            <div role="group" style={{ '--guide': `${15 + depth * 16}px` } as React.CSSProperties}>{rows(p.id, depth + 1)}</div>
+          )}
         </div>
       );
     });

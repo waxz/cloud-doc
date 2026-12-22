@@ -1,0 +1,62 @@
+/* ---- left panel: workspace switcher, quick links, search, explorer, account ---- */
+.nav-head .ws-switch { padding: 5px 6px; gap: 10px; }
+.ws-names { display: flex; flex-direction: column; flex: 1; min-width: 0; line-height: 1.25; text-align: left; }
+.ws-names > * { line-height: 1.3; }
+
+/* quick links: one row each, like the pages below them */
+.nav-quick { display: flex; flex-direction: column; gap: 1px; margin-top: 8px; }
+.nav-quick-item {
+  display: flex; align-items: center; gap: 10px; height: 31px; padding: 0 8px; border-radius: 7px;
+  font-size: 13.5px; font-weight: 520; color: var(--ink-muted); transition: background .12s, color .12s;
+}
+.nav-quick-item > svg { flex: none; width: 22px; }
+.nav-quick-item:hover { background: var(--hover); color: var(--ink-heading); }
+.nav-quick-item:hover > svg { color: var(--accent-text); }
+
+.nav-kbd {
+  font: 600 10.5px/1 var(--font-ui-sans); color: var(--ink-muted); white-space: nowrap; pointer-events: none;
+  padding: 3px 5px; border: 1px solid var(--btn-border); border-bottom-width: 2px; border-radius: 5px; background: var(--btn-bg);
+}
+/* what to search: quiet chips rather than a boxed switch */
+.nav-search-mode { background: transparent; padding: 0; }
+.nav-search-mode .mantine-SegmentedControl-control::before { display: none; }
+.nav-search-mode .mantine-SegmentedControl-indicator { background: var(--active); box-shadow: none; border-radius: 999px; }
+.nav-search-mode .mantine-SegmentedControl-label[data-active] { color: var(--accent-text); font-weight: 650; }
+
+.explorer-head {
+  display: flex; align-items: center; justify-content: space-between; min-height: 30px; margin-top: 8px; padding: 0 4px 0 8px;
+  font-size: 11px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: var(--ink-muted);
+}
+.explorer-head + .project { margin-top: 2px; }
+.navbar .project { margin-top: 6px; }
+.navbar .project-head { padding: 0 2px 0 0; min-height: 32px; border-radius: 7px; }
+.navbar .project-head:hover { background: var(--hover); }
+.navbar .project-toggle { min-height: 32px; padding: 0 6px 0 4px; gap: 6px !important; }
+.navbar .project-toggle:hover { background: transparent; }
+.project-chevron { flex: none; color: var(--ink-muted); transition: transform .12s; }
+.project-chevron.open { transform: rotate(90deg); }
+.project-folder { flex: none; color: var(--accent-text); }
+.project-count {
+  flex: none; min-width: 18px; padding: 1px 5px; border-radius: 999px; background: var(--btn-bg);
+  font-size: 10.5px; font-weight: 600; line-height: 1.5; text-align: center; color: var(--ink-muted);
+}
+.navbar .tree-row { min-height: 31px; margin-block: 1px; }
+.navbar .tree-row.active { box-shadow: inset 2px 0 0 var(--accent); }
+.navbar [role='group'] { position: relative; }
+.navbar [role='group']::before { content: ''; position: absolute; top: 0; bottom: 3px; left: var(--guide); width: 1px; background: var(--line); pointer-events: none; }
+
+.navbar .nav-new-project-btn { border: 0; justify-content: flex-start; }
+.navbar .nav-new-project-btn:hover { border: 0; }
+
+@media (max-width: 48em) {
+  .nav-quick { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+  .nav-quick-item { height: 44px; font-size: 15px; }
+  .navbar .project-head, .navbar .project-toggle { min-height: 44px; }
+  .navbar .tree-row { min-height: 44px; }
+}
+/* short windows: the quick links sit two to a row so the explorer keeps its room */
+@media (max-height: 620px) {
+  .nav-quick { display: grid; grid-template-columns: 1fr 1fr; }
+}
+/* The blank chevron of a page without subpages also matched the general `.empty` notice style, which stretched its row. */
+.navbar .tree-chevron.empty, .shared-tree .tree-chevron.empty { padding: 0; height: 26px; }
