@@ -206,8 +206,7 @@ export function PageReader({ pageId, updatedAt, dark, workspaceName, workspaceHr
         if (!drawn.complete) return needEditor.current();
       }
       // Comments and highlights are the editor's to show.
-      const comments = await api.comments(pageId);
-      if (alive && comments.length) needEditor.current();
+      if (nextInfo.commentCount) needEditor.current();
     };
     reload.current = () => void load(false).catch(() => {});
     // Whatever goes wrong, the editor's page screen knows how to say so.

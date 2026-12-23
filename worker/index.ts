@@ -4,6 +4,7 @@ import { authStatus, bearerToken, currentUser, getMe, login, loginToken, logout,
 import type { Env } from './env.js';
 import { HttpError, json } from './http.js';
 import { withD1RetryEnv } from './d1.js';
+import { forgetMemos } from './memo.js';
 import { ensureSchema } from './migrate.js';
 import * as backup from './backup.js';
 import * as files from './files.js';
@@ -249,6 +250,9 @@ export default {
         headers: { ...extensionCorsHeaders(extOrigin), 'access-control-max-age': '86400' },
       });
     }
+    // Anything that may change data: stop trusting what was remembered, now and again once it has happened.
+    const changes = req.method !== 'GET' && req.method !== 'HEAD';
+    if (changes) forgetMemos();
     let user: User | null = null;
     let mcpTokenId: string | null = null;
     let res: Response;
@@ -261,7 +265,7 @@ export default {
         user = auth?.user ?? null;
         mcpTokenId = auth?.tokenId ?? null;
       } else {
-        user = await currentUser(req, env);
+        user = await currentUser(req, env, req.method === 'GET' && p.startsWith('/api/'));
       }
       const rate = p === '/mcp' || p.startsWith('/api/') || p.startsWith('/parties/') ? await checkRate(env, user, req) : null;
       const allowExtensionApi =
@@ -298,6 +302,7 @@ export default {
         res = json({ error: 'internal error' }, 500);
       }
     }
+    if (changes) forgetMemos();
     if (p === '/mcp' || p.startsWith('/api/') || p.startsWith('/parties/')) {
       // Private data must not be kept by caches or sniffed into another type.
       if (res.status !== 101 && (!res.headers.has('cache-control') || !res.headers.has('x-content-type-options') || (p.startsWith('/api/') && extOrigin))) {

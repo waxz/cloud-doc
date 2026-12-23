@@ -1,4 +1,5 @@
 import type { Env } from './env.js';
+import { memo } from './memo.js';
 import { cookie, getCookie, HttpError, json, newId, randomToken, readJson, sha256Hex, str } from './http.js';
 import { clientIp, signupAllowed } from './ratelimit.js';
 import { parseWorkspaceStyle } from './workspaces.js';
@@ -86,16 +87,31 @@ export async function revokeOtherAccess(req: Request, env: Env, userId: string):
   ]);
 }
 
-export async function currentUser(req: Request, env: Env): Promise<User | null> {
+type SessionRow = { id: string; email: string; name: string; role: User['role']; avatar_at: number; expires_at: number };
+
+// Who a session belongs to, for a few seconds: opening a page makes several requests at once, and each would ask D1.
+const SESSION_MEMO_MS = 10_000;
+const sessionMemo = memo<SessionRow | null>(SESSION_MEMO_MS);
+
+/**
+ * `recent` accepts an answer up to 10 s old, for reading only: a sign-out or a disabled account may take that long to
+ * reach other isolates (the one that made the change forgets at once). Admins are always looked up, and what a person
+ * may see or change is never remembered, only who they are.
+ */
+export async function currentUser(req: Request, env: Env, recent = false): Promise<User | null> {
   const token = bearerToken(req) ?? getCookie(req, SESSION_COOKIE);
   if (!token) return null;
-  const row = await env.DB.prepare(
-    `SELECT u.id, u.email, u.name, u.role, u.avatar_at FROM sessions s JOIN users u ON u.id = s.user_id
-     WHERE s.id = ? AND s.expires_at > ? AND u.disabled = 0`
-  )
-    .bind(await sha256Hex(token), Date.now())
-    .first<Omit<User, 'avatar'> & { avatar_at: number }>();
-  return row ? { id: row.id, email: row.email, name: row.name, role: row.role, avatar: avatarUrl(row.id, row.avatar_at) } : null;
+  const hash = await sha256Hex(token);
+  const load = () =>
+    env.DB.prepare(
+      `SELECT u.id, u.email, u.name, u.role, u.avatar_at, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id
+       WHERE s.id = ? AND s.expires_at > ? AND u.disabled = 0`
+    )
+      .bind(hash, Date.now())
+      .first<SessionRow>();
+  const row = recent ? await sessionMemo(hash, load, (r) => !!r && r.role !== 'admin') : await load();
+  if (!row || row.expires_at <= Date.now()) return null;
+  return { id: row.id, email: row.email, name: row.name, role: row.role, avatar: avatarUrl(row.id, row.avatar_at) };
 }
 
 export function requireUser(user: User | null): User {
@@ -110,18 +126,17 @@ export function requireAdmin(user: User | null): User {
 }
 
 async function mePayload(env: Env, user: User) {
-  const flags = await env.DB.prepare('SELECT can_create_workspaces FROM users WHERE id = ?')
-    .bind(user.id)
-    .first<{ can_create_workspaces: number }>();
-  const { results } = await env.DB.prepare(
+  const [flags, list] = await env.DB.batch([
+    env.DB.prepare('SELECT can_create_workspaces FROM users WHERE id = ?').bind(user.id),
+    env.DB.prepare(
     `SELECT w.id, w.name, w.style_json, m.role,
             (SELECT u.name FROM workspace_members om JOIN users u ON u.id = om.user_id
              WHERE om.workspace_id = w.id AND om.role = 'owner' LIMIT 1) AS owner_name
      FROM workspace_members m JOIN workspaces w ON w.id = m.workspace_id
      WHERE m.user_id = ? ORDER BY w.created_at`
-  )
-    .bind(user.id)
-    .all<{ id: string; name: string; style_json: string; role: 'owner' | 'admin' | 'member'; owner_name: string | null }>();
+    ).bind(user.id),
+  ]);
+  const results = list!.results as { id: string; name: string; style_json: string; role: 'owner' | 'admin' | 'member'; owner_name: string | null }[];
   const workspaces = results.map((w) => ({
     id: w.id,
     name: w.name,
@@ -130,7 +145,7 @@ async function mePayload(env: Env, user: User) {
     role: w.role,
     style: parseWorkspaceStyle(w.style_json),
   }));
-  return { user, canCreateWorkspaces: !!flags?.can_create_workspaces, workspaces };
+  return { user, canCreateWorkspaces: !!(flags!.results as { can_create_workspaces: number }[])[0]?.can_create_workspaces, workspaces };
 }
 
 async function me(env: Env, user: User): Promise<Response> {

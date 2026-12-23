@@ -296,6 +296,8 @@ export interface PageInfo {
   workspaceStyle?: WorkspaceStyle;
   path: { id: string; title: string }[];
   linkTarget?: { id: string; workspace_id: string } | null;
+  /** How many comments and highlights this person can see on it. */
+  commentCount?: number;
 }
 export interface SearchHit {
   kind: 'page';

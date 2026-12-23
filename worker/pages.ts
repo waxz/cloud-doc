@@ -64,47 +64,47 @@ export async function listPages(req: Request, env: Env, u: User | null, pid: str
 
 export async function getPage(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
   const access = await requirePage(req, env, u, id, 'viewer');
-  const etag = `W/"page-${id}-${access.page.updated_at}-${access.role}"`;
+  // The breadcrumb (root down to this page), a link's target and the number of comments, in one trip to D1.
+  const userId = u?.id ?? '';
+  const [crumbs, link, counted] = await env.DB.batch([
+    env.DB.prepare(
+      `WITH RECURSIVE up(id, parent_id, title, share_role, depth) AS (
+         SELECT id, parent_id, title, share_role, 0 FROM pages WHERE id = ?
+         UNION ALL SELECT p.id, p.parent_id, p.title, p.share_role, up.depth + 1 FROM pages p JOIN up ON p.id = up.parent_id)
+       SELECT id, title, share_role FROM up ORDER BY depth DESC`
+    ).bind(id),
+    env.DB.prepare(
+      `SELECT lp.id, pr.workspace_id FROM pages p
+       JOIN pages lp ON lp.id = p.link_page_id
+       JOIN projects pr ON pr.id = lp.project_id
+       WHERE p.id = ? AND p.link_page_id IS NOT NULL`
+    ).bind(id),
+    env.DB.prepare(`SELECT COUNT(*) AS n FROM comments c WHERE ${VISIBLE_COMMENTS}`).bind(id, userId, userId),
+  ]);
+  const path = crumbs!.results as { id: string; title: string; share_role: 'none' | Role | null }[];
+  const linkRow = (link!.results as { id: string; workspace_id: string }[])[0];
+  const commentCount = access.viaShare && !atLeast(access.role, 'commenter') ? 0 : (counted!.results as { n: number }[])[0]!.n;
+  const { project } = access;
+  const etag = `W/"page-${id}-${access.page.updated_at}-${access.role}-${commentCount}"`;
   if (req.headers.get('if-none-match') === etag) {
     return new Response(null, {
       status: 304,
       headers: { etag, 'cache-control': 'private, no-cache', 'x-content-type-options': 'nosniff' },
     });
   }
-  const project = await env.DB.prepare(
-    'SELECT p.id, p.name, p.workspace_id, w.style_json FROM projects p JOIN workspaces w ON w.id = p.workspace_id WHERE p.id = ?'
-  )
-    .bind(access.page.project_id)
-    .first<{ id: string; name: string; workspace_id: string; style_json: string }>();
-  // Breadcrumb from the root down to this page.
-  const { results: path } = await env.DB.prepare(
-    `WITH RECURSIVE up(id, parent_id, title, share_role, depth) AS (
-       SELECT id, parent_id, title, share_role, 0 FROM pages WHERE id = ?
-       UNION ALL SELECT p.id, p.parent_id, p.title, p.share_role, up.depth + 1 FROM pages p JOIN up ON p.id = up.parent_id)
-     SELECT id, title, share_role FROM up ORDER BY depth DESC`
-  )
-    .bind(id)
-    .all<{ id: string; title: string; share_role: 'none' | Role | null }>();
   // Through a share link, only show the part of the tree the link covers.
   const rootIdx = access.shareRootId ? path.findIndex((p) => p.id === access.shareRootId) : 0;
   let visible = (rootIdx >= 0 ? path.slice(rootIdx) : path.filter((p) => p.id === id))
     .filter((p) => !access.shareToken || p.share_role !== 'none' || p.id === id)
     .map(({ id: pid, title }) => ({ id: pid, title }));
-  const linkRow = await env.DB.prepare(
-    `SELECT lp.id, pr.workspace_id FROM pages p
-     JOIN pages lp ON lp.id = p.link_page_id
-     JOIN projects pr ON pr.id = lp.project_id
-     WHERE p.id = ? AND p.link_page_id IS NOT NULL`
-  )
-    .bind(id)
-    .first<{ id: string; workspace_id: string }>();
   return json(
     {
       page: access.page,
       role: access.role,
       viaShare: access.viaShare,
-      project: access.viaShare ? null : project ? { id: project.id, name: project.name, workspace_id: project.workspace_id } : null,
-      workspaceStyle: parseWorkspaceStyle(project?.style_json),
+      project: access.viaShare ? null : { id: access.page.project_id, name: project.name, workspace_id: project.workspace_id },
+      workspaceStyle: parseWorkspaceStyle(project.style_json),
+      commentCount,
       path: visible,
       linkTarget: linkRow ?? null,
     },
@@ -1132,6 +1132,9 @@ export async function restoreVersion(req: Request, env: Env, u: User | null, id:
 
 // ---------- comments ----------
 
+/** A page's comments that one person may see; bind the page id, then their id twice. */
+const VISIBLE_COMMENTS = `c.page_id = ? AND (c.visibility = 'public' OR c.author_id = ? OR (c.visibility = 'mentioned' AND instr(c.visible_to_json, '"' || ? || '"') > 0))`;
+
 export async function listComments(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
   const access = await requirePage(req, env, u, id, 'viewer');
   // A published (view-only) link shows the page, not the team's discussion.
@@ -1140,7 +1143,7 @@ export async function listComments(req: Request, env: Env, u: User | null, id: s
   const { results } = await env.DB.prepare(
     `SELECT c.id, c.thread_id, c.author_id, c.author_name, u.avatar_at AS author_avatar_at, c.quote, c.quote_page, c.quote_rects, c.quote_pdf_url, c.quote_pdf_fingerprint, c.quote_color, c.quote_shape, c.quote_start, c.quote_end, c.body, c.created_at, c.edited_at, c.resolved_at, c.resolved_by_name, c.visibility, c.parent_id
      FROM comments c LEFT JOIN users u ON u.id = c.author_id
-     WHERE c.page_id = ? AND (c.visibility = 'public' OR c.author_id = ? OR (c.visibility = 'mentioned' AND instr(c.visible_to_json, '"' || ? || '"') > 0))
+     WHERE ${VISIBLE_COMMENTS}
      ORDER BY c.created_at`
   )
     .bind(id, userId, userId)
@@ -1571,7 +1574,7 @@ export async function pageSnapshot(req: Request, env: Env, u: User | null, id: s
     });
   }
   const immutable = versionParam !== null && versionParam === String(access.page.updated_at);
-  return new Response(await exportRoom(env, id), {
+  return new Response(await exportRoom(env, id, access.cold), {
     headers: {
       'content-type': 'application/octet-stream',
       etag,

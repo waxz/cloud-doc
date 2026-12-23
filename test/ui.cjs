@@ -313,6 +313,8 @@ const errors = [];
   await shot(bob, 'ui-workspace-overview');
   await treeRow(bob, 'Roadmap').click();
   await editorHas(bob, 'Ship the beta in March.');
+  // if this page needs the editor, the reader covers it until it is ready: let that finish before looking at the header
+  await bob.waitForFunction(() => !document.querySelector('.page-preview'), null, { timeout: 15000 });
   // (in the light reader or in the editor, whichever the page needs: the mode switch says Read in both)
   assert.equal(await bob.locator('.page-bar input[value="read"]').first().isChecked(), true, 'opened existing page defaults to Read mode');
   await bob.locator('.outline-float').waitFor({ timeout: 5000 });
