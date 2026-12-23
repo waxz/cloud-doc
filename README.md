@@ -153,7 +153,7 @@ Publish a single **page** (with or without subpages), an entire **project**, or 
 
 ### On every screen
 
-A phone-first layout (slide-out page tree, bottom-sheet panels), hideable sidebars on both workspace and shared pages, full-width mode on the desktop, and a dark theme that follows your system.
+A phone-first layout (slide-out page tree, bottom-sheet panels), hideable sidebars on both workspace and shared pages, full-width mode on the desktop, and themes: System, Light, Dark, Paper, Newsletter and Hacker (the palette button in the page header; remembered per browser).
 
 <table>
 <tr>
@@ -179,7 +179,7 @@ A phone-first layout (slide-out page tree, bottom-sheet panels), hideable sideba
 | **Storage** | Per-workspace WebDAV or Cloudflare R2 S3-compatible storage · shared storages with per-user limits · **per-workspace storage and page limits** · move, back up and restore a workspace · encrypted credentials |
 | **Admin** | Accounts and registration links · single-use **password recovery links** in user management · shared storages · per-user usage, request rate and errors · **open registration switch for a playground** with limits, request limits and an account cap · contact email on the sign-in page |
 | **Sign-in** | Admin contact email and user-specific **password recovery links** for forgotten passwords · **recovery mode** (`RECOVERY_SECRET` in the Cloudflare dashboard) for a forgotten admin password · guests read a snapshot with no live connection |
-| **Everywhere** | Responsive layout for phones and tablets · dark theme · export to Markdown, HTML or PDF |
+| **Everywhere** | Responsive layout for phones and tablets · six themes · export to Markdown, HTML or PDF |
 
 The full tour is in **[docs/FEATURES.md](docs/FEATURES.md)**.
 
@@ -289,7 +289,7 @@ Cloud Doc is young. What's done, and what comes next, roughly in order.
 - [x] **Server HTML Clips & Inspector**: safe sandboxed HTML snapshot rendering (`HtmlReader`), highlights & anchored notes, clickable `#keyword` search/filter in Clips & Search, browser-local default workspace preference, and inline DOM element inspector/cleaner (`Remove`, `Keep only`, `Undo`, `Save HTML`)
 
 **Next**
-- [ ] **Trash**: restore deleted pages (deleting is permanent today)
+- [x] **Trash**: deleted pages can be restored or removed for good (the Trash is not emptied automatically)
 - [ ] **Diagrams**: Mermaid and draw.io blocks
 - [ ] **Callout** and **table-of-contents** blocks
 - [ ] **Labels** and recent pages view

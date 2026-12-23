@@ -1,15 +1,23 @@
 import '@mantine/core/styles.css';
 import '@blocknote/core/fonts/inter.css';
-import '@blocknote/mantine/style.css';
+// BlockNote's own rules only: its style.css also carries a second copy of every Mantine component style, already loaded above.
+import '@blocknote/mantine/blocknoteStyles.css';
 import './styles.css';
+import './sidebar.css';
+import './modern.css';
+import './themes.css';
 import { MantineProvider, createTheme, type MantineColorsTuple } from '@mantine/core';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import { startPageEarly } from './early';
 import { watchBrowserErrors } from './errorLog';
+import { restoreTheme } from './themes';
 import { syncVisualViewport } from './viewport';
 
 syncVisualViewport();
 watchBrowserErrors();
+restoreTheme();
+startPageEarly();
 
 const UI_FONT = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
 

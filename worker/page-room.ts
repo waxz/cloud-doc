@@ -627,6 +627,11 @@ export class PageRoom extends YServer<Env> {
         await this.ctx.storage.deleteAll();
         return new Response(null, { status: 204 });
       }
+      // The page went to the trash: close the editors on it, keeping the document.
+      if (request.method === 'POST' && path === '/evict') {
+        for (const conn of this.getConnections()) conn.close(4404, 'page deleted');
+        return new Response(null, { status: 204 });
+      }
       // Workspace backups: the page's current document as Yjs bytes, and the way back in.
       if (request.method === 'GET' && path === '/export') {
         return new Response(Y.encodeStateAsUpdate(this.document) as Uint8Array<ArrayBuffer>, { headers: { 'content-type': 'application/octet-stream' } });

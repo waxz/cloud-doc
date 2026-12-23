@@ -1,17 +1,19 @@
 import { ActionIcon, Breadcrumbs, Button, CloseButton, Drawer, Group, Loader, Menu, Text, Tooltip } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { IconArrowsHorizontal, IconArrowsMinimize, IconChevronRight, IconDots, IconDownload, IconEye, IconEyeOff, IconFolder, IconHistory, IconHome, IconListDetails, IconHighlight, IconMessages, IconPaperclip, IconShare, IconStar, IconStarFilled } from '@tabler/icons-react';
+import { IconArrowsHorizontal, IconArrowsMinimize, IconDots, IconEye, IconEyeOff, IconFolder, IconHistory, IconHome, IconListDetails, IconHighlight, IconMessages, IconPaperclip, IconShare, IconStar, IconStarFilled, IconCheck,
+} from '@tabler/icons-react';
 import { useCallback, useEffect, useState, useRef, useMemo } from 'react';
 import { api, ApiError, atLeast, type FileInfo, type PageInfo, type User, type WorkspaceStyle } from './api';
 import { isHtmlComment } from './blocks';
 import { readCachedPage, writeCachedPage } from './cache';
+import { takeEarlyPage } from './early';
 import { CommentsPanel } from './CommentsPanel';
 import { type Editor, PageEditor, type Person } from './Editor';
 import { FilesPanel, insertFile, uploadInto } from './FilesPanel';
 import { HistoryPanel } from './HistoryPanel';
 import { OutlinePanel } from './OutlinePanel';
 import { href, navigate } from './route';
-import { ShareDialog } from './ShareDialog';
+import { OnceOpened, ShareDialog } from './lazy';
 import { ThreadPopover } from './ThreadPopover';
 import { colorFor, debounced, download, errorText, getFavorites, readStoredWidth, saveStoredWidth, startWidthDrag, toggleFavorite } from './util';
 
@@ -208,7 +210,7 @@ export function PageView({ workspaceId, workspaceName, workspaceHref, workspaceS
       setInfo((cur) => cur ?? cached.info!);
       setTitle((cur) => cur || cached.info!.page.title);
     });
-    api.page(pageId).then(
+    (takeEarlyPage(pageId) ?? api.page(pageId)).then(
       (data) => {
         if (cancelled) return;
         if (data.linkTarget) {
@@ -509,7 +511,7 @@ export function PageView({ workspaceId, workspaceName, workspaceHref, workspaceS
         <Group justify="space-between" className="page-header" wrap="nowrap" gap="xs">
           <Group gap={6} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
             {leading}
-            <Breadcrumbs separator={<IconChevronRight size={13} className="crumb-sep" />} className="crumbs" separatorMargin={4}>
+            <Breadcrumbs separator={<span className="crumb-sep" aria-hidden="true">/</span>} className="crumbs" separatorMargin={4}>
               {breadcrumbItems}
             </Breadcrumbs>
           </Group>
@@ -559,45 +561,30 @@ export function PageView({ workspaceId, workspaceName, workspaceHref, workspaceS
                     <span>{hideAnnotations ? 'Notes off' : 'Notes on'}</span>
                   </button>
                 </Tooltip>
-                {me && (
-                  <Tooltip label={starred ? 'Remove from favorites' : 'Add to favorites'}>
-                    <ActionIcon variant={starred ? 'light' : 'default'} color={starred ? 'yellow' : undefined} size="md" aria-label={starred ? 'Remove from favorites' : 'Add to favorites'} aria-pressed={starred} onClick={() => toggleFavorite(pageId)}>
-                      {starred ? <IconStarFilled size={17} /> : <IconStar size={17} />}
-                    </ActionIcon>
-                  </Tooltip>
-                )}
-                <Tooltip label={wide ? 'Reading width' : 'Full width'}>
-                  <ActionIcon variant={wide ? 'light' : 'default'} size="md" aria-label={wide ? 'Reading width' : 'Full width'} aria-pressed={wide} onClick={toggleWide}>
-                    {wide ? <IconArrowsMinimize size={17} /> : <IconArrowsHorizontal size={17} />}
-                  </ActionIcon>
-                </Tooltip>
-                <Menu position="bottom-end" withinPortal>
+                <Menu position="bottom-end" withinPortal width={220}>
                   <Menu.Target>
-                    <Tooltip label="Export"><ActionIcon variant="default" size="md" aria-label="Export page"><IconDownload size={17} /></ActionIcon></Tooltip>
+                    <ActionIcon variant="default" size="md" aria-label="Page options">
+                      <IconDots size={17} />
+                    </ActionIcon>
                   </Menu.Target>
-                  <Menu.Dropdown>{exportItems}</Menu.Dropdown>
+                  <Menu.Dropdown>
+                    {panels
+                      .filter((p) => p.show)
+                      .map((p) => (
+                        <Menu.Item key={p.key} leftSection={p.icon} rightSection={panel === p.key ? <IconCheck size={14} /> : null} onClick={() => toggle(p.key)}>
+                          {PANEL_TITLE[p.key]}
+                        </Menu.Item>
+                      ))}
+                    <Menu.Divider />
+                    {me && <Menu.Item leftSection={starred ? <IconStarFilled size={16} /> : <IconStar size={16} />} onClick={() => toggleFavorite(pageId)}>{starred ? 'Remove from favorites' : 'Add to favorites'}</Menu.Item>}
+                    <Menu.Item leftSection={wide ? <IconArrowsMinimize size={16} /> : <IconArrowsHorizontal size={16} />} onClick={toggleWide}>{wide ? 'Reading width' : 'Full width'}</Menu.Item>
+                    <Menu.Divider />
+                    <Menu.Label>Export</Menu.Label>
+                    {exportItems}
+                  </Menu.Dropdown>
                 </Menu>
-                <div className="header-panel-group" role="group" aria-label="Page panels">
-                  {panels
-                    .filter((p) => p.show)
-                    .map((p) => (
-                      <Tooltip key={p.key} label={PANEL_TITLE[p.key]}>
-                        <ActionIcon
-                          className="header-panel-btn"
-                          variant={panel === p.key ? 'light' : 'subtle'}
-                          color={panel === p.key ? undefined : 'gray'}
-                          size="sm"
-                          onClick={() => toggle(p.key)}
-                          aria-label={PANEL_TITLE[p.key]}
-                          aria-pressed={panel === p.key}
-                        >
-                          {p.icon}
-                        </ActionIcon>
-                      </Tooltip>
-                    ))}
-                </div>
                 {canShare && (
-                  <Button size="compact-sm" variant="filled" radius="md" leftSection={<IconShare size={14} />} onClick={() => setShareOpen(true)} ml={2}>
+                  <Button size="compact-sm" variant="filled" radius="md" leftSection={<IconShare size={14} />} data-share onClick={() => setShareOpen(true)} ml={2}>
                     Share
                   </Button>
                 )}
@@ -695,6 +682,7 @@ export function PageView({ workspaceId, workspaceName, workspaceHref, workspaceS
         </>
       )}
       {canComment && !hideAnnotations && <ThreadPopover pageId={pageId} me={me} role={info.role} dark={dark} onOpenPanel={(id) => window.dispatchEvent(new CustomEvent('cloud-doc-open-comment', { detail: id }))} onError={onError} />}
+      <OnceOpened open={shareOpen}>
       <ShareDialog
         scope={{ kind: 'page', id: pageId, name: title || info.page.title || 'Untitled' }}
         workspaceId={workspaceId ?? info.project?.workspace_id}
@@ -703,6 +691,7 @@ export function PageView({ workspaceId, workspaceName, workspaceHref, workspaceS
         onClose={() => setShareOpen(false)}
         onError={onError}
       />
+      </OnceOpened>
     </div>
   );
 }

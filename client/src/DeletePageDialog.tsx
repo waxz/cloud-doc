@@ -11,8 +11,9 @@ export function DeletePageDialog({ page, preview, onCancel, onConfirm }: {
   page: Page | null;
   preview: DeletePreview | null;
   onCancel: () => void;
-  onConfirm: (deleteFiles: boolean) => Promise<void>;
+  onConfirm: (forever: boolean, deleteFiles: boolean) => Promise<void>;
 }) {
+  const [forever, setForever] = useState(false);
   const [deleteFiles, setDeleteFiles] = useState(false);
   const [busy, setBusy] = useState(false);
   const files = preview?.files ?? [];
@@ -30,9 +31,12 @@ export function DeletePageDialog({ page, preview, onCancel, onConfirm }: {
               ? `This linked shortcut and ${subpages} item${subpages === 1 ? '' : 's'} nested under it will be removed. The original note and its files are kept.`
               : 'This linked shortcut will be removed. The original note and its files stay intact.'
             : subpages > 0
-              ? `The page and its ${subpages} subpage${subpages === 1 ? '' : 's'}, with all their saved versions, will be deleted.`
-              : 'The page and its saved versions will be deleted.'}
+              ? `The page and its ${subpages} subpage${subpages === 1 ? '' : 's'} will ${forever ? 'be deleted for good, with all their saved versions' : 'move to the Trash, where they can be restored'}.`
+              : forever ? 'The page and its saved versions will be deleted for good.' : 'The page will move to the Trash, where it can be restored.'}
         </Text>
+        {!page?.link_page_id && (
+          <Checkbox checked={forever} onChange={(e) => setForever(e.currentTarget.checked)} label="Delete forever instead" description="This cannot be undone." />
+        )}
         {files.length > 0 && (
           <>
             <Text size="sm" fw={500}>Files used by {subpages > 0 ? 'these pages' : 'this page'}</Text>
@@ -53,7 +57,7 @@ export function DeletePageDialog({ page, preview, onCancel, onConfirm }: {
               ))}
             </List>
             {shared.length > 0 && <Text size="xs" c="dimmed">Files that other pages use are always kept, and stay in the workspace’s Files.</Text>}
-            {alone.length > 0 && (
+            {forever && alone.length > 0 && (
               <Checkbox
                 checked={deleteFiles}
                 onChange={(e) => setDeleteFiles(e.currentTarget.checked)}
@@ -65,9 +69,9 @@ export function DeletePageDialog({ page, preview, onCancel, onConfirm }: {
           </>
         )}
         <Group justify="flex-end" mt="xs">
-          <Button variant="default" onClick={onCancel}>Cancel</Button>
-          <Button color="red" loading={busy} disabled={!preview} onClick={async () => { setBusy(true); try { await onConfirm(deleteFiles && alone.length > 0); } finally { setBusy(false); setDeleteFiles(false); } }}>
-            {page?.link_page_id ? 'Remove link' : 'Delete'}
+          <Button variant="default" onClick={() => { setForever(false); setDeleteFiles(false); onCancel(); }}>Cancel</Button>
+          <Button color="red" loading={busy} disabled={!preview} onClick={async () => { setBusy(true); try { await onConfirm(forever, forever && deleteFiles && alone.length > 0); } finally { setBusy(false); setForever(false); setDeleteFiles(false); } }}>
+            {page?.link_page_id ? 'Remove link' : forever ? 'Delete forever' : 'Move to Trash'}
           </Button>
         </Group>
       </Stack>

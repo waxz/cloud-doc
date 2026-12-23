@@ -27,10 +27,25 @@ const errors = [];
     const p = await c.newPage();
     p.on('pageerror', (e) => errors.push(`${label}: ${e.message}`));
     opened.push([label, p]);
+    // Opening a page's address shows a text preview until the editor has it: let tests see the settled page.
+    for (const method of ['goto', 'reload']) {
+      const original = p[method].bind(p);
+      p[method] = async (...args) => {
+        const result = await original(...args);
+        if (/\/w\/[^/]+\/p\//.test(p.url())) {
+          await p.waitForFunction(() => document.querySelector('.page-opening') && !document.querySelector('.page-preview'), null, { timeout: 15000 }).catch(() => {});
+        }
+        return result;
+      };
+    }
     return p;
   };
   const shot = (p, name) => p.screenshot({ path: `${SHOTS}/${name}.png` });
   const btn = (p, name) => p.getByRole('button', { name, exact: true });
+  const openPanel = async (p, name) => {
+    await p.getByRole('button', { name: 'Page options', exact: true }).click();
+    await p.getByRole('menuitem', { name, exact: true }).click();
+  };
   const headingSize = (p, withAttr = true) => p.evaluate((hasAttr) => {
     const block = document.createElement('div');
     block.className = 'bn-block-outer';
@@ -162,7 +177,7 @@ const errors = [];
   assert.equal(await headingSize(alice), 21, 'tablet H1 uses balanced tablet typography');
   await alice.setViewportSize({ width: 1280, height: 820 });
   await alice.fill('.title', 'R&D <guide> &amp;');
-  await btn(alice, 'Export page').click();
+  await btn(alice, 'Page options').click();
   const htmlDownloadPromise = alice.waitForEvent('download');
   await alice.getByRole('menuitem', { name: 'Download HTML' }).click();
   const htmlDownload = await htmlDownloadPromise;
@@ -298,7 +313,10 @@ const errors = [];
   await shot(bob, 'ui-workspace-overview');
   await treeRow(bob, 'Roadmap').click();
   await editorHas(bob, 'Ship the beta in March.');
-  assert.equal(await bob.locator('.title').evaluate((el) => el.readOnly), true, 'opened existing page defaults to Read mode');
+  // if this page needs the editor, the reader covers it until it is ready: let that finish before looking at the header
+  await bob.waitForFunction(() => !document.querySelector('.page-preview'), null, { timeout: 15000 });
+  // (in the light reader or in the editor, whichever the page needs: the mode switch says Read in both)
+  assert.equal(await bob.locator('.page-bar input[value="read"]').first().isChecked(), true, 'opened existing page defaults to Read mode');
   await bob.locator('.outline-float').waitFor({ timeout: 5000 });
   await bob.locator('.page-header .crumb-workspace').waitFor({ state: 'visible', timeout: 5000 });
   await bob.locator('.page-header .crumb-project', { hasText: 'General' }).waitFor({ state: 'visible', timeout: 5000 });
@@ -331,7 +349,7 @@ const errors = [];
   await panel.locator('.composer').getByRole('button', { name: 'Add emoji' }).click();
   await bob.locator('.emoji', { hasText: '🤔' }).click();
   await submitTwice(bob, panel.getByRole('button', { name: 'Save note', exact: true }));
-  await alice.getByRole('button', { name: 'Highlights', exact: true }).click();
+  await openPanel(alice, 'Highlights');
   await alice.getByText('Is March realistic?').waitFor({ timeout: 8000 });
   await alice.locator('.dthread-actions').getByRole('button', { name: 'Reply', exact: true }).first().click();
   await alice.locator('.thread-composer .bn-editor').click();
@@ -345,7 +363,7 @@ const errors = [];
   await alice.getByRole('button', { name: /Resolved · 1/ }).click();
   await alice.getByText(/Resolved by/).waitFor();
   // and a page-level discussion
-  await alice.getByRole('button', { name: 'Discussion', exact: true }).click();
+  await openPanel(alice, 'Discussion');
   await alice.locator('.composer .comment-editor .bn-editor').click();
   await alice.keyboard.type('Kickoff #plan with https://example.com ');
   await alice.locator('.side-panel .composer').getByRole('button', { name: 'Add emoji' }).click();
@@ -367,7 +385,7 @@ const errors = [];
   console.log('✓ comments: highlight from the toolbar, live reply, resolve, discussion with tag and link');
 
   // --- history in Alice's storage ---
-  await alice.getByRole('button', { name: 'History' }).click();
+  await openPanel(alice, 'History');
   await btn(alice, 'Save a version now').click();
   await alice.locator('.version').first().waitFor();
   await alice.click('.bn-editor p >> nth=0', { position: { x: 4, y: 8 } }); // not on the highlighted word, which would open its comment
@@ -383,7 +401,7 @@ const errors = [];
   console.log('✓ history: save, preview, restore reaches other editors');
 
   // --- files panel ---
-  await alice.getByRole('button', { name: 'Files', exact: true }).click();
+  await openPanel(alice, 'Files');
   await alice.locator('.side-panel').getByText('diagram.png').waitFor();
   await alice.locator('.side-panel').getByText('checklist.pdf').waitFor();
   // the workspace's Files window lists them too, with where they are used
@@ -452,7 +470,10 @@ const errors = [];
   assert.equal(await visitor.getAttribute('.bn-editor', 'contenteditable'), 'false', 'visitor is read-only');
   assert.equal(guestSockets, 0, 'a guest opens no live connection');
   assert.equal(await btn(visitor, 'Share').count(), 0);
-  assert.equal(await visitor.getByRole('button', { name: 'History' }).count(), 0, 'no history through a link');
+  await visitor.getByRole('button', { name: 'Page options' }).click();
+  await visitor.getByRole('menuitem', { name: 'Outline' }).waitFor();
+  assert.equal(await visitor.getByRole('menuitem', { name: 'History' }).count(), 0, 'no history through a link');
+  await visitor.keyboard.press('Escape');
   console.log('✓ private project hidden; public link is read-only');
 
   // --- explorer: fold a project, search titles, workspace buttons on top, dark mode in the page header ---
@@ -462,21 +483,56 @@ const errors = [];
     const y = (sel) => document.querySelector(sel)?.getBoundingClientRect().top ?? -1;
     return { settings: y('button[aria-label="Workspace settings"]'), files: y('button[aria-label="Workspace files"]'), search: y('input[placeholder^="Search workspace"]'), tree: y('.tree-row') };
   });
-  assert.ok(order.settings > 0 && order.settings < order.search && order.files < order.search && order.search < order.tree, 'workspace settings and files sit above the search and the tree');
+  assert.ok(order.search > 0 && order.search < order.tree && order.tree < order.files && order.files < order.settings, 'search sits above the tree; files and workspace settings below it');
   await alice.locator('.me-button').click();
   assert.equal(await alice.getByRole('menuitem', { name: /Dark mode|Light mode/ }).count(), 0, 'no dark mode in the account menu');
   assert.equal(await alice.getByRole('menuitem', { name: 'Storage', exact: true }).count(), 0, 'storage lives inside Settings');
   await alice.keyboard.press('Escape');
   const schemeBefore = await alice.evaluate(() => document.documentElement.getAttribute('data-mantine-color-scheme'));
-  await alice.getByRole('button', { name: /^(Dark|Light) mode$/ }).first().click();
-  assert.notEqual(await alice.evaluate(() => document.documentElement.getAttribute('data-mantine-color-scheme')), schemeBefore, 'the switch in the page header changes the theme');
-  await alice.getByRole('button', { name: /^(Dark|Light) mode$/ }).first().click();
+  const pickTheme = async (name) => {
+    await alice.getByRole('button', { name: 'Theme', exact: true }).first().click();
+    await alice.getByRole('menuitem', { name, exact: true }).click();
+  };
+  const rootAttr = (name) => alice.evaluate((n) => document.documentElement.getAttribute(n), name);
+  await pickTheme(schemeBefore === 'dark' ? 'Light' : 'Dark');
+  assert.notEqual(await rootAttr('data-mantine-color-scheme'), schemeBefore, 'the theme menu in the page header changes the theme');
+  for (const [name, id, scheme] of [['Paper', 'paper', 'light'], ['Newsletter', 'newsletter', 'light'], ['Hacker', 'hacker', 'dark']]) {
+    await pickTheme(name);
+    assert.equal(await rootAttr('data-theme'), id);
+    assert.equal(await rootAttr('data-mantine-color-scheme'), scheme);
+    await shot(alice, `ui-theme-${id}`);
+  }
+  await alice.reload();
+  await alice.getByRole('button', { name: 'Theme', exact: true }).first().waitFor();
+  assert.equal(await rootAttr('data-theme'), 'hacker', 'the theme is remembered');
+  await pickTheme(schemeBefore === 'dark' ? 'Dark' : 'Light');
+  assert.equal(await rootAttr('data-theme'), null);
   // fold a project: its pages go, its name and count stay
+  await alice.getByRole('button', { name: 'Collapse all projects' }).click();
+  assert.equal(await nav(alice).locator('.tree-row').count(), 0, 'collapse all folds every project');
+  await alice.getByRole('button', { name: 'Expand all projects' }).click();
+  await nav(alice).getByText('Hiring plan').first().waitFor();
+  await shot(alice, 'ui-sidebar');
+  // delete to the Trash and bring it back
+  await treeRow(alice, 'Hiring plan').hover();
+  await alice.getByRole('button', { name: 'Actions for Hiring plan' }).click();
+  await alice.getByRole('menuitem', { name: 'Delete' }).click();
+  await btn(alice, 'Move to Trash').click();
+  await treeRow(alice, 'Hiring plan').waitFor({ state: 'detached' });
+  await btn(alice, 'Trash').click();
+  await alice.locator('.trash-row', { hasText: 'Hiring plan' }).waitFor();
+  await shot(alice, 'ui-trash');
+  await btn(alice, 'Restore Hiring plan').click();
+  await treeRow(alice, 'Hiring plan').waitFor();
+  await alice.getByRole('button', { name: /^Inbox/ }).click();
+  await alice.getByRole('dialog').getByText(/mentions you|mentioned you/).first().waitFor();
+  await shot(alice, 'ui-inbox');
+  await alice.keyboard.press('Escape');
   await alice.getByRole('button', { name: 'Collapse Leadership' }).click();
   assert.equal(await nav(alice).getByText('Hiring plan').count(), 0, 'a folded project hides its pages');
-  await nav(alice).getByText('(1)').waitFor();
+  await nav(alice).locator('.project-toggle[aria-expanded="false"] .project-count', { hasText: '1' }).waitFor();
   await alice.reload();
-  await nav(alice).getByText('(1)').waitFor(); // remembered
+  await nav(alice).locator('.project-toggle[aria-expanded="false"] .project-count', { hasText: '1' }).waitFor(); // remembered
   await alice.getByRole('button', { name: 'Expand Leadership' }).click();
   await nav(alice).getByText('Hiring plan').first().waitFor();
   // title search needs no request and finds by title only
@@ -538,12 +594,14 @@ const errors = [];
   console.log('✓ limits: usage and limits in workspace settings, playground defaults in the admin panel');
 
   // --- project settings: read only or editable ---
-  await alice.getByRole('button', { name: 'Settings for General' }).click();
+  await alice.getByRole('button', { name: 'Menu for project General' }).click();
+  await alice.getByRole('menuitem', { name: 'Project settings' }).click();
   await alice.getByRole('dialog').getByText('Project settings').waitFor();
   await alice.getByRole('switch', { name: /Read only/ }).check({ force: true });
   await btn(alice, 'Save').click();
   await nav(alice).locator('svg[aria-label="Read only"]').waitFor();
-  await alice.getByRole('button', { name: 'Settings for General' }).click();
+  await alice.getByRole('button', { name: 'Menu for project General' }).click();
+  await alice.getByRole('menuitem', { name: 'Project settings' }).click();
   await alice.getByRole('switch', { name: /Read only/ }).uncheck({ force: true });
   await btn(alice, 'Save').click();
   await nav(alice).locator('svg[aria-label="Read only"]').waitFor({ state: 'detached' });
@@ -646,7 +704,7 @@ const errors = [];
     await page.getByRole('button', { name: 'Close outline' }).click();
     await page.locator('.outline-float').waitFor({ state: 'detached' });
     assert.equal(await width(), before, `${who}: closing the outline leaves the page exactly where it was`);
-    await page.getByRole('button', { name: 'Outline', exact: true }).click();
+    await openPanel(page, 'Outline');
     await page.locator('.outline-float').waitFor();
     await page.waitForTimeout(300);
     assert.equal(await width(), before, `${who}: opening the outline leaves the page exactly where it was`);
@@ -656,7 +714,7 @@ const errors = [];
   console.log('✓ outline: default open floating card on desktop; the page width never changes');
 
   // --- history: what it takes up, and a way to clear it ---
-  await alice.getByRole('button', { name: 'History', exact: true }).click();
+  await openPanel(alice, 'History');
   await alice.getByText("This page's history").waitFor();
   await btn(alice, 'Save a version now').click();
   await alice.getByText(/1 version \(/).waitFor();
@@ -670,6 +728,10 @@ const errors = [];
   const broken = await alice.context().newPage();
   await broken.route('**/assets/PageView-*.js', (r) => r.abort());
   await broken.goto(alice.url());
+  // a page the light reader can show still reads; the message comes when the editor is asked for
+  const options = broken.locator('.page-reader [aria-label="Page options"]');
+  await Promise.race([options.waitFor(), broken.getByText("This page couldn't be shown").waitFor()]);
+  if (await options.count()) await options.click();
   await broken.getByText("This page couldn't be shown").waitFor({ timeout: 15000 });
   await broken.getByRole('button', { name: 'Reload' }).waitFor();
   await broken.close();
@@ -914,7 +976,7 @@ const errors = [];
   await submitTwice(alice, btn(alice, 'Save note'));
   await alice.getByText('Shared note: verify the subgroup analysis. #methods', { exact: true }).waitFor();
   await bob.goto(alice.url());
-  await bob.getByRole('button', { name: 'Highlights', exact: true }).click();
+  await openPanel(bob, 'Highlights');
   await bob.locator('.side-panel').getByText('Shared note: verify the subgroup analysis. #methods', { exact: true }).waitFor();
   console.log('✓ research paper: selected text becomes an anchored shared note visible to a collaborator');
 
@@ -952,11 +1014,12 @@ const errors = [];
   await newPage(alice, 'General');
   await alice.locator('.bn-editor').waitFor();
   await alice.fill('.title', 'Cited Companion');
+  await alice.locator('.page-updated').waitFor();
   await alice.locator('.bn-editor').click();
   await alice.keyboard.type('Reference [./Roadmap');
   await alice.getByText('[./Roadmap.md]').first().click();
   await alice.locator('.bn-editor a[href*="/p/"]', { hasText: '[./Roadmap.md]' }).waitFor();
-  await btn(alice, 'Highlights').click();
+  await openPanel(alice, 'Highlights');
   await alice.locator('.side-panel-resizer').waitFor();
   const resizerBox = await alice.locator('.side-panel-resizer').boundingBox();
   await alice.mouse.move(resizerBox.x + resizerBox.width / 2, resizerBox.y + 80);
@@ -965,7 +1028,7 @@ const errors = [];
   await alice.mouse.up();
   const cachedWidth = await alice.evaluate(() => Number(localStorage.getItem('cloud-doc-side-panel-width')));
   assert.ok(cachedWidth > 400, `side panel width is cached after dragging (${cachedWidth})`);
-  await btn(alice, 'Highlights').click();
+  await openPanel(alice, 'Highlights');
   console.log('✓ [./note.md] citations work in editor and resizable side panel width persists');
 
   // a second workspace, made from the workspace menu: lands in it, with no error about it not existing
@@ -1186,7 +1249,7 @@ const errors = [];
     }
 
     // 2. Remote URL download via Files panel "From URL"
-    await alice.getByRole('button', { name: 'Files', exact: true }).click();
+    await openPanel(alice, 'Files');
     await alice.getByRole('button', { name: 'From URL' }).click();
     await alice.getByLabel('Remote file URL').fill(`http://127.0.0.1:${remotePort}/remote-diagram.png`);
     await alice.getByRole('button', { name: 'Save', exact: true }).click();
@@ -1246,10 +1309,12 @@ const errors = [];
     await alice.keyboard.press('Enter');
     await alice.keyboard.type('const answer: number = 42;');
     await codeBlock.locator('span.shiki', { hasText: 'const' }).waitFor({ timeout: 5000 });
-    await alice.getByRole('button', { name: 'Dark mode' }).click();
+    await alice.getByRole('button', { name: 'Theme', exact: true }).first().click();
+    await alice.getByRole('menuitem', { name: 'Dark', exact: true }).click();
     const codeBgDark = await codeBlock.evaluate((el) => getComputedStyle(el).backgroundColor);
     assert.equal(codeBgDark, 'rgb(22, 27, 34)', `dark theme code block switches to dark background; got ${codeBgDark}`);
-    await alice.getByRole('button', { name: 'Light mode' }).click();
+    await alice.getByRole('button', { name: 'Theme', exact: true }).first().click();
+    await alice.getByRole('menuitem', { name: 'Light', exact: true }).click();
     // Changing language works after Read->Edit toggle and after full page reload
     await alice.locator('.page-bar').getByText('Read', { exact: true }).click();
     assert.equal(await codeBlock.locator('select').isDisabled(), true, 'code language selector is disabled in Read mode');
@@ -1558,7 +1623,8 @@ const errors = [];
 
     // Per-document permissions belong to the document (not individual share URLs) + shared view sidebar hide button
     await alice.locator('.project-head').first().hover();
-    await btn(alice, 'Share General').click();
+    await btn(alice, 'Menu for project General').click();
+    await alice.getByRole('menuitem', { name: 'Share project' }).click();
     const projShareDlg = alice.getByRole('dialog', { name: /^Share project:/ });
     await projShareDlg.waitFor();
     await btn(projShareDlg, 'Per-document permissions').click();

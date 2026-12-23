@@ -2,6 +2,7 @@ import type { Env } from './env.js';
 import worker from './index.js';
 
 export { PageRoom } from './page-room.js';
+export { ReadCache } from './read-cache.js';
 
 /** Returns true for paths handled by the Worker rather than static Pages assets. */
 function isWorkerRoute(pathname: string): boolean {

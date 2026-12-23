@@ -1,4 +1,4 @@
-import katex from 'katex';
+import { Tex } from './tex';
 import type { ReactNode } from 'react';
 import type { RegisteredMember } from './api';
 import { navigate } from './route';
@@ -196,15 +196,7 @@ interface Ctx {
 }
 
 function math(source: string, display: boolean, key: number) {
-  let html = '';
-  try {
-    html = katex.renderToString(source, { displayMode: display, throwOnError: false, maxExpand: 1000, maxSize: 500 });
-  } catch {
-    return <code key={key}>{source}</code>;
-  }
-  return display
-    ? <div key={key} className="comment-math" dangerouslySetInnerHTML={{ __html: html }} />
-    : <span key={key} dangerouslySetInnerHTML={{ __html: html }} />;
+  return <Tex key={key} source={source} display={display} className={display ? 'comment-math' : undefined} />;
 }
 
 function Img({ alt, src }: { alt: string; src: string }) {

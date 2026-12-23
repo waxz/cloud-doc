@@ -1,9 +1,12 @@
 import { logError } from './errors.js';
 import * as Y from 'yjs';
+import { moveToTrash } from './trash.js';
 import {
   atLeast,
   isRole,
   type Role,
+  accessQuery,
+  requireLoadedPage,
   requirePage,
   requireProject,
   requireWorkspace,
@@ -14,6 +17,7 @@ import {
 } from './access.js';
 import { parseWorkspaceStyle } from './workspaces.js';
 import { avatarUrl, requireUser, type User } from './auth.js';
+import { Caller, load, mustSignIn, statement, type Query } from './load.js';
 import { checkCommentLimit, checkPageLimit, pastCommentLimit, pastPageLimit, planPageCleanup, storageById, storageClient, workspaceLimits, workspaceOfPage, workspaceUsage } from './storage.js';
 import { inBackground, syncPageCommentsToStorage, syncWorkspaceManifest } from './sync-storage.js';
 import { cloneFilesToWorkspace, deleteTreeFiles, detachMovedFiles, removeUnsharedFile } from './files.js';
@@ -54,56 +58,59 @@ export async function listPages(req: Request, env: Env, u: User | null, pid: str
      FROM pages p
      LEFT JOIN pages lp ON lp.id = p.link_page_id
      LEFT JOIN projects lpr ON lpr.id = lp.project_id
-     WHERE p.project_id = ? ORDER BY p.position`
+     WHERE p.project_id = ? AND lpr.trash IS NOT 1 ORDER BY p.position`
   )
     .bind(pid)
     .all();
   return json(results);
 }
 
-export async function getPage(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
-  const access = await requirePage(req, env, u, id, 'viewer');
-  const etag = `W/"page-${id}-${access.page.updated_at}-${access.role}"`;
+export async function getPage(req: Request, env: Env, caller: Caller, id: string): Promise<Response> {
+  // Who is asking, what they may see, the breadcrumb (root down to this page), a link's target and the number of
+  // comments: one trip to D1.
+  const [rows, crumbs, link, counted] = await load(env, caller, [
+    accessQuery(id),
+    [
+      `WITH RECURSIVE up(id, parent_id, title, share_role, depth) AS (
+         SELECT id, parent_id, title, share_role, 0 FROM pages WHERE id = ?1
+         UNION ALL SELECT p.id, p.parent_id, p.title, p.share_role, up.depth + 1 FROM pages p JOIN up ON p.id = up.parent_id)
+       SELECT id, title, share_role FROM up ORDER BY depth DESC`,
+      id,
+    ],
+    [
+      `SELECT lp.id, pr.workspace_id FROM pages p
+       JOIN pages lp ON lp.id = p.link_page_id
+       JOIN projects pr ON pr.id = lp.project_id
+       WHERE p.id = ?1 AND p.link_page_id IS NOT NULL`,
+      id,
+    ],
+    [`SELECT COUNT(*) AS n FROM comments c WHERE ${visibleComments('?1', '$me')}`, id],
+  ]);
+  const access = await requireLoadedPage(req, env, caller.user, id, rows!, 'viewer');
+  const path = crumbs as { id: string; title: string; share_role: 'none' | Role | null }[];
+  const linkRow = (link as { id: string; workspace_id: string }[])[0];
+  const commentCount = access.viaShare && !atLeast(access.role, 'commenter') ? 0 : (counted as { n: number }[])[0]!.n;
+  const { project } = access;
+  const etag = `W/"page-${id}-${access.page.updated_at}-${access.role}-${commentCount}"`;
   if (req.headers.get('if-none-match') === etag) {
     return new Response(null, {
       status: 304,
       headers: { etag, 'cache-control': 'private, no-cache', 'x-content-type-options': 'nosniff' },
     });
   }
-  const project = await env.DB.prepare(
-    'SELECT p.id, p.name, p.workspace_id, w.style_json FROM projects p JOIN workspaces w ON w.id = p.workspace_id WHERE p.id = ?'
-  )
-    .bind(access.page.project_id)
-    .first<{ id: string; name: string; workspace_id: string; style_json: string }>();
-  // Breadcrumb from the root down to this page.
-  const { results: path } = await env.DB.prepare(
-    `WITH RECURSIVE up(id, parent_id, title, share_role, depth) AS (
-       SELECT id, parent_id, title, share_role, 0 FROM pages WHERE id = ?
-       UNION ALL SELECT p.id, p.parent_id, p.title, p.share_role, up.depth + 1 FROM pages p JOIN up ON p.id = up.parent_id)
-     SELECT id, title, share_role FROM up ORDER BY depth DESC`
-  )
-    .bind(id)
-    .all<{ id: string; title: string; share_role: 'none' | Role | null }>();
   // Through a share link, only show the part of the tree the link covers.
   const rootIdx = access.shareRootId ? path.findIndex((p) => p.id === access.shareRootId) : 0;
   let visible = (rootIdx >= 0 ? path.slice(rootIdx) : path.filter((p) => p.id === id))
     .filter((p) => !access.shareToken || p.share_role !== 'none' || p.id === id)
     .map(({ id: pid, title }) => ({ id: pid, title }));
-  const linkRow = await env.DB.prepare(
-    `SELECT lp.id, pr.workspace_id FROM pages p
-     JOIN pages lp ON lp.id = p.link_page_id
-     JOIN projects pr ON pr.id = lp.project_id
-     WHERE p.id = ? AND p.link_page_id IS NOT NULL`
-  )
-    .bind(id)
-    .first<{ id: string; workspace_id: string }>();
   return json(
     {
       page: access.page,
       role: access.role,
       viaShare: access.viaShare,
-      project: access.viaShare ? null : project ? { id: project.id, name: project.name, workspace_id: project.workspace_id } : null,
-      workspaceStyle: parseWorkspaceStyle(project?.style_json),
+      project: access.viaShare ? null : { id: access.page.project_id, name: project.name, workspace_id: project.workspace_id },
+      workspaceStyle: parseWorkspaceStyle(project.style_json),
+      commentCount,
       path: visible,
       linkTarget: linkRow ?? null,
     },
@@ -762,7 +769,14 @@ export async function deletePage(req: Request, env: Env, u: User | null, id: str
   const { page } = await requirePage(req, env, user, id, 'editor');
   await requireProject(env, user, page.project_id, 'editor');
   // ?files=delete also removes the files only this page (and its subpages) use; shared ones always stay.
-  const deleteFiles = new URL(req.url).searchParams.get('files') === 'delete';
+  const params = new URL(req.url).searchParams;
+  const deleteFiles = params.get('files') === 'delete';
+  // Otherwise the page goes to the trash. A link holds nothing of its own, so it is simply removed.
+  const link = await env.DB.prepare('SELECT link_page_id FROM pages WHERE id = ?').bind(id).first<{ link_page_id: string | null }>();
+  if (!deleteFiles && params.get('forever') !== '1' && !link?.link_page_id) {
+    await moveToTrash(env, user, page);
+    return json({ filesDeleted: 0, filesKept: 0, trashed: true });
+  }
   const outcome = await deletePageTree(env, id, deleteFiles ? { user } : undefined);
   return json(outcome);
 }
@@ -1124,6 +1138,10 @@ export async function restoreVersion(req: Request, env: Env, u: User | null, id:
 
 // ---------- comments ----------
 
+/** Which of a page's comments one person may see, given the SQL for the page id and for their id. */
+const visibleComments = (page: string, user: string) =>
+  `c.page_id = ${page} AND (c.visibility = 'public' OR c.author_id = ${user} OR (c.visibility = 'mentioned' AND instr(c.visible_to_json, '"' || ${user} || '"') > 0))`;
+
 export async function listComments(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
   const access = await requirePage(req, env, u, id, 'viewer');
   // A published (view-only) link shows the page, not the team's discussion.
@@ -1132,10 +1150,10 @@ export async function listComments(req: Request, env: Env, u: User | null, id: s
   const { results } = await env.DB.prepare(
     `SELECT c.id, c.thread_id, c.author_id, c.author_name, u.avatar_at AS author_avatar_at, c.quote, c.quote_page, c.quote_rects, c.quote_pdf_url, c.quote_pdf_fingerprint, c.quote_color, c.quote_shape, c.quote_start, c.quote_end, c.body, c.created_at, c.edited_at, c.resolved_at, c.resolved_by_name, c.visibility, c.parent_id
      FROM comments c LEFT JOIN users u ON u.id = c.author_id
-     WHERE c.page_id = ? AND (c.visibility = 'public' OR c.author_id = ? OR (c.visibility = 'mentioned' AND instr(c.visible_to_json, '"' || ? || '"') > 0))
+     WHERE ${visibleComments('?1', '?2')}
      ORDER BY c.created_at`
   )
-    .bind(id, userId, userId)
+    .bind(id, userId)
     .all<{ author_id: string | null; author_avatar_at: number | null } & Record<string, unknown>>();
   return json(results.map(({ author_avatar_at, ...c }) => ({ ...c, author_avatar: c.author_id ? avatarUrl(c.author_id, author_avatar_at) : '' })));
 }
@@ -1338,9 +1356,8 @@ export async function listCommentMembers(req: Request, env: Env, u: User | null,
   return json(members.map(({ avatar_at, ...m }) => ({ ...m, avatar: avatarUrl(m.id, avatar_at) })), 200, { 'cache-control': 'no-store' });
 }
 
-async function fetchNotifications(env: Env, userId: string) {
-  const { results } = await env.DB.prepare(
-    `SELECT n.id, n.comment_id, n.page_id, n.read_at, n.created_at,
+const NOTIFICATIONS: Query = [
+  `SELECT n.id, n.comment_id, n.page_id, n.read_at, n.created_at,
             c.thread_id, c.author_name, c.body, pg.title AS page_title,
             p.workspace_id
      FROM notifications n
@@ -1349,25 +1366,27 @@ async function fetchNotifications(env: Env, userId: string) {
      JOIN projects p ON p.id = pg.project_id
      JOIN workspace_members wm ON wm.workspace_id = p.workspace_id AND wm.user_id = n.user_id
      LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = n.user_id
-     WHERE n.user_id = ?1
+     WHERE n.user_id = $me AND p.trash = 0
        AND (wm.role IN ('owner', 'admin') OR p.default_role IS NOT NULL OR pm.role IS NOT NULL)
-       AND (c.visibility = 'public' OR c.author_id = ?1 OR (c.visibility = 'mentioned' AND instr(c.visible_to_json, '"' || ?1 || '"') > 0))
-     ORDER BY n.created_at DESC LIMIT 100`
-  )
-    .bind(userId)
-    .all();
-  return results;
+       AND (c.visibility = 'public' OR c.author_id = $me OR (c.visibility = 'mentioned' AND instr(c.visible_to_json, '"' || $me || '"') > 0))
+     ORDER BY n.created_at DESC LIMIT 100`,
+];
+
+async function fetchNotifications(env: Env, user: User) {
+  return (await statement(env, new Caller(user), NOTIFICATIONS).all()).results;
 }
 
 /** Mentions, messages and to-dos in one response, so the sidebar's poll is one request. */
-export async function inbox(env: Env, u: User | null): Promise<Response> {
-  const user = requireUser(u);
-  return json({ notifications: await fetchNotifications(env, user.id) });
+export async function inbox(env: Env, caller: Caller): Promise<Response> {
+  mustSignIn(caller);
+  const [notifications] = await load(env, caller, [NOTIFICATIONS]);
+  requireUser(caller.user);
+  return json({ notifications });
 }
 
 export async function listNotifications(env: Env, u: User | null): Promise<Response> {
   const user = requireUser(u);
-  return json(await fetchNotifications(env, user.id));
+  return json(await fetchNotifications(env, user));
 }
 
 export async function markNotificationRead(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
@@ -1552,8 +1571,9 @@ export async function updateComment(req: Request, env: Env, u: User | null, cid:
  * The page as it is now, as Yjs bytes, for readers who don't open a live connection (guests on a share link).
  * Anyone who can view the page may fetch it; it is the same content the live connection would have sent.
  */
-export async function pageSnapshot(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
-  const access = await requirePage(req, env, u, id, 'viewer');
+export async function pageSnapshot(req: Request, env: Env, caller: Caller, id: string): Promise<Response> {
+  const [rows] = await load(env, caller, [accessQuery(id)]);
+  const access = await requireLoadedPage(req, env, caller.user, id, rows!, 'viewer');
   const versionParam = new URL(req.url).searchParams.get('v');
   const etag = `W/"snap-${id}-${access.page.updated_at}"`;
   if (req.headers.get('if-none-match') === etag) {
@@ -1563,7 +1583,7 @@ export async function pageSnapshot(req: Request, env: Env, u: User | null, id: s
     });
   }
   const immutable = versionParam !== null && versionParam === String(access.page.updated_at);
-  return new Response(await exportRoom(env, id), {
+  return new Response(await exportRoom(env, id, access.cold), {
     headers: {
       'content-type': 'application/octet-stream',
       etag,
@@ -1837,7 +1857,7 @@ export async function openShare(env: Env, u: User | null, token: string): Promis
 
   if (share.scope_type === 'page') {
     const info = await env.DB.prepare(
-      'SELECT pr.workspace_id, w.style_json, pg.title FROM pages pg JOIN projects pr ON pr.id = pg.project_id JOIN workspaces w ON w.id = pr.workspace_id WHERE pg.id = ?'
+      'SELECT pr.workspace_id, w.style_json, pg.title FROM pages pg JOIN projects pr ON pr.id = pg.project_id JOIN workspaces w ON w.id = pr.workspace_id WHERE pg.id = ? AND pr.trash = 0'
     )
       .bind(share.page_id)
       .first<{ workspace_id: string; style_json: string; title: string }>();
@@ -1875,11 +1895,11 @@ export async function openShare(env: Env, u: User | null, token: string): Promis
     scopeName = wsRow.name;
     workspaceStyle = parseWorkspaceStyle(wsRow.style_json);
     projects = (
-      await env.DB.prepare('SELECT id, name FROM projects WHERE workspace_id = ? ORDER BY created_at').bind(wsRow.id).all<{ id: string; name: string }>()
+      await env.DB.prepare('SELECT id, name FROM projects WHERE workspace_id = ? AND trash = 0 ORDER BY created_at').bind(wsRow.id).all<{ id: string; name: string }>()
     ).results;
     rawPages = (
       await env.DB.prepare(
-        'SELECT p.id, p.project_id, p.parent_id, p.title, p.icon, p.position, p.share_role, p.updated_at FROM pages p JOIN projects pr ON pr.id = p.project_id WHERE pr.workspace_id = ? ORDER BY p.position'
+        'SELECT p.id, p.project_id, p.parent_id, p.title, p.icon, p.position, p.share_role, p.updated_at FROM pages p JOIN projects pr ON pr.id = p.project_id WHERE pr.workspace_id = ? AND pr.trash = 0 ORDER BY p.position'
       )
         .bind(wsRow.id)
         .all<SharedPageRow>()

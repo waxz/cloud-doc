@@ -1,4 +1,5 @@
 import { getServerByName } from 'partyserver';
+import type { ColdPage } from './access.js';
 import type { Env } from './env.js';
 import { HttpError } from './http.js';
 import { storageById, storageClient } from './storage.js';
@@ -28,10 +29,13 @@ export async function tellRoom(env: Env, pageId: string, path: string, body: unk
 }
 
 /** The page's document as Yjs bytes (for workspace backups and guest reads). Skips waking cold DOs when offloaded to storage. */
-export async function exportRoom(env: Env, pageId: string): Promise<Uint8Array<ArrayBuffer>> {
-  const cold = await env.DB.prepare('SELECT cold_storage_id, cold_key FROM pages WHERE id = ? AND cold_at IS NOT NULL')
-    .bind(pageId)
-    .first<{ cold_storage_id: string | null; cold_key: string | null }>();
+export async function exportRoom(env: Env, pageId: string, known?: ColdPage | null): Promise<Uint8Array<ArrayBuffer>> {
+  const cold =
+    known !== undefined
+      ? known
+      : await env.DB.prepare('SELECT cold_storage_id, cold_key FROM pages WHERE id = ? AND cold_at IS NOT NULL')
+          .bind(pageId)
+          .first<ColdPage>();
   if (cold?.cold_storage_id && cold.cold_key) {
     const s = await storageById(env, cold.cold_storage_id);
     if (s) {

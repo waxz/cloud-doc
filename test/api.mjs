@@ -628,7 +628,7 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
   // by default a deleted page leaves its files in the workspace
   const lone = await alice.ok('POST', `/api/projects/${general.id}/pages`, {});
   const loneFile = await alice.ok('POST', `/api/pages/${lone.id}/files`, png, { 'content-type': 'image/png', 'x-filename': 'lone.png' });
-  assert.deepEqual(await alice.ok('DELETE', `/api/pages/${lone.id}`), { filesDeleted: 0, filesKept: 0 });
+  assert.deepEqual(await alice.ok('DELETE', `/api/pages/${lone.id}?forever=1`), { filesDeleted: 0, filesKept: 0 });
   assert.deepEqual([...(await alice.ok('GET', loneFile.url))], [...png], 'kept when the page is deleted');
   const unused = (await alice.ok('GET', `/api/workspaces/${ws.id}/files`)).files.find((f) => f.id === loneFile.id);
   assert.equal(unused.used_count, 0, 'listed as unused');
@@ -1201,6 +1201,35 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
   assert.equal((await bob.call('GET', '/api/me')).status, 200);
   assert.equal((await carol.call('GET', '/api/me')).status, 200);
   console.log('✓ request limits: per minute and per hour, guests by address, admin exempt, retry-after');
+}
+
+// --- the requests that look the session up along with their data ---
+{
+  const ws = await alice.ok('POST', '/api/workspaces', { name: `Sessions ${run}`, storageId: home.id });
+  const project = (await alice.ok('GET', `/api/workspaces/${ws.id}/projects`))[0];
+  const page = await alice.ok('POST', `/api/projects/${project.id}/pages`, { title: 'private' });
+  const paths = ['/api/me', '/api/inbox', `/api/workspaces/${ws.id}/tree`, `/api/pages/${page.id}`, `/api/pages/${page.id}/snapshot`];
+  const status = async (headers, path) => (await fetch(`${BASE}${path}`, { headers })).status;
+  const signedIn = { cookie: alice.cookieHeader };
+  for (const path of paths) {
+    assert.equal(await status(signedIn, path), 200, `signed in: ${path}`);
+    assert.equal(await status({}, path), 401, `no session: ${path}`);
+    assert.equal(await status({ cookie: 'wiki_session=made-up' }, path), 401, `made-up session: ${path}`);
+  }
+  for (const path of paths.slice(2)) assert.equal(await status({ cookie: bob.cookieHeader }, path), 404, `not a member: ${path}`);
+  const again = new Client('alice-again');
+  await again.ok('POST', '/api/auth/login', { email: (await alice.ok('GET', '/api/me')).user.email, password: 'correct horse battery' });
+  const old = { cookie: again.cookieHeader };
+  await again.call('POST', '/api/auth/logout');
+  for (const path of paths) assert.equal(await status(old, path), 401, `signed out: ${path}`);
+  // read, change, read: what comes back is never from before the change (also with the read cache on)
+  const names = async () => (await alice.ok('GET', `/api/workspaces/${ws.id}/tree`)).projects.map((p) => p.name);
+  for (const name of ['first', 'second', 'third']) {
+    await alice.ok('PATCH', `/api/projects/${project.id}`, { name });
+    for (let i = 0; i < 2; i++) assert.ok((await names()).includes(name), `the tree shows the change: ${name}`);
+    assert.equal((await alice.ok('GET', `/api/pages/${page.id}`)).project.name, name);
+  }
+  console.log('✓ page-opening requests refuse missing, made-up and signed-out sessions, and non-members');
 }
 
 // --- open registration for a limited playground ---
@@ -2217,6 +2246,39 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
   await alice.ok('DELETE', '/api/admin/errors');
   assert.deepEqual(await alice.ok('GET', '/api/admin/errors'), []);
   console.log('✓ error log and memory cleaning: admins only, repeats counted, secrets left out');
+}
+
+// --- trash and restore ---
+{
+  await fetch(`${dav.url}/trash/`, { method: 'MKCOL', headers: { authorization: `Basic ${btoa(`${dav.user}:${dav.pass}`)}` } });
+  const binStore = await alice.ok('POST', '/api/users/me/storages', { name: 'Trash test', url: `${dav.url}/trash`, username: dav.user, password: dav.pass });
+  const wsT = await alice.ok('POST', '/api/workspaces', { name: `Trash ${run}`, storageId: binStore.id });
+  const [project] = await alice.ok('GET', `/api/workspaces/${wsT.id}/projects`);
+  await alice.ok('POST', `/api/workspaces/${wsT.id}/members`, { email: bob.email, role: 'member' });
+  const parent = await alice.ok('POST', `/api/projects/${project.id}/pages`, {});
+  const child = await alice.ok('POST', `/api/projects/${project.id}/pages`, { parentId: parent.id });
+  const share = await alice.ok('POST', `/api/pages/${parent.id}/shares`, { role: 'viewer' });
+  const guest = new Client('guest');
+  await guest.ok('GET', `/api/share/${share.token}`);
+  assert.equal((await alice.ok('DELETE', `/api/pages/${parent.id}`)).trashed, true);
+  await alice.expect(404, 'GET', `/api/pages/${parent.id}`);
+  await alice.expect(404, 'GET', `/api/pages/${child.id}`);
+  await bob.expect(404, 'GET', `/api/pages/${child.id}`);
+  assert.ok([401, 404].includes((await guest.call('GET', `/api/pages/${parent.id}`)).status), 'a share link does not reach into the trash');
+  const tree = await alice.ok('GET', `/api/workspaces/${wsT.id}/tree`);
+  assert.ok(!tree.projects.some((p) => p.name === 'Trash'), 'the trash is not listed as a project');
+  assert.equal(Object.values(tree.pages).flat().length, 0, 'trashed pages leave the tree');
+  const listed = await bob.ok('GET', `/api/workspaces/${wsT.id}/trash`);
+  assert.deepEqual(listed.map((r) => r.page_id), [parent.id], 'an editor of the project sees it, once, with its subpages inside');
+  const restored = await bob.ok('POST', `/api/workspaces/${wsT.id}/trash/${parent.id}/restore`);
+  assert.equal(restored.project_id, project.id);
+  assert.equal((await alice.ok('GET', `/api/pages/${child.id}`)).page.parent_id, parent.id, 'subpages come back under it');
+  await alice.ok('DELETE', `/api/pages/${child.id}`);
+  await alice.ok('DELETE', `/api/workspaces/${wsT.id}/trash/${child.id}`);
+  assert.deepEqual(await alice.ok('GET', `/api/workspaces/${wsT.id}/trash`), []);
+  await alice.ok('DELETE', `/api/pages/${parent.id}`);
+  await alice.ok('DELETE', `/api/workspaces/${wsT.id}`);
+  console.log('✓ trash: hidden from everyone and every link, restorable with subpages, removable for good');
 }
 
 a.close();

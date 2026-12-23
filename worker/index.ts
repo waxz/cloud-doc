@@ -1,25 +1,30 @@
 import { routePartykitRequest } from 'partyserver';
 import { atLeast, requirePage } from './access.js';
-import { authStatus, bearerToken, currentUser, getMe, login, loginToken, logout, recover, recoverWithLink, recoveryLinkInfo, registrationInfo, signup, type User } from './auth.js';
+import { authStatus, bearerToken, currentUser, getMe, login, loginToken, logout, recover, recoverWithLink, recoveryLinkInfo, registrationInfo, sessionHash, signup, type User } from './auth.js';
 import type { Env } from './env.js';
-import { HttpError, json } from './http.js';
+import { getCookie, HttpError, json } from './http.js';
 import { withD1RetryEnv } from './d1.js';
+import { SHARE_COOKIE } from './access.js';
+import { Caller } from './load.js';
+import { cacheOn, keep, lookUp } from './read-cache.js';
 import { ensureSchema } from './migrate.js';
 import * as backup from './backup.js';
 import * as files from './files.js';
 import * as pages from './pages.js';
 import * as settings from './settings.js';
 import { useStorageKey } from './secret.js';
-import { checkRate } from './ratelimit.js';
+import { checkRate, noteRefused, refusedBefore } from './ratelimit.js';
 import { drainStorageTrash } from './storage.js';
 import { clearErrors, listErrors, logError } from './errors.js';
 import { cleanMemory } from './maintenance.js';
+import { deleteForever, listTrash, restoreFromTrash } from './trash.js';
 import { adminStats, flushUsage, offloadColdData, recordUsage } from './usage.js';
 import { NAME_HEADER, ROLE_HEADER } from './page-room.js';
 import * as mcp from './mcp.js';
 import * as ws from './workspaces.js';
 
 export { PageRoom } from './page-room.js';
+export { ReadCache } from './read-cache.js';
 
 function isExtensionOrigin(origin: string | null): origin is string {
   return !!origin && /^(?:chrome|moz)-extension:\/\/[a-z0-9-]+$/i.test(origin);
@@ -46,11 +51,59 @@ function extensionCorsHeaders(origin: string): Record<string, string> {
   };
 }
 
+const decodes = (path: string) => {
+  try {
+    decodeURIComponent(path);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 type Handler = (req: Request, env: Env, user: User | null, params: string[], url: URL) => Promise<Response>;
 
-const routes: [string, RegExp, Handler][] = [];
-const route = (method: string, pattern: string, handler: Handler) =>
-  routes.push([method, new RegExp(`^${pattern.replace(/:\w+/g, '([^/]+)')}$`), handler]);
+const routes: [string, RegExp, Handler, BatchedHandler?, boolean?][] = [];
+const compile = (pattern: string) => new RegExp(`^${pattern.replace(/:\w+/g, '([^/]+)')}$`);
+const route = (method: string, pattern: string, handler: Handler) => routes.push([method, compile(pattern), handler]);
+
+/** What opening a page asks for: these read the session in the same D1 batch as their data (see load.ts). */
+type BatchedHandler = (req: Request, env: Env, caller: Caller, params: string[], url: URL) => Promise<Response>;
+const batched = (pattern: string, handler: BatchedHandler, cacheable = true) =>
+  routes.push(['GET', compile(pattern), (req, env, user, params, url) => handler(req, env, new Caller(user), params, url), handler, cacheable]);
+
+/**
+ * Runs one of those, from the cache when its flag is down. `Server-Timing` says which answered and how long it took, so
+ * the two can be compared in the browser's network panel.
+ */
+async function answer(req: Request, env: Env, ctx: ExecutionContext, caller: Caller, url: URL, run: (req: Request) => Promise<Response>, cacheable: boolean): Promise<Response> {
+  const started = Date.now();
+  const key = `${caller.session}\n${url.pathname}${url.search}`;
+  // A share link adds rights that depend on the visitor's cookie: those are always read fresh.
+  const found = cacheable && cacheOn(env) && !getCookie(req, SHARE_COOKIE) ? await lookUp(env, key) : null;
+  let res: Response;
+  if (found?.answer) {
+    caller.user = found.answer.user;
+    caller.session = null;
+    res = new Response(found.answer.body, { headers: found.answer.headers });
+  } else if (found) {
+    // ask for the whole answer, not just "unchanged", so there is something to keep
+    const whole = new Request(req);
+    whole.headers.delete('if-none-match');
+    res = await run(whole);
+    if (res.status === 200 && caller.user) {
+      const body = await res.text();
+      const headers = [...res.headers];
+      ctx.waitUntil(keep(env, key, found.version, { body, headers, user: caller.user }, caller.sessionEnds));
+      res = new Response(body, { headers });
+    }
+  } else res = await run(req);
+  const etag = res.headers.get('etag');
+  if (found && etag && res.status === 200 && req.headers.get('if-none-match') === etag) {
+    res = new Response(null, { status: 304, headers: { etag, 'cache-control': 'private, no-cache', 'x-content-type-options': 'nosniff' } });
+  } else res = new Response(res.body, res);
+  res.headers.set('server-timing', `data;desc=${found?.answer ? 'cache' : 'd1'};dur=${Date.now() - started}`);
+  return res;
+}
 
 route('POST', '/api/auth/signup', (r, e) => signup(r, e));
 route('POST', '/api/auth/login', (r, e) => login(r, e));
@@ -61,7 +114,7 @@ route('POST', '/api/auth/recover-link', (r, e) => recoverWithLink(r, e));
 route('GET', '/api/auth/status', (r, e) => authStatus(e));
 route('GET', '/api/register/:t', (r, e, u, [t]) => registrationInfo(e, t!));
 route('GET', '/api/recover/:t', (r, e, u, [t]) => recoveryLinkInfo(e, t!));
-route('GET', '/api/me', (r, e, u) => getMe(e, u));
+batched('/api/me', (r, e, c) => getMe(e, c));
 route('GET', '/api/mcp-tokens', (r, e, u) => mcp.listTokens(e, u));
 route('POST', '/api/mcp-tokens', (r, e, u) => mcp.createToken(r, e, u));
 route('DELETE', '/api/mcp-tokens/:t', (r, e, u, [t]) => mcp.revokeToken(e, u, t!));
@@ -125,7 +178,7 @@ route('POST', '/api/import', (r, e, u) => backup.importStep(r, e, u));
 route('GET', '/api/workspaces/:w/usage', (r, e, u, [w]) => ws.getWorkspaceUsage(e, u, w!));
 route('PUT', '/api/workspaces/:w/limits', (r, e, u, [w]) => ws.setWorkspaceLimits(r, e, u, w!));
 route('GET', '/api/workspaces/:w/projects', (r, e, u, [w]) => ws.listProjects(e, u, w!));
-route('GET', '/api/workspaces/:w/tree', (r, e, u, [w], url) => ws.listWorkspacePages(e, u, w!, url));
+batched('/api/workspaces/:w/tree', (r, e, c, [w], url) => ws.listWorkspacePages(e, c, w!, url));
 route('POST', '/api/workspaces/:w/projects', (r, e, u, [w]) => ws.createProject(r, e, u, w!));
 route('GET', '/api/workspaces/:w/search', (r, e, u, [w], url) => pages.search(e, u, w!, url.searchParams.get('q') ?? '', url.searchParams.get('source') ?? 'all'));
 route('GET', '/api/workspaces/:w/graph', (r, e, u, [w]) => pages.graph(e, u, w!));
@@ -140,7 +193,7 @@ route('PUT', '/api/projects/:p/members/:u', (r, e, u, [p, id]) => ws.setProjectM
 route('GET', '/api/projects/:p/pages', (r, e, u, [p]) => pages.listPages(r, e, u, p!));
 route('POST', '/api/projects/:p/pages', (r, e, u, [p]) => pages.createPage(r, e, u, p!));
 
-route('GET', '/api/pages/:id', (r, e, u, [id]) => pages.getPage(r, e, u, id!));
+batched('/api/pages/:id', (r, e, c, [id]) => pages.getPage(r, e, c, id!));
 route('GET', '/api/pages/:id/body', (r, e, u, [id]) => pages.getPageBody(r, e, u, id!));
 route('PUT', '/api/pages/:id/body', (r, e, u, [id]) => pages.updatePageBody(r, e, u, id!));
 route('POST', '/api/pages/:id/sync', (r, e, u, [id]) => pages.syncPageDoc(r, e, u, id!));
@@ -156,12 +209,16 @@ route('DELETE', '/api/pages/:id', (r, e, u, [id]) => pages.deletePage(r, e, u, i
 route('POST', '/api/pages/:id/files', (r, e, u, [id]) => files.uploadFile(r, e, u, id!));
 route('POST', '/api/pages/:id/files/remote', (r, e, u, [id]) => files.downloadRemoteFile(r, e, u, id!));
 route('GET', '/api/workspaces/:w/files', (r, e, u, [w]) => files.listWorkspaceFiles(e, u, w!));
+route('GET', '/api/workspaces/:w/trash', (r, e, u, [w]) => listTrash(e, u, w!));
+route('POST', '/api/workspaces/:w/trash/:p/restore', (r, e, u, [w, p]) => restoreFromTrash(e, u, w!, p!));
+route('DELETE', '/api/workspaces/:w/trash/:p', (r, e, u, [w, p]) => deleteForever(r, e, u, w!, p!));
 route('GET', '/api/pages/:id/delete-preview', (r, e, u, [id]) => files.deletePreview(r, e, u, id!));
 route('GET', '/api/pages/:id/files', (r, e, u, [id]) => files.listFiles(r, e, u, id!));
 route('GET', '/api/files/:f/:name', (r, e, u, [f]) => files.downloadFile(r, e, u, f!));
 route('PUT', '/api/files/:f', (r, e, u, [f]) => files.updateFileHtml(r, e, u, f!));
 route('DELETE', '/api/files/:f', (r, e, u, [f]) => files.deleteFile(r, e, u, f!));
-route('GET', '/api/pages/:id/snapshot', (r, e, u, [id]) => pages.pageSnapshot(r, e, u, id!));
+// (never cached: the page's Durable Object holds newer text than D1 has heard of)
+batched('/api/pages/:id/snapshot', (r, e, c, [id]) => pages.pageSnapshot(r, e, c, id!), false);
 route('GET', '/api/pages/:id/history-usage', (r, e, u, [id]) => pages.historyUsage(r, e, u, id!));
 route('DELETE', '/api/pages/:id/versions', (r, e, u, [id]) => pages.clearHistory(r, e, u, id!));
 route('DELETE', '/api/pages/:id/versions/:v', (r, e, u, [id, v]) => pages.deleteVersion(r, e, u, id!, v!));
@@ -175,7 +232,7 @@ route('GET', '/api/pages/:id/comment-members', (r, e, u, [id]) => pages.listComm
 route('PATCH', '/api/pages/:id/anchors', (r, e, u, [id]) => pages.updateAnchors(r, e, u, id!));
 route('PATCH', '/api/comments/:c', (r, e, u, [c]) => pages.updateComment(r, e, u, c!));
 route('DELETE', '/api/comments/:c', (r, e, u, [c]) => pages.deleteComment(r, e, u, c!));
-route('GET', '/api/inbox', (r, e, u) => pages.inbox(e, u));
+batched('/api/inbox', (r, e, c) => pages.inbox(e, c));
 route('GET', '/api/notifications', (r, e, u) => pages.listNotifications(e, u));
 route('PATCH', '/api/notifications/:n', (r, e, u, [id]) => pages.markNotificationRead(r, e, u, id!));
 route('GET', '/api/messages', (r, e, u) => pages.listMessages(e, u));
@@ -248,6 +305,7 @@ export default {
     let user: User | null = null;
     let mcpTokenId: string | null = null;
     let res: Response;
+    let caller: Caller | null = null;
     try {
       useStorageKey(env.STORAGE_KEY);
       if (!env.DB) throw new HttpError(503, 'DB D1 database binding is not configured');
@@ -256,10 +314,14 @@ export default {
         const auth = await mcp.resolveMcpToken(req, env);
         user = auth?.user ?? null;
         mcpTokenId = auth?.tokenId ?? null;
-      } else {
-        user = await currentUser(req, env);
       }
-      const rate = p === '/mcp' || p.startsWith('/api/') || p.startsWith('/parties/') ? await checkRate(env, user, req) : null;
+      // For what a page asks as it opens, the handler looks the session up along with its data.
+      const together = req.method === 'GET' ? routes.find(([, re, , h]) => h && re.test(p)) : undefined;
+      // (a badly encoded address goes the ordinary way, which answers it with a 400)
+      const session = together && decodes(p) ? await sessionHash(req) : null;
+      if (together && session) caller = new Caller(null, session);
+      else if (p !== '/mcp') user = await currentUser(req, env);
+      const rate = caller ? refusedBefore(session!) : p === '/mcp' || p.startsWith('/api/') || p.startsWith('/parties/') ? await checkRate(env, user, req) : null;
       const allowExtensionApi =
         (p === '/api/auth/token' && !!extOrigin) ||
         (!!bearerToken(req) && (!origin || !!extOrigin));
@@ -268,6 +330,11 @@ export default {
       else if (p === '/mcp') res = await mcp.handleMcp(req, env, user, mcpTokenId);
       else if (p.startsWith('/api/') && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !sameSiteOrigin(req, url) && !allowExtensionApi) {
         res = json({ error: 'cross-origin request blocked' }, 403);
+      } else if (caller) {
+        const [, re, , handler, cacheable] = together!;
+        const who = caller;
+        const params = re.exec(p)!.slice(1).map(decodeURIComponent);
+        res = await answer(req, env, ctx, who, url, (r) => handler!(r, env, who, params, url), !!cacheable);
       } else {
         res = json({ error: 'not found' }, 404);
         for (const [method, re, handler] of routes) {
@@ -292,6 +359,23 @@ export default {
       } else {
         logError(env, 'request', `${req.method} ${p}`, err);
         res = json({ error: 'internal error' }, 500);
+      }
+    }
+    // Looked up with the data, so the limit is applied once who it was is known: before anything is sent.
+    if (caller) {
+      user = caller.user;
+      const session = caller.tried;
+      if (!refusedBefore(session)) {
+        try {
+          const rate = await checkRate(env, user, req);
+          if (!rate.ok) {
+            noteRefused(session, rate);
+            res = json({ error: rate.message }, 429, { 'retry-after': String(rate.retryAfter) });
+          }
+        } catch (err) {
+          logError(env, 'request', `${req.method} ${p}`, err);
+          res = json({ error: 'internal error' }, 500);
+        }
       }
     }
     if (p === '/mcp' || p.startsWith('/api/') || p.startsWith('/parties/')) {

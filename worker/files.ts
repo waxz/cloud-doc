@@ -71,7 +71,7 @@ async function canRead(req: Request, env: Env, u: User | null, f: FileRow): Prom
          JOIN projects pr ON pr.id = p.project_id
          JOIN workspace_members wm ON wm.workspace_id = pr.workspace_id AND wm.user_id = ?2
          LEFT JOIN project_members pm ON pm.project_id = pr.id AND pm.user_id = ?2
-         WHERE fr.file_id = ?1 AND (wm.role IN ('owner', 'admin') OR pr.default_role IS NOT NULL OR pm.role IS NOT NULL)
+         WHERE fr.file_id = ?1 AND pr.trash = 0 AND (wm.role IN ('owner', 'admin') OR pr.default_role IS NOT NULL OR pm.role IS NOT NULL)
          LIMIT 1`
       )
         .bind(f.id, u.id)
@@ -123,7 +123,7 @@ async function canEditFile(req: Request, env: Env, u: User, f: FileRow): Promise
      JOIN projects pr ON pr.id = p.project_id
      JOIN workspace_members wm ON wm.workspace_id = pr.workspace_id AND wm.user_id = ?2
      LEFT JOIN project_members pm ON pm.project_id = pr.id AND pm.user_id = ?2
-     WHERE fr.file_id = ?1
+     WHERE fr.file_id = ?1 AND pr.trash = 0
        AND (wm.role IN ('owner', 'admin')
             OR (pr.workspace_id IS NOT ?3
                 AND (pm.role IS 'admin' OR pr.default_role IS 'admin'

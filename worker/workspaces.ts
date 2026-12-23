@@ -1,5 +1,6 @@
-import { isRole, type Role, requireProject, requireWorkspace, type WorkspaceRole, visibleProjects } from './access.js';
+import { isRole, type Role, requireProject, requireWorkspace, type WorkspaceRole, visibleProjects, visibleFrom, projectsQuery, playgroundWorkspaceId } from './access.js';
 import { avatarUrl, getAppSetting, requireAdmin, requireUser, type User } from './auth.js';
+import { load, mustSignIn, type Caller } from './load.js';
 import type { Env } from './env.js';
 import { HttpError, json, newId, noContent, readJson, str } from './http.js';
 import { deletePageTree } from './pages.js';
@@ -20,7 +21,7 @@ const STYLE_BANNERS = new Set<WorkspaceStyle['banner']>(['none', 'tint', 'mist',
 const STYLE_BACKGROUNDS = new Set<WorkspaceStyle['background']>(['default', 'warm', 'cool', 'paper']);
 
 export const DEFAULT_WORKSPACE_STYLE: WorkspaceStyle = {
-  font: 'serif',
+  font: 'sans',
   margin: 'medium',
   banner: 'none',
   background: 'default',
@@ -29,7 +30,7 @@ export const DEFAULT_WORKSPACE_STYLE: WorkspaceStyle = {
 export function normalizeWorkspaceStyle(raw: unknown): WorkspaceStyle {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   return {
-    font: STYLE_FONTS.has(obj.font as WorkspaceStyle['font']) ? (obj.font as WorkspaceStyle['font']) : 'serif',
+    font: STYLE_FONTS.has(obj.font as WorkspaceStyle['font']) ? (obj.font as WorkspaceStyle['font']) : 'sans',
     margin: STYLE_MARGINS.has(obj.margin as WorkspaceStyle['margin']) ? (obj.margin as WorkspaceStyle['margin']) : 'medium',
     banner: STYLE_BANNERS.has(obj.banner as WorkspaceStyle['banner']) ? (obj.banner as WorkspaceStyle['banner']) : 'none',
     background: STYLE_BACKGROUNDS.has(obj.background as WorkspaceStyle['background']) ? (obj.background as WorkspaceStyle['background']) : 'default',
@@ -134,9 +135,12 @@ export async function deleteWorkspace(env: Env, u: User | null, wid: string): Pr
   if (role !== 'owner') throw new HttpError(403, 'only the workspace owner can delete it');
   // Its files and page history, from every storage that holds them, while the rows still say where.
   await deleteWorkspaceData(env, wid);
-  const { results: projects } = await env.DB.prepare('SELECT id FROM projects WHERE workspace_id = ?')
+  const { results: projects } = await env.DB.prepare('SELECT id FROM projects WHERE workspace_id = ? AND trash = 0')
     .bind(wid).all<{ id: string }>();
   for (const project of projects) await deleteProject(env, u, project.id, true);
+  // The trash is no project anyone has a role in: empty it here (the workspace's deletion removes its row).
+  const { results: binned } = await env.DB.prepare('SELECT page_id FROM trash WHERE workspace_id = ?').bind(wid).all<{ page_id: string }>();
+  for (const { page_id } of binned) await deletePageTree(env, page_id, undefined, true);
   await env.DB.prepare('DELETE FROM workspaces WHERE id = ?').bind(wid).run();
   return noContent();
 }
@@ -329,35 +333,50 @@ export async function listProjects(env: Env, u: User | null, wid: string): Promi
  * `focus`, the page being read, opens the way down to it), each flagged `has_children`, and `partial` says so: the browser
  * asks again with more ids as the person unfolds the tree.
  */
-export async function listWorkspacePages(env: Env, u: User | null, wid: string, url?: URL): Promise<Response> {
-  const user = requireUser(u);
-  const workspaceRole = await requireWorkspace(env, user, wid);
-  const canCreateProjects = workspaceRole !== 'member' || (await getAppSetting(env, 'playground_workspace')) !== wid;
-  const projects = await visibleProjects(env, user, wid);
+export async function listWorkspacePages(env: Env, caller: Caller, wid: string, url?: URL): Promise<Response> {
+  mustSignIn(caller);
+  const [membership, projectRows, people, lazyOver, pageRows] = await load(env, caller, [
+    ['SELECT role FROM workspace_members WHERE workspace_id = ?1 AND user_id = $me', wid],
+    projectsQuery(wid),
+    // Whether anyone else could be changing the tree: a workspace of one has nothing to poll for.
+    ['SELECT COUNT(*) AS n FROM workspace_members WHERE workspace_id = ?1', wid],
+    ["SELECT CAST(value AS INTEGER) AS n FROM app_settings WHERE key = 'tree_lazy_over'"],
+    // Every page the person can see, up to one past the limit: that one tells a big workspace apart without counting.
+    [
+      `SELECT p.id, p.project_id, p.parent_id,
+              COALESCE(lp.title, p.title) AS title,
+              COALESCE(lp.icon, p.icon) AS icon,
+              p.position, p.share_role,
+              COALESCE(lp.updated_at, p.updated_at) AS updated_at,
+              p.link_page_id,
+              lpr.workspace_id AS link_workspace_id
+       FROM projects pr
+       JOIN workspace_members wm ON wm.workspace_id = pr.workspace_id AND wm.user_id = $me
+       JOIN pages p ON p.project_id = pr.id
+       LEFT JOIN project_members pm ON pm.project_id = pr.id AND pm.user_id = wm.user_id
+       LEFT JOIN pages lp ON lp.id = p.link_page_id
+       LEFT JOIN projects lpr ON lpr.id = lp.project_id
+       WHERE pr.workspace_id = ?1 AND pr.trash = 0 AND lpr.trash IS NOT 1
+         AND (wm.role != 'member' OR pr.default_role IS NOT NULL OR pm.role IS NOT NULL)
+       ORDER BY p.position
+       LIMIT 1 + COALESCE((SELECT CAST(value AS INTEGER) FROM app_settings WHERE key = 'tree_lazy_over' AND CAST(value AS INTEGER) > 0), 1500)`,
+      wid,
+    ],
+  ]);
+  const user = requireUser(caller.user);
+  const workspaceRole = (membership as { role: WorkspaceRole }[])[0]?.role;
+  if (!workspaceRole) throw new HttpError(404, 'no such workspace');
+  const playground = await playgroundWorkspaceId(env);
+  const canCreateProjects = workspaceRole !== 'member' || playground !== wid;
+  const projects = visibleFrom(projectRows!, workspaceRole, playground === wid);
   const pagesByProject: Record<string, unknown[]> = Object.fromEntries(projects.map((p) => [p.id, []]));
   let partial = false;
   if (projects.length) {
     const visible = JSON.stringify(projects.map((p) => p.id));
-    const threshold = Number(await getAppSetting(env, 'tree_lazy_over')) || 1500;
-    const total = (await env.DB.prepare('SELECT COUNT(*) AS n FROM pages WHERE project_id IN (SELECT value FROM json_each(?))').bind(visible).first<{ n: number }>())?.n ?? 0;
-    let results: { project_id: string }[];
-    if (total <= threshold) {
-      ({ results } = await env.DB.prepare(
-        `SELECT p.id, p.project_id, p.parent_id,
-                COALESCE(lp.title, p.title) AS title,
-                COALESCE(lp.icon, p.icon) AS icon,
-                p.position, p.share_role,
-                COALESCE(lp.updated_at, p.updated_at) AS updated_at,
-                p.link_page_id,
-                lpr.workspace_id AS link_workspace_id
-         FROM pages p
-         LEFT JOIN pages lp ON lp.id = p.link_page_id
-         LEFT JOIN projects lpr ON lpr.id = lp.project_id
-         WHERE p.project_id IN (SELECT value FROM json_each(?)) ORDER BY p.position`
-      )
-        .bind(visible)
-        .all<{ project_id: string }>());
-    } else {
+    const set = (lazyOver as { n: number }[])[0]?.n ?? 0;
+    const threshold = set > 0 ? set : 1500;
+    let results = pageRows as { project_id: string }[];
+    if (results.length > threshold) {
       partial = true;
       const open = new Set((url?.searchParams.get('open') ?? '').split(',').filter((x) => /^[\w-]{1,80}$/.test(x)).slice(0, 200));
       const focus = url?.searchParams.get('focus') ?? '';
@@ -384,7 +403,7 @@ export async function listWorkspacePages(env: Env, u: User | null, wid: string, 
          FROM pages p
          LEFT JOIN pages lp ON lp.id = p.link_page_id
          LEFT JOIN projects lpr ON lpr.id = lp.project_id
-         WHERE p.project_id IN (SELECT value FROM json_each(?1))
+         WHERE p.project_id IN (SELECT value FROM json_each(?1)) AND lpr.trash IS NOT 1
            AND (p.parent_id IS NULL OR p.parent_id IN (SELECT value FROM json_each(?2)))
          ORDER BY p.position LIMIT 5000`
       )
@@ -393,9 +412,7 @@ export async function listWorkspacePages(env: Env, u: User | null, wid: string, 
     }
     for (const page of results) pagesByProject[page.project_id]?.push(page);
   }
-  // Whether anyone else could be changing the tree: a workspace of one has nothing to poll for.
-  const people = await env.DB.prepare('SELECT COUNT(*) AS n FROM workspace_members WHERE workspace_id = ?').bind(wid).first<{ n: number }>();
-  return json({ projects, pages: pagesByProject, members: people?.n ?? 1, partial, canCreateProjects });
+  return json({ projects, pages: pagesByProject, members: (people as { n: number }[])[0]?.n ?? 1, partial, canCreateProjects });
 }
 
 const parseDefaultRole = (v: unknown): Role | null => {

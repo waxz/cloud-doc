@@ -249,7 +249,7 @@ export async function backupStep(req: Request, env: Env, u: User | null, wid: st
     const depth = Number(depthText);
     const { results } = await env.DB.prepare(
       `WITH RECURSIVE t(id, depth) AS (
-         SELECT p.id, 0 FROM pages p JOIN projects pr ON pr.id = p.project_id WHERE pr.workspace_id = ?1 AND p.parent_id IS NULL
+         SELECT p.id, 0 FROM pages p JOIN projects pr ON pr.id = p.project_id WHERE pr.workspace_id = ?1 AND pr.trash = 0 AND p.parent_id IS NULL
          UNION ALL SELECT c.id, t.depth + 1 FROM pages c JOIN t ON c.parent_id = t.id)
        SELECT p.id, p.project_id, p.parent_id, p.title, p.icon, p.position, p.created_at, p.updated_at, t.depth
        FROM t JOIN pages p ON p.id = t.id
@@ -332,7 +332,7 @@ export async function backupStep(req: Request, env: Env, u: User | null, wid: st
   } else {
     // Everything is in place: the manifest comes last, so a folder without one is an unfinished backup.
     const [projects, members, projectMembers] = await Promise.all([
-      env.DB.prepare('SELECT id, name, default_role FROM projects WHERE workspace_id = ? ORDER BY created_at').bind(wid).all(),
+      env.DB.prepare('SELECT id, name, default_role FROM projects WHERE workspace_id = ? AND trash = 0 ORDER BY created_at').bind(wid).all(),
       env.DB.prepare('SELECT u.email, u.name, m.role FROM workspace_members m JOIN users u ON u.id = m.user_id WHERE m.workspace_id = ?').bind(wid).all(),
       env.DB.prepare(
         `SELECT pm.project_id, u.email, pm.role FROM project_members pm JOIN users u ON u.id = pm.user_id

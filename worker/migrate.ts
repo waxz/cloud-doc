@@ -35,6 +35,8 @@ import webClips from '../migrations/0034_web_clips.sql';
 import selfSignup from '../migrations/0035_self_signup.sql';
 import storageTrash from '../migrations/0036_storage_trash.sql';
 import errorLog from '../migrations/0037_error_log.sql';
+import trash from '../migrations/0038_trash.sql';
+import sansDefault from '../migrations/0039_sans_default.sql';
 
 /**
  * Migrations bundled into the Worker, applied on first use so a plain
@@ -80,6 +82,8 @@ const MIGRATIONS: [name: string, sql: string][] = [
   ['0035_self_signup.sql', selfSignup],
   ['0036_storage_trash.sql', storageTrash],
   ['0037_error_log.sql', errorLog],
+  ['0038_trash.sql', trash],
+  ['0039_sans_default.sql', sansDefault],
 ];
 
 /** Splits a migration into statements (no semicolons inside strings in these files). */
