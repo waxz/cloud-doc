@@ -35,6 +35,15 @@ class_name = "PageRoom"
 tag = "v1"
 new_sqlite_classes = ["PageRoom"]
 
+# A cache in front of D1 for what opening a page asks for, cleared by every write. Used when CACHE_READS is "1".
+[[durable_objects.bindings]]
+name = "ReadCache"
+class_name = "ReadCache"
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["ReadCache"]
+
 # Accounts, projects, pages, comments, share links and search. Created on the
 # first deploy (no ID needed here).
 [[d1_databases]]
@@ -51,4 +60,9 @@ bucket_name = "cloud-doc"
 # PBKDF2 iterations for new passwords. 50,000 (~5 ms of CPU) fits the Free
 # plan's 10 ms limit; on the paid plan raise it to 100,000 (the Workers maximum).
 PASSWORD_ITERATIONS = "50000"
+# "1" answers page-opening requests from the ReadCache object while nothing has changed. Worth it only if that object
+# is nearer your users than the database: compare the Server-Timing of /api/me with it on and off.
+# CACHE_READS = "1"
+# Where the object is created, the first time it is used: "apac", "weur", "enam"…
+# CACHE_LOCATION = "apac"
 

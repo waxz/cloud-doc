@@ -2,9 +2,11 @@ import { routePartykitRequest } from 'partyserver';
 import { atLeast, requirePage } from './access.js';
 import { authStatus, bearerToken, currentUser, getMe, login, loginToken, logout, recover, recoverWithLink, recoveryLinkInfo, registrationInfo, sessionHash, signup, type User } from './auth.js';
 import type { Env } from './env.js';
-import { HttpError, json } from './http.js';
+import { getCookie, HttpError, json } from './http.js';
 import { withD1RetryEnv } from './d1.js';
+import { SHARE_COOKIE } from './access.js';
 import { Caller } from './load.js';
+import { cacheOn, keep, lookUp } from './read-cache.js';
 import { ensureSchema } from './migrate.js';
 import * as backup from './backup.js';
 import * as files from './files.js';
@@ -22,6 +24,7 @@ import * as mcp from './mcp.js';
 import * as ws from './workspaces.js';
 
 export { PageRoom } from './page-room.js';
+export { ReadCache } from './read-cache.js';
 
 function isExtensionOrigin(origin: string | null): origin is string {
   return !!origin && /^(?:chrome|moz)-extension:\/\/[a-z0-9-]+$/i.test(origin);
@@ -59,14 +62,48 @@ const decodes = (path: string) => {
 
 type Handler = (req: Request, env: Env, user: User | null, params: string[], url: URL) => Promise<Response>;
 
-const routes: [string, RegExp, Handler, BatchedHandler?][] = [];
+const routes: [string, RegExp, Handler, BatchedHandler?, boolean?][] = [];
 const compile = (pattern: string) => new RegExp(`^${pattern.replace(/:\w+/g, '([^/]+)')}$`);
 const route = (method: string, pattern: string, handler: Handler) => routes.push([method, compile(pattern), handler]);
 
 /** What opening a page asks for: these read the session in the same D1 batch as their data (see load.ts). */
 type BatchedHandler = (req: Request, env: Env, caller: Caller, params: string[], url: URL) => Promise<Response>;
-const batched = (pattern: string, handler: BatchedHandler) =>
-  routes.push(['GET', compile(pattern), (req, env, user, params, url) => handler(req, env, new Caller(user), params, url), handler]);
+const batched = (pattern: string, handler: BatchedHandler, cacheable = true) =>
+  routes.push(['GET', compile(pattern), (req, env, user, params, url) => handler(req, env, new Caller(user), params, url), handler, cacheable]);
+
+/**
+ * Runs one of those, from the cache when its flag is down. `Server-Timing` says which answered and how long it took, so
+ * the two can be compared in the browser's network panel.
+ */
+async function answer(req: Request, env: Env, ctx: ExecutionContext, caller: Caller, url: URL, run: (req: Request) => Promise<Response>, cacheable: boolean): Promise<Response> {
+  const started = Date.now();
+  const key = `${caller.session}\n${url.pathname}${url.search}`;
+  // A share link adds rights that depend on the visitor's cookie: those are always read fresh.
+  const found = cacheable && cacheOn(env) && !getCookie(req, SHARE_COOKIE) ? await lookUp(env, key) : null;
+  let res: Response;
+  if (found?.answer) {
+    caller.user = found.answer.user;
+    caller.session = null;
+    res = new Response(found.answer.body, { headers: found.answer.headers });
+  } else if (found) {
+    // ask for the whole answer, not just "unchanged", so there is something to keep
+    const whole = new Request(req);
+    whole.headers.delete('if-none-match');
+    res = await run(whole);
+    if (res.status === 200 && caller.user) {
+      const body = await res.text();
+      const headers = [...res.headers];
+      ctx.waitUntil(keep(env, key, found.version, { body, headers, user: caller.user }, caller.sessionEnds));
+      res = new Response(body, { headers });
+    }
+  } else res = await run(req);
+  const etag = res.headers.get('etag');
+  if (found && etag && res.status === 200 && req.headers.get('if-none-match') === etag) {
+    res = new Response(null, { status: 304, headers: { etag, 'cache-control': 'private, no-cache', 'x-content-type-options': 'nosniff' } });
+  } else res = new Response(res.body, res);
+  res.headers.set('server-timing', `data;desc=${found?.answer ? 'cache' : 'd1'};dur=${Date.now() - started}`);
+  return res;
+}
 
 route('POST', '/api/auth/signup', (r, e) => signup(r, e));
 route('POST', '/api/auth/login', (r, e) => login(r, e));
@@ -180,7 +217,8 @@ route('GET', '/api/pages/:id/files', (r, e, u, [id]) => files.listFiles(r, e, u,
 route('GET', '/api/files/:f/:name', (r, e, u, [f]) => files.downloadFile(r, e, u, f!));
 route('PUT', '/api/files/:f', (r, e, u, [f]) => files.updateFileHtml(r, e, u, f!));
 route('DELETE', '/api/files/:f', (r, e, u, [f]) => files.deleteFile(r, e, u, f!));
-batched('/api/pages/:id/snapshot', (r, e, c, [id]) => pages.pageSnapshot(r, e, c, id!));
+// (never cached: the page's Durable Object holds newer text than D1 has heard of)
+batched('/api/pages/:id/snapshot', (r, e, c, [id]) => pages.pageSnapshot(r, e, c, id!), false);
 route('GET', '/api/pages/:id/history-usage', (r, e, u, [id]) => pages.historyUsage(r, e, u, id!));
 route('DELETE', '/api/pages/:id/versions', (r, e, u, [id]) => pages.clearHistory(r, e, u, id!));
 route('DELETE', '/api/pages/:id/versions/:v', (r, e, u, [id, v]) => pages.deleteVersion(r, e, u, id!, v!));
@@ -293,8 +331,10 @@ export default {
       else if (p.startsWith('/api/') && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !sameSiteOrigin(req, url) && !allowExtensionApi) {
         res = json({ error: 'cross-origin request blocked' }, 403);
       } else if (caller) {
-        const [, re, , handler] = together!;
-        res = await handler!(req, env, caller, re.exec(p)!.slice(1).map(decodeURIComponent), url);
+        const [, re, , handler, cacheable] = together!;
+        const who = caller;
+        const params = re.exec(p)!.slice(1).map(decodeURIComponent);
+        res = await answer(req, env, ctx, who, url, (r) => handler!(r, env, who, params, url), !!cacheable);
       } else {
         res = json({ error: 'not found' }, 404);
         for (const [method, re, handler] of routes) {

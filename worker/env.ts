@@ -1,8 +1,15 @@
 import type { PageRoom } from './page-room.js';
+import type { ReadCache } from './read-cache.js';
 
 export interface Env {
   DB: D1Database;
   PageRoom: DurableObjectNamespace<PageRoom>;
+  /** Cache in front of D1 (see worker/read-cache.ts); every write to D1 clears it. */
+  ReadCache?: DurableObjectNamespace<ReadCache>;
+  /** "1" answers the page-opening requests from `ReadCache` while nothing has changed. */
+  CACHE_READS?: string;
+  /** Where to create the cache: a Durable Object location hint such as "apac", "weur" or "enam". */
+  CACHE_LOCATION?: string;
   ASSETS: Fetcher;
   /** Optional Cloudflare Pages Service Binding to the `cloud-doc` Worker (forwards API/sync/MCP without opening local D1 twice). */
   WORKER?: Fetcher;

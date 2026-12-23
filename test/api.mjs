@@ -1222,6 +1222,13 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
   const old = { cookie: again.cookieHeader };
   await again.call('POST', '/api/auth/logout');
   for (const path of paths) assert.equal(await status(old, path), 401, `signed out: ${path}`);
+  // read, change, read: what comes back is never from before the change (also with the read cache on)
+  const names = async () => (await alice.ok('GET', `/api/workspaces/${ws.id}/tree`)).projects.map((p) => p.name);
+  for (const name of ['first', 'second', 'third']) {
+    await alice.ok('PATCH', `/api/projects/${project.id}`, { name });
+    for (let i = 0; i < 2; i++) assert.ok((await names()).includes(name), `the tree shows the change: ${name}`);
+    assert.equal((await alice.ok('GET', `/api/pages/${page.id}`)).project.name, name);
+  }
   console.log('✓ page-opening requests refuse missing, made-up and signed-out sessions, and non-members');
 }
 

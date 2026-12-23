@@ -14,6 +14,8 @@ export class Caller {
   /** `session` is the hash of a session token still to be looked up; `user` is then filled in by `load`. */
   /** The session this request came with, kept after it has been looked up. */
   readonly tried: string;
+  /** When the session looked up runs out. */
+  sessionEnds = 0;
   constructor(
     public user: User | null,
     public session: string | null = null
@@ -45,12 +47,13 @@ export async function load(env: Env, caller: Caller, queries: Query[]): Promise<
   statements.push(env.DB.prepare(`SELECT key, value FROM app_settings WHERE key IN (${SETTINGS.map((k) => `'${k}'`).join(', ')})`));
   if (caller.session) {
     statements.push(
-      env.DB.prepare(`SELECT u.id, u.email, u.name, u.role, u.avatar_at ${SESSION_USER.replace('?A', '?1').replace('?B', '?2')}`).bind(caller.session, Date.now())
+      env.DB.prepare(`SELECT u.id, u.email, u.name, u.role, u.avatar_at, s.expires_at ${SESSION_USER.replace('?A', '?1').replace('?B', '?2')}`).bind(caller.session, Date.now())
     );
   }
   const results = (await env.DB.batch(statements)).map((r) => r.results as unknown[]);
   if (caller.session) {
-    const row = (results.pop() as { id: string; email: string; name: string; role: User['role']; avatar_at: number }[])[0];
+    const row = (results.pop() as { id: string; email: string; name: string; role: User['role']; avatar_at: number; expires_at: number }[])[0];
+    caller.sessionEnds = row?.expires_at ?? 0;
     caller.user = row ? { id: row.id, email: row.email, name: row.name, role: row.role, avatar: avatarUrl(row.id, row.avatar_at) } : null;
     caller.session = null;
   }

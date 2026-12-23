@@ -16,6 +16,10 @@ service = "cloud-doc"
 # name = "PageRoom"
 # class_name = "PageRoom"
 # script_name = "cloud-doc"
+# [[durable_objects.bindings]]
+# name = "ReadCache"   # needed even with the cache off: writes made here must clear it
+# class_name = "ReadCache"
+# script_name = "cloud-doc"
 #
 # [[d1_databases]]
 # binding = "DB"
