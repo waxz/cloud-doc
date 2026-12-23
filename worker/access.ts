@@ -1,6 +1,7 @@
 import type { User } from './auth.js';
 import type { Env } from './env.js';
 import { getCookie, HttpError } from './http.js';
+import { Caller, statement, type Query } from './load.js';
 
 export type Role = 'viewer' | 'commenter' | 'editor' | 'admin';
 export type WorkspaceRole = 'owner' | 'admin' | 'member';
@@ -26,6 +27,11 @@ export async function playgroundWorkspaceId(env: Env): Promise<string | null> {
   const id = row?.value || null;
   playgroundCache = { id, at: Date.now() };
   return id;
+}
+
+/** Takes the setting from what a request has read anyway. */
+export function primeSettings(settings: Map<string, string>): void {
+  playgroundCache = { id: settings.get('playground_workspace') || null, at: Date.now() };
 }
 
 /** Clears cached `playground_workspace` immediately when admin settings update it. */
@@ -186,32 +192,34 @@ async function shareRole(
   return { role: user ? effective : 'viewer', rootId, token: share.token };
 }
 
+/** The page, its project and the person's place in both, in one query. */
+export const accessQuery = (pageId: string): Query => [
+  `SELECT p.id, p.project_id, p.parent_id, p.title, p.updated_at, p.cold_at, p.cold_storage_id, p.cold_key,
+          pr.name AS project_name, pr.read_only, pr.default_role, pr.trash, pr.workspace_id, w.style_json,
+          wm.role AS ws_role, pm.role AS project_role
+   FROM pages p
+   JOIN projects pr ON pr.id = p.project_id
+   JOIN workspaces w ON w.id = pr.workspace_id
+   LEFT JOIN workspace_members wm ON wm.workspace_id = pr.workspace_id AND wm.user_id = $me
+   LEFT JOIN project_members pm ON pm.project_id = pr.id AND pm.user_id = $me
+   WHERE p.id = ?1`,
+  pageId,
+];
+
+type AccessRow = PageAccess['page'] &
+  ColdPage & { cold_at: number | null; project_name: string; read_only: number; default_role: Role | null; trash: number; workspace_id: string; style_json: string; ws_role: WorkspaceRole | null; project_role: Role | null };
+
 export async function pageAccess(
   req: Request,
   env: Env,
   user: User | null,
   pageId: string
 ): Promise<PageAccess | null> {
-  const [pgId, row] = await Promise.all([
-    playgroundWorkspaceId(env),
-    // The page, its project and the person's place in both, in one query.
-    env.DB.prepare(
-      `SELECT p.id, p.project_id, p.parent_id, p.title, p.updated_at, p.cold_at, p.cold_storage_id, p.cold_key,
-              pr.name AS project_name, pr.read_only, pr.default_role, pr.trash, pr.workspace_id, w.style_json,
-              wm.role AS ws_role, pm.role AS project_role
-       FROM pages p
-       JOIN projects pr ON pr.id = p.project_id
-       JOIN workspaces w ON w.id = pr.workspace_id
-       LEFT JOIN workspace_members wm ON wm.workspace_id = pr.workspace_id AND wm.user_id = ?1
-       LEFT JOIN project_members pm ON pm.project_id = pr.id AND pm.user_id = ?1
-       WHERE p.id = ?2`
-    )
-      .bind(user?.id ?? '', pageId)
-      .first<
-        PageAccess['page'] &
-          ColdPage & { cold_at: number | null; project_name: string; read_only: number; default_role: Role | null; trash: number; workspace_id: string; style_json: string; ws_role: WorkspaceRole | null; project_role: Role | null }
-      >(),
-  ]);
+  const [pgId, row] = await Promise.all([playgroundWorkspaceId(env), statement(env, new Caller(user), accessQuery(pageId)).first<AccessRow>()]);
+  return accessFromRow(req, env, user, pageId, pgId, row);
+}
+
+async function accessFromRow(req: Request, env: Env, user: User | null, pageId: string, pgId: string | null, row: AccessRow | null | undefined): Promise<PageAccess | null> {
   if (!row) return null;
   const fromProject = user && row.ws_role && !row.trash ? roleInProject({ ...row, ws_role: row.ws_role }, pgId) : null;
   const shareInfo = await shareRole(env, getCookie(req, SHARE_COOKIE), pageId, user);
@@ -233,6 +241,12 @@ export async function pageAccess(
   };
 }
 
+function allowed(access: PageAccess | null, user: User | null, needed: Role): PageAccess {
+  if (!access) throw new HttpError(user ? 404 : 401, user ? 'no such page' : 'sign in required');
+  if (!atLeast(access.role, needed)) throw new HttpError(403, `requires ${needed} access`);
+  return access;
+}
+
 export async function requirePage(
   req: Request,
   env: Env,
@@ -240,28 +254,28 @@ export async function requirePage(
   pageId: string,
   needed: Role
 ): Promise<PageAccess> {
-  const access = await pageAccess(req, env, user, pageId);
-  if (!access) throw new HttpError(user ? 404 : 401, user ? 'no such page' : 'sign in required');
-  if (!atLeast(access.role, needed)) throw new HttpError(403, `requires ${needed} access`);
-  return access;
+  return allowed(await pageAccess(req, env, user, pageId), user, needed);
 }
 
-/** The projects of a workspace the user can see, with their role in each (one query). */
-export async function visibleProjects(env: Env, user: User, wid: string, knownRole?: WorkspaceRole | Promise<WorkspaceRole>) {
-  const [wsRole, pgId, { results }] = await Promise.all([
-    knownRole ?? requireWorkspace(env, user, wid),
-    playgroundWorkspaceId(env),
-    env.DB.prepare(
-    `SELECT p.id, p.name, p.default_role, p.read_only, pm.role AS member_role
-     FROM projects p LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?
-     WHERE p.workspace_id = ? AND p.trash = 0 ORDER BY p.created_at`
-  )
-      .bind(user.id, wid)
-      .all<{ id: string; name: string; default_role: Role | null; read_only: number; member_role: Role | null }>(),
-  ]);
+/** `requirePage` for a row that was read, with `accessQuery`, in a batch with other things. */
+export async function requireLoadedPage(req: Request, env: Env, user: User | null, pageId: string, rows: unknown[], needed: Role): Promise<PageAccess> {
+  const pgId = await playgroundWorkspaceId(env);
+  return allowed(await accessFromRow(req, env, user, pageId, pgId, rows[0] as AccessRow | undefined), user, needed);
+}
+
+export const projectsQuery = (wid: string): Query => [
+  `SELECT p.id, p.name, p.default_role, p.read_only, pm.role AS member_role
+   FROM projects p LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $me
+   WHERE p.workspace_id = ?1 AND p.trash = 0 ORDER BY p.created_at`,
+  wid,
+];
+
+type ProjectRow = { id: string; name: string; default_role: Role | null; read_only: number; member_role: Role | null };
+
+/** Which of a workspace's projects (from `projectsQuery`) a member sees, and as what. */
+export function visibleFrom(rows: unknown[], wsRole: WorkspaceRole, isPlayground: boolean) {
   const rank = (r: Role | null) => (r ? ['viewer', 'commenter', 'editor', 'admin'].indexOf(r) : -1);
-  const isPlayground = !!pgId && pgId === wid;
-  return results
+  return (rows as ProjectRow[])
     .map((p) => {
       let role: Role | null =
         wsRole === 'member' ? (rank(p.member_role) >= rank(p.default_role) ? p.member_role : p.default_role) : 'admin';
@@ -272,3 +286,12 @@ export async function visibleProjects(env: Env, user: User, wid: string, knownRo
     .filter((p) => p.role !== null);
 }
 
+/** The projects of a workspace the user can see, with their role in each (one query). */
+export async function visibleProjects(env: Env, user: User, wid: string) {
+  const [wsRole, pgId, { results }] = await Promise.all([
+    requireWorkspace(env, user, wid),
+    playgroundWorkspaceId(env),
+    statement(env, new Caller(user), projectsQuery(wid)).all(),
+  ]);
+  return visibleFrom(results, wsRole, !!pgId && pgId === wid);
+}

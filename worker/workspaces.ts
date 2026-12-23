@@ -1,6 +1,6 @@
-import { isRole, type Role, requireProject, requireWorkspace, type WorkspaceRole, visibleProjects, playgroundWorkspaceId } from './access.js';
+import { isRole, type Role, requireProject, requireWorkspace, type WorkspaceRole, visibleProjects, visibleFrom, projectsQuery, playgroundWorkspaceId } from './access.js';
 import { avatarUrl, getAppSetting, requireAdmin, requireUser, type User } from './auth.js';
-import { memo } from './memo.js';
+import { load, mustSignIn, type Caller } from './load.js';
 import type { Env } from './env.js';
 import { HttpError, json, newId, noContent, readJson, str } from './http.js';
 import { deletePageTree } from './pages.js';
@@ -322,8 +322,6 @@ export async function unbindWorkspaceStorage(env: Env, u: User | null, wid: stri
 
 // ---------- projects ----------
 
-const treeLazyOver = memo<string>(30_000);
-
 /** Projects this user can see, with their role in each. */
 export async function listProjects(env: Env, u: User | null, wid: string): Promise<Response> {
   return json(await visibleProjects(env, requireUser(u), wid));
@@ -335,40 +333,49 @@ export async function listProjects(env: Env, u: User | null, wid: string): Promi
  * `focus`, the page being read, opens the way down to it), each flagged `has_children`, and `partial` says so: the browser
  * asks again with more ids as the person unfolds the tree.
  */
-export async function listWorkspacePages(env: Env, u: User | null, wid: string, url?: URL): Promise<Response> {
-  const user = requireUser(u);
-  // The membership check runs alongside the rest; if it fails, the whole request does.
-  const membership = requireWorkspace(env, user, wid);
-  const [workspaceRole, playground, projects, people, lazyOver] = await Promise.all([
-    membership,
-    playgroundWorkspaceId(env),
-    visibleProjects(env, user, wid, membership),
+export async function listWorkspacePages(env: Env, caller: Caller, wid: string, url?: URL): Promise<Response> {
+  mustSignIn(caller);
+  const [membership, projectRows, people, lazyOver, pageRows] = await load(env, caller, [
+    ['SELECT role FROM workspace_members WHERE workspace_id = ?1 AND user_id = $me', wid],
+    projectsQuery(wid),
     // Whether anyone else could be changing the tree: a workspace of one has nothing to poll for.
-    env.DB.prepare('SELECT COUNT(*) AS n FROM workspace_members WHERE workspace_id = ?').bind(wid).first<{ n: number }>(),
-    treeLazyOver('tree_lazy_over', () => getAppSetting(env, 'tree_lazy_over')),
+    ['SELECT COUNT(*) AS n FROM workspace_members WHERE workspace_id = ?1', wid],
+    ["SELECT CAST(value AS INTEGER) AS n FROM app_settings WHERE key = 'tree_lazy_over'"],
+    // Every page the person can see, up to one past the limit: that one tells a big workspace apart without counting.
+    [
+      `SELECT p.id, p.project_id, p.parent_id,
+              COALESCE(lp.title, p.title) AS title,
+              COALESCE(lp.icon, p.icon) AS icon,
+              p.position, p.share_role,
+              COALESCE(lp.updated_at, p.updated_at) AS updated_at,
+              p.link_page_id,
+              lpr.workspace_id AS link_workspace_id
+       FROM projects pr
+       JOIN workspace_members wm ON wm.workspace_id = pr.workspace_id AND wm.user_id = $me
+       JOIN pages p ON p.project_id = pr.id
+       LEFT JOIN project_members pm ON pm.project_id = pr.id AND pm.user_id = wm.user_id
+       LEFT JOIN pages lp ON lp.id = p.link_page_id
+       LEFT JOIN projects lpr ON lpr.id = lp.project_id
+       WHERE pr.workspace_id = ?1 AND pr.trash = 0 AND lpr.trash IS NOT 1
+         AND (wm.role != 'member' OR pr.default_role IS NOT NULL OR pm.role IS NOT NULL)
+       ORDER BY p.position
+       LIMIT 1 + COALESCE((SELECT CAST(value AS INTEGER) FROM app_settings WHERE key = 'tree_lazy_over' AND CAST(value AS INTEGER) > 0), 1500)`,
+      wid,
+    ],
   ]);
+  const user = requireUser(caller.user);
+  const workspaceRole = (membership as { role: WorkspaceRole }[])[0]?.role;
+  if (!workspaceRole) throw new HttpError(404, 'no such workspace');
+  const playground = await playgroundWorkspaceId(env);
   const canCreateProjects = workspaceRole !== 'member' || playground !== wid;
+  const projects = visibleFrom(projectRows!, workspaceRole, playground === wid);
   const pagesByProject: Record<string, unknown[]> = Object.fromEntries(projects.map((p) => [p.id, []]));
   let partial = false;
   if (projects.length) {
     const visible = JSON.stringify(projects.map((p) => p.id));
-    const threshold = Number(lazyOver) || 1500;
-    // Ask for every page, up to one past the limit: that one tells a big workspace apart without counting first.
-    let { results } = await env.DB.prepare(
-      `SELECT p.id, p.project_id, p.parent_id,
-                COALESCE(lp.title, p.title) AS title,
-                COALESCE(lp.icon, p.icon) AS icon,
-                p.position, p.share_role,
-                COALESCE(lp.updated_at, p.updated_at) AS updated_at,
-                p.link_page_id,
-                lpr.workspace_id AS link_workspace_id
-         FROM pages p
-         LEFT JOIN pages lp ON lp.id = p.link_page_id
-         LEFT JOIN projects lpr ON lpr.id = lp.project_id
-         WHERE p.project_id IN (SELECT value FROM json_each(?)) AND lpr.trash IS NOT 1 ORDER BY p.position LIMIT ?`
-    )
-      .bind(visible, threshold + 1)
-      .all<{ project_id: string }>();
+    const set = (lazyOver as { n: number }[])[0]?.n ?? 0;
+    const threshold = set > 0 ? set : 1500;
+    let results = pageRows as { project_id: string }[];
     if (results.length > threshold) {
       partial = true;
       const open = new Set((url?.searchParams.get('open') ?? '').split(',').filter((x) => /^[\w-]{1,80}$/.test(x)).slice(0, 200));
@@ -405,7 +412,7 @@ export async function listWorkspacePages(env: Env, u: User | null, wid: string, 
     }
     for (const page of results) pagesByProject[page.project_id]?.push(page);
   }
-  return json({ projects, pages: pagesByProject, members: people?.n ?? 1, partial, canCreateProjects });
+  return json({ projects, pages: pagesByProject, members: (people as { n: number }[])[0]?.n ?? 1, partial, canCreateProjects });
 }
 
 const parseDefaultRole = (v: unknown): Role | null => {

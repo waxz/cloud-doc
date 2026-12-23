@@ -1203,6 +1203,28 @@ console.log('✓ share links: public read, subpages, commenter for outsiders, re
   console.log('✓ request limits: per minute and per hour, guests by address, admin exempt, retry-after');
 }
 
+// --- the requests that look the session up along with their data ---
+{
+  const ws = await alice.ok('POST', '/api/workspaces', { name: `Sessions ${run}`, storageId: home.id });
+  const project = (await alice.ok('GET', `/api/workspaces/${ws.id}/projects`))[0];
+  const page = await alice.ok('POST', `/api/projects/${project.id}/pages`, { title: 'private' });
+  const paths = ['/api/me', '/api/inbox', `/api/workspaces/${ws.id}/tree`, `/api/pages/${page.id}`, `/api/pages/${page.id}/snapshot`];
+  const status = async (headers, path) => (await fetch(`${BASE}${path}`, { headers })).status;
+  const signedIn = { cookie: alice.cookieHeader };
+  for (const path of paths) {
+    assert.equal(await status(signedIn, path), 200, `signed in: ${path}`);
+    assert.equal(await status({}, path), 401, `no session: ${path}`);
+    assert.equal(await status({ cookie: 'wiki_session=made-up' }, path), 401, `made-up session: ${path}`);
+  }
+  for (const path of paths.slice(2)) assert.equal(await status({ cookie: bob.cookieHeader }, path), 404, `not a member: ${path}`);
+  const again = new Client('alice-again');
+  await again.ok('POST', '/api/auth/login', { email: (await alice.ok('GET', '/api/me')).user.email, password: 'correct horse battery' });
+  const old = { cookie: again.cookieHeader };
+  await again.call('POST', '/api/auth/logout');
+  for (const path of paths) assert.equal(await status(old, path), 401, `signed out: ${path}`);
+  console.log('✓ page-opening requests refuse missing, made-up and signed-out sessions, and non-members');
+}
+
 // --- open registration for a limited playground ---
 {
   const settings = '/api/admin/settings';

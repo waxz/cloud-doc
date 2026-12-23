@@ -5,6 +5,8 @@ import {
   atLeast,
   isRole,
   type Role,
+  accessQuery,
+  requireLoadedPage,
   requirePage,
   requireProject,
   requireWorkspace,
@@ -15,6 +17,7 @@ import {
 } from './access.js';
 import { parseWorkspaceStyle } from './workspaces.js';
 import { avatarUrl, requireUser, type User } from './auth.js';
+import { Caller, load, mustSignIn, statement, type Query } from './load.js';
 import { checkCommentLimit, checkPageLimit, pastCommentLimit, pastPageLimit, planPageCleanup, storageById, storageClient, workspaceLimits, workspaceOfPage, workspaceUsage } from './storage.js';
 import { inBackground, syncPageCommentsToStorage, syncWorkspaceManifest } from './sync-storage.js';
 import { cloneFilesToWorkspace, deleteTreeFiles, detachMovedFiles, removeUnsharedFile } from './files.js';
@@ -62,28 +65,31 @@ export async function listPages(req: Request, env: Env, u: User | null, pid: str
   return json(results);
 }
 
-export async function getPage(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
-  const access = await requirePage(req, env, u, id, 'viewer');
-  // The breadcrumb (root down to this page), a link's target and the number of comments, in one trip to D1.
-  const userId = u?.id ?? '';
-  const [crumbs, link, counted] = await env.DB.batch([
-    env.DB.prepare(
+export async function getPage(req: Request, env: Env, caller: Caller, id: string): Promise<Response> {
+  // Who is asking, what they may see, the breadcrumb (root down to this page), a link's target and the number of
+  // comments: one trip to D1.
+  const [rows, crumbs, link, counted] = await load(env, caller, [
+    accessQuery(id),
+    [
       `WITH RECURSIVE up(id, parent_id, title, share_role, depth) AS (
-         SELECT id, parent_id, title, share_role, 0 FROM pages WHERE id = ?
+         SELECT id, parent_id, title, share_role, 0 FROM pages WHERE id = ?1
          UNION ALL SELECT p.id, p.parent_id, p.title, p.share_role, up.depth + 1 FROM pages p JOIN up ON p.id = up.parent_id)
-       SELECT id, title, share_role FROM up ORDER BY depth DESC`
-    ).bind(id),
-    env.DB.prepare(
+       SELECT id, title, share_role FROM up ORDER BY depth DESC`,
+      id,
+    ],
+    [
       `SELECT lp.id, pr.workspace_id FROM pages p
        JOIN pages lp ON lp.id = p.link_page_id
        JOIN projects pr ON pr.id = lp.project_id
-       WHERE p.id = ? AND p.link_page_id IS NOT NULL`
-    ).bind(id),
-    env.DB.prepare(`SELECT COUNT(*) AS n FROM comments c WHERE ${VISIBLE_COMMENTS}`).bind(id, userId, userId),
+       WHERE p.id = ?1 AND p.link_page_id IS NOT NULL`,
+      id,
+    ],
+    [`SELECT COUNT(*) AS n FROM comments c WHERE ${visibleComments('?1', '$me')}`, id],
   ]);
-  const path = crumbs!.results as { id: string; title: string; share_role: 'none' | Role | null }[];
-  const linkRow = (link!.results as { id: string; workspace_id: string }[])[0];
-  const commentCount = access.viaShare && !atLeast(access.role, 'commenter') ? 0 : (counted!.results as { n: number }[])[0]!.n;
+  const access = await requireLoadedPage(req, env, caller.user, id, rows!, 'viewer');
+  const path = crumbs as { id: string; title: string; share_role: 'none' | Role | null }[];
+  const linkRow = (link as { id: string; workspace_id: string }[])[0];
+  const commentCount = access.viaShare && !atLeast(access.role, 'commenter') ? 0 : (counted as { n: number }[])[0]!.n;
   const { project } = access;
   const etag = `W/"page-${id}-${access.page.updated_at}-${access.role}-${commentCount}"`;
   if (req.headers.get('if-none-match') === etag) {
@@ -1132,8 +1138,9 @@ export async function restoreVersion(req: Request, env: Env, u: User | null, id:
 
 // ---------- comments ----------
 
-/** A page's comments that one person may see; bind the page id, then their id twice. */
-const VISIBLE_COMMENTS = `c.page_id = ? AND (c.visibility = 'public' OR c.author_id = ? OR (c.visibility = 'mentioned' AND instr(c.visible_to_json, '"' || ? || '"') > 0))`;
+/** Which of a page's comments one person may see, given the SQL for the page id and for their id. */
+const visibleComments = (page: string, user: string) =>
+  `c.page_id = ${page} AND (c.visibility = 'public' OR c.author_id = ${user} OR (c.visibility = 'mentioned' AND instr(c.visible_to_json, '"' || ${user} || '"') > 0))`;
 
 export async function listComments(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
   const access = await requirePage(req, env, u, id, 'viewer');
@@ -1143,10 +1150,10 @@ export async function listComments(req: Request, env: Env, u: User | null, id: s
   const { results } = await env.DB.prepare(
     `SELECT c.id, c.thread_id, c.author_id, c.author_name, u.avatar_at AS author_avatar_at, c.quote, c.quote_page, c.quote_rects, c.quote_pdf_url, c.quote_pdf_fingerprint, c.quote_color, c.quote_shape, c.quote_start, c.quote_end, c.body, c.created_at, c.edited_at, c.resolved_at, c.resolved_by_name, c.visibility, c.parent_id
      FROM comments c LEFT JOIN users u ON u.id = c.author_id
-     WHERE ${VISIBLE_COMMENTS}
+     WHERE ${visibleComments('?1', '?2')}
      ORDER BY c.created_at`
   )
-    .bind(id, userId, userId)
+    .bind(id, userId)
     .all<{ author_id: string | null; author_avatar_at: number | null } & Record<string, unknown>>();
   return json(results.map(({ author_avatar_at, ...c }) => ({ ...c, author_avatar: c.author_id ? avatarUrl(c.author_id, author_avatar_at) : '' })));
 }
@@ -1349,9 +1356,8 @@ export async function listCommentMembers(req: Request, env: Env, u: User | null,
   return json(members.map(({ avatar_at, ...m }) => ({ ...m, avatar: avatarUrl(m.id, avatar_at) })), 200, { 'cache-control': 'no-store' });
 }
 
-async function fetchNotifications(env: Env, userId: string) {
-  const { results } = await env.DB.prepare(
-    `SELECT n.id, n.comment_id, n.page_id, n.read_at, n.created_at,
+const NOTIFICATIONS: Query = [
+  `SELECT n.id, n.comment_id, n.page_id, n.read_at, n.created_at,
             c.thread_id, c.author_name, c.body, pg.title AS page_title,
             p.workspace_id
      FROM notifications n
@@ -1360,25 +1366,27 @@ async function fetchNotifications(env: Env, userId: string) {
      JOIN projects p ON p.id = pg.project_id
      JOIN workspace_members wm ON wm.workspace_id = p.workspace_id AND wm.user_id = n.user_id
      LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = n.user_id
-     WHERE n.user_id = ?1 AND p.trash = 0
+     WHERE n.user_id = $me AND p.trash = 0
        AND (wm.role IN ('owner', 'admin') OR p.default_role IS NOT NULL OR pm.role IS NOT NULL)
-       AND (c.visibility = 'public' OR c.author_id = ?1 OR (c.visibility = 'mentioned' AND instr(c.visible_to_json, '"' || ?1 || '"') > 0))
-     ORDER BY n.created_at DESC LIMIT 100`
-  )
-    .bind(userId)
-    .all();
-  return results;
+       AND (c.visibility = 'public' OR c.author_id = $me OR (c.visibility = 'mentioned' AND instr(c.visible_to_json, '"' || $me || '"') > 0))
+     ORDER BY n.created_at DESC LIMIT 100`,
+];
+
+async function fetchNotifications(env: Env, user: User) {
+  return (await statement(env, new Caller(user), NOTIFICATIONS).all()).results;
 }
 
 /** Mentions, messages and to-dos in one response, so the sidebar's poll is one request. */
-export async function inbox(env: Env, u: User | null): Promise<Response> {
-  const user = requireUser(u);
-  return json({ notifications: await fetchNotifications(env, user.id) });
+export async function inbox(env: Env, caller: Caller): Promise<Response> {
+  mustSignIn(caller);
+  const [notifications] = await load(env, caller, [NOTIFICATIONS]);
+  requireUser(caller.user);
+  return json({ notifications });
 }
 
 export async function listNotifications(env: Env, u: User | null): Promise<Response> {
   const user = requireUser(u);
-  return json(await fetchNotifications(env, user.id));
+  return json(await fetchNotifications(env, user));
 }
 
 export async function markNotificationRead(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
@@ -1563,8 +1571,9 @@ export async function updateComment(req: Request, env: Env, u: User | null, cid:
  * The page as it is now, as Yjs bytes, for readers who don't open a live connection (guests on a share link).
  * Anyone who can view the page may fetch it; it is the same content the live connection would have sent.
  */
-export async function pageSnapshot(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
-  const access = await requirePage(req, env, u, id, 'viewer');
+export async function pageSnapshot(req: Request, env: Env, caller: Caller, id: string): Promise<Response> {
+  const [rows] = await load(env, caller, [accessQuery(id)]);
+  const access = await requireLoadedPage(req, env, caller.user, id, rows!, 'viewer');
   const versionParam = new URL(req.url).searchParams.get('v');
   const etag = `W/"snap-${id}-${access.page.updated_at}"`;
   if (req.headers.get('if-none-match') === etag) {

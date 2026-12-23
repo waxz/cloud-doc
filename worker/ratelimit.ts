@@ -16,14 +16,21 @@ const SETTINGS_TTL = 30_000;
 let cached = { perMinute: DEFAULT_PER_MINUTE, perHour: 0 };
 let cachedAt = 0;
 
+function remember(m: string, h: string) {
+  cached = {
+    perMinute: m === '' ? DEFAULT_PER_MINUTE : Math.max(0, Math.floor(Number(m)) || 0),
+    perHour: Math.max(0, Math.floor(Number(h)) || 0),
+  };
+  cachedAt = Date.now();
+}
+
+/** Takes the limits from settings a request has read anyway, so `checkRate` needn't ask. */
+export const primeRateLimits = (settings: Map<string, string>) => remember(settings.get('rate_per_minute') ?? '', settings.get('rate_per_hour') ?? '');
+
 async function limits(env: Env) {
   if (Date.now() - cachedAt > SETTINGS_TTL) {
     const [m, h] = await Promise.all([getAppSetting(env, 'rate_per_minute'), getAppSetting(env, 'rate_per_hour')]);
-    cached = {
-      perMinute: m === '' ? DEFAULT_PER_MINUTE : Math.max(0, Math.floor(Number(m)) || 0),
-      perHour: Math.max(0, Math.floor(Number(h)) || 0),
-    };
-    cachedAt = Date.now();
+    remember(m, h);
   }
   return cached;
 }
@@ -31,6 +38,7 @@ async function limits(env: Env) {
 /** Forget the cached limits (after the admin changes them). */
 export const forgetRateLimits = () => {
   cachedAt = 0;
+  refused.clear();
 };
 
 const minutes = new Map<string, { window: number; count: number }>();
@@ -43,6 +51,20 @@ export interface RateVerdict {
 }
 
 const OK: RateVerdict = { ok: true, retryAfter: 0, message: '' };
+
+// Sessions just refused: turned away again without reading anything, for requests that look the user up with their data.
+const refused = new Map<string, { until: number; verdict: RateVerdict }>();
+
+export function refusedBefore(session: string): RateVerdict | null {
+  const r = refused.get(session);
+  return r && r.until > Date.now() ? r.verdict : null;
+}
+
+export function noteRefused(session: string, verdict: RateVerdict): void {
+  if (refused.size > 5000) refused.clear();
+  // Not for long: the admin may raise the limit on another isolate.
+  refused.set(session, { until: Date.now() + Math.min(verdict.retryAfter * 1000, 10_000), verdict });
+}
 
 export function clientIp(req: Request): string {
   const cf = req.headers.get('cf-connecting-ip')?.trim();
