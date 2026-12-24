@@ -4,6 +4,7 @@
 // here becomes the admin. Storage is a WebDAV server the test starts itself.
 // Usage: WIKI_URL=http://127.0.0.1:8787 node test/api.mjs
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import WebSocket from 'ws';
 import YProvider from 'y-partyserver/provider';
 import * as Y from 'yjs';
@@ -234,7 +235,29 @@ await bob.expect(409, 'DELETE', `/api/workspaces/${bobWs.id}/storages/${shared.i
   await alice.ok('DELETE', `/api/admin/shared-storages/${shared.id}/grants/${erin.id}`);
   await bob.ok('DELETE', `/api/workspaces/${bobWs.id}/members/${erin.id}`);
 }
-console.log('✓ storages: own, workspace needs one, admin shares with limits, passwords hidden');
+// a saved password is never sent to another server than the one it was saved for
+{
+  const got = [];
+  const other = createServer((req, res) => {
+    got.push(req.headers.authorization);
+    res.writeHead(207).end();
+  });
+  await new Promise((r) => other.listen(0, '127.0.0.1', r));
+  const elsewhere = `http://127.0.0.1:${other.address().port}/x`;
+  for (const [path, id] of [['/api/storages', home.id], ['/api/admin/shared-storages', shared.id]]) {
+    for (const body of [{ url: elsewhere }, { baseUrl: elsewhere, path: 'a' }]) {
+      await alice.expect(400, 'POST', `${path}/${id}/test`, body);
+      await alice.expect(400, 'PATCH', `${path}/${id}`, body);
+    }
+  }
+  assert.equal(got.length, 0, 'nothing was sent there');
+  // typed again, it goes where it was asked to; on the same server the saved one still serves
+  await alice.ok('POST', `/api/storages/${home.id}/test`, { url: elsewhere, password: 'typed-again' });
+  assert.ok(got.length && got.every((a) => a === `Basic ${Buffer.from(`${dav.user}:typed-again`).toString('base64')}`));
+  assert.equal((await alice.ok('POST', `/api/storages/${home.id}/test`, { url: davUrl('alice') })).ok, true);
+  other.close();
+}
+console.log('✓ storages: own, workspace needs one, admin shares with limits, passwords hidden and kept to their server');
 
 // --- projects and roles ---
 const general = (await alice.ok('GET', `/api/workspaces/${ws.id}/projects`)).find((p) => p.name === 'General');
