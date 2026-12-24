@@ -324,6 +324,14 @@ export function StorageManager({ uid, storages, defaultId, allowR2 = false, r2Bi
   );
 }
 
+function originOf(url: string | undefined): string {
+  try {
+    return new URL(url ?? '').origin;
+  } catch {
+    return '';
+  }
+}
+
 export function StorageForm({
   uid,
   storage,
@@ -356,6 +364,8 @@ export function StorageForm({
   const [test, setTest] = useState<{ ok: boolean; message: string; missing?: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const kind = form.kind ?? 'webdav';
+  // The saved password stays with its server: a different one needs it typed again (the Worker insists).
+  const moved = !!storage?.hasPassword && kind !== 'r2_binding' && originOf(form.baseUrl) !== originOf(storage.baseUrl ?? storage.url);
   const runTest = async (create: boolean) => {
     try {
       const input = { ...form, create };
@@ -438,11 +448,11 @@ export function StorageForm({
               <TextInput label={kind === 'r2_s3' ? 'Access Key ID' : 'Username'} value={form.username} onChange={set('username')} autoComplete="off" required={kind === 'r2_s3'} />
               <PasswordInput
                 label={kind === 'r2_s3' ? 'Secret Access Key' : 'Password'}
-                placeholder={storage?.hasPassword ? 'Unchanged' : ''}
+                placeholder={moved ? 'Enter it again for this server' : storage?.hasPassword ? 'Unchanged' : ''}
                 value={form.password}
                 onChange={set('password')}
                 autoComplete="new-password"
-                required={kind === 'r2_s3' && !storage?.hasPassword}
+                required={moved || (kind === 'r2_s3' && !storage?.hasPassword)}
               />
             </SimpleGrid>
           )}

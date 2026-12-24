@@ -281,7 +281,7 @@ export class PageRoom extends YServer<Env> {
     } else {
       this.lastReportedBytes = baseBytes + updateBytes;
     }
-    this.persisted = { sv: Y.encodeStateVector(this.document), hash: this.stateVector(), baseBytes, updateBytes, updateRows: updates.length };
+    this.persisted = { sv: Y.encodeStateVector(this.document), hash: this.stateMark(), baseBytes, updateBytes, updateRows: updates.length };
     if (this.getKv('clips_sig') === undefined) {
       const { clips } = extractDocumentData(this.document.getXmlFragment(FRAGMENT), INDEX_TEXT_MAX);
       const clipsSig = hashText(JSON.stringify(clips));
@@ -322,7 +322,7 @@ export class PageRoom extends YServer<Env> {
     if (this.deleted) return; // a save still pending when the page was deleted must not bring it back
     this.ensureTables();
     const saved = (this.persisted ??= { sv: new Uint8Array([0]), hash: '', baseBytes: 0, updateBytes: 0, updateRows: 0 });
-    const hash = this.stateVector();
+    const hash = this.stateMark();
     let docChanged = false;
     if (saved.hash !== hash) {
       docChanged = true;
@@ -384,7 +384,7 @@ export class PageRoom extends YServer<Env> {
 
     // Automatic history: at most every 10 minutes, and only if something changed.
     const last = Number(this.getKv('last_snapshot_at') ?? 0);
-    if (Date.now() - last >= AUTO_SNAPSHOT_EVERY && this.getKv('last_snapshot_sv') !== this.stateVector()) {
+    if (Date.now() - last >= AUTO_SNAPSHOT_EVERY && this.getKv('last_snapshot_sv') !== this.stateMark()) {
       // The page itself is already saved; a missed snapshot is retried on the next save.
       await this.snapshot('auto', null, null).catch((err) => {
         // The page was deleted while this save was in flight: nothing to keep.
@@ -519,10 +519,14 @@ export class PageRoom extends YServer<Env> {
   }
 
   /** A short fingerprint of what the document holds (its state vector can be large, and spreading it into one call overflows the stack). */
-  private stateVector(): string {
-    const sv = Y.encodeStateVector(this.document);
+  /**
+   * A fingerprint of the document's state, to tell whether there is anything to save. It has to cover deletions: the state
+   * vector alone doesn't move when something is only removed, so a snapshot (state vector and delete set) is hashed.
+   */
+  private stateMark(): string {
+    const bytes = Y.encodeSnapshot(Y.snapshot(this.document));
     let text = '';
-    for (let i = 0; i < sv.length; i += 0x2000) text += String.fromCharCode(...sv.subarray(i, i + 0x2000));
+    for (let i = 0; i < bytes.length; i += 0x2000) text += String.fromCharCode(...bytes.subarray(i, i + 0x2000));
     return hashText(text);
   }
 
@@ -584,7 +588,7 @@ export class PageRoom extends YServer<Env> {
     if (kind === 'auto') await this.pruneAuto().catch((err) => logError(this.env, 'storage', 'pruning history failed', err));
     this.ensureTables();
     this.setKv('last_snapshot_at', String(version.created_at));
-    this.setKv('last_snapshot_sv', this.stateVector());
+    this.setKv('last_snapshot_sv', this.stateMark());
     this.broadcastCustomMessage(JSON.stringify({ type: 'history' }));
     return version;
   }
@@ -931,7 +935,7 @@ export class PageRoom extends YServer<Env> {
         await this.ctx.storage.deleteAlarm();
         this.isCold = true;
         this.lastReportedBytes = state.byteLength;
-        this.persisted = { sv: Y.encodeStateVector(this.document), hash: this.stateVector(), baseBytes: 0, updateBytes: 0, updateRows: 0 };
+        this.persisted = { sv: Y.encodeStateVector(this.document), hash: this.stateMark(), baseBytes: 0, updateBytes: 0, updateRows: 0 };
         this.setKv('sync_dirty', '0');
         return json({ offloaded: true, bytes: state.byteLength, key });
       }

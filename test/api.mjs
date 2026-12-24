@@ -4,6 +4,7 @@
 // here becomes the admin. Storage is a WebDAV server the test starts itself.
 // Usage: WIKI_URL=http://127.0.0.1:8787 node test/api.mjs
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import WebSocket from 'ws';
 import YProvider from 'y-partyserver/provider';
 import * as Y from 'yjs';
@@ -234,7 +235,29 @@ await bob.expect(409, 'DELETE', `/api/workspaces/${bobWs.id}/storages/${shared.i
   await alice.ok('DELETE', `/api/admin/shared-storages/${shared.id}/grants/${erin.id}`);
   await bob.ok('DELETE', `/api/workspaces/${bobWs.id}/members/${erin.id}`);
 }
-console.log('✓ storages: own, workspace needs one, admin shares with limits, passwords hidden');
+// a saved password is never sent to another server than the one it was saved for
+{
+  const got = [];
+  const other = createServer((req, res) => {
+    got.push(req.headers.authorization);
+    res.writeHead(207).end();
+  });
+  await new Promise((r) => other.listen(0, '127.0.0.1', r));
+  const elsewhere = `http://127.0.0.1:${other.address().port}/x`;
+  for (const [path, id] of [['/api/storages', home.id], ['/api/admin/shared-storages', shared.id]]) {
+    for (const body of [{ url: elsewhere }, { baseUrl: elsewhere, path: 'a' }]) {
+      await alice.expect(400, 'POST', `${path}/${id}/test`, body);
+      await alice.expect(400, 'PATCH', `${path}/${id}`, body);
+    }
+  }
+  assert.equal(got.length, 0, 'nothing was sent there');
+  // typed again, it goes where it was asked to; on the same server the saved one still serves
+  await alice.ok('POST', `/api/storages/${home.id}/test`, { url: elsewhere, password: 'typed-again' });
+  assert.ok(got.length && got.every((a) => a === `Basic ${Buffer.from(`${dav.user}:typed-again`).toString('base64')}`));
+  assert.equal((await alice.ok('POST', `/api/storages/${home.id}/test`, { url: davUrl('alice') })).ok, true);
+  other.close();
+}
+console.log('✓ storages: own, workspace needs one, admin shares with limits, passwords hidden and kept to their server');
 
 // --- projects and roles ---
 const general = (await alice.ok('GET', `/api/workspaces/${ws.id}/projects`)).find((p) => p.name === 'General');
@@ -470,6 +493,79 @@ await alice.ok('DELETE', `/api/shares/${link.token}`);
 await anon.expect(404, 'GET', `/api/share/${link.token}`);
 await anon.expect(401, 'GET', `/api/pages/${sPage.id}`);
 console.log('✓ share links: public read, subpages, commenter for outsiders, revoke');
+
+// --- share links as ready-made pages for signed-out visitors ---
+{
+  const made = await alice.ok('POST', `/api/projects/${general.id}/pages`, {});
+  const hidden = await alice.ok('POST', `/api/projects/${general.id}/pages`, { parentId: made.id });
+  const editing = await alice.connect(made.id);
+  const block = (type, text, marks, attrs = {}) => {
+    const container = new Y.XmlElement('blockContainer');
+    const content = new Y.XmlElement(type);
+    for (const [k, v] of Object.entries(attrs)) content.setAttribute(k, v);
+    const words = new Y.XmlText();
+    words.insert(0, text, marks);
+    content.insert(0, [words]);
+    container.insert(0, [content]);
+    return container;
+  };
+  const group = new Y.XmlElement('blockGroup');
+  editing.doc.getXmlFragment('document-store').insert(0, [group]);
+  group.insert(0, [
+    block('heading', 'Findings', {}, { level: 1 }),
+    block('paragraph', '<script>alert(1)</script> & more', { bold: true }),
+    block('paragraph', 'a link', { link: { href: 'javascript:alert(2)' } }),
+    block('bulletListItem', 'first'),
+    block('bulletListItem', 'second'),
+  ]);
+  editing.doc.getMap('meta').set('title', 'Public <note>');
+  await sleep(2600);
+  const share = await alice.ok('POST', `/api/pages/${made.id}/shares`, { role: 'viewer', includeSubpages: true });
+  const visit = (path, cookie = '') => fetch(BASE + path, { headers: { cookie }, redirect: 'manual' });
+  const isApp = async (res) => (await res.text()).includes('<div id="root">');
+
+  const first = await visit(`/s/${share.token}`);
+  const html = await first.text();
+  assert.match(html, /<h1>Public &#60;note&#62;<\/h1>/);
+  assert.match(html, /<h2>Findings<\/h2>.*<strong>&#60;script&#62;alert\(1\)&#60;\/script&#62; &#38; more<\/strong>.*<ul><li>first<\/li><li>second<\/li><\/ul>/s);
+  assert.doesNotMatch(html, /<script|javascript:|id="root"/);
+  assert.match(first.headers.get('content-security-policy'), /default-src 'none'/);
+  assert.match(first.headers.get('cache-control'), /no-store/);
+  assert.match(first.headers.get('set-cookie'), new RegExp(share.token));
+  assert.match((await visit(`/s/${share.token}/${hidden.id}`)).headers.get('server-timing') ?? '', /share;/, 'a subpage has its own page');
+  assert.match((await visit(`/s/${share.token}`)).headers.get('server-timing'), /share;desc=cached/);
+  // signed in, or asking for it: the app
+  assert.ok(await isApp(await visit(`/s/${share.token}`, alice.cookieHeader)));
+  assert.ok(await isApp(await visit(`/s/${share.token}?app=1`)));
+  // a page the link doesn't cover, or that was closed to it, is never drawn
+  assert.ok(await isApp(await visit(`/s/${share.token}/${sOther.id}`)));
+  await alice.ok('PATCH', `/api/pages/${hidden.id}/share-role`, { role: 'none' });
+  assert.ok(await isApp(await visit(`/s/${share.token}/${hidden.id}`)));
+  assert.doesNotMatch(await (await visit(`/s/${share.token}`)).text(), new RegExp(hidden.id), 'nor listed');
+  // an edit shows at the next visit after it is saved
+  group.insert(group.length, [block('paragraph', 'added later')]);
+  await sleep(2600);
+  assert.match(await (await visit(`/s/${share.token}`)).text(), /added later/);
+  // something only the app can show: the app
+  group.insert(group.length, [block('paragraph', 'red', {}, { textColor: 'red' })]);
+  await sleep(2600);
+  assert.ok(await isApp(await visit(`/s/${share.token}`)));
+  group.delete(group.length - 1, 1);
+  await sleep(2600);
+  assert.match(await (await visit(`/s/${share.token}`)).text(), /added later/);
+  // removing text, with nothing else changing, is saved like any other edit
+  group.delete(group.length - 1, 1);
+  await sleep(2600);
+  assert.doesNotMatch(await (await visit(`/s/${share.token}`)).text(), /added later/, 'a deletion is saved');
+  // a removed link stops at once, although the page is still cached
+  await alice.ok('DELETE', `/api/shares/${share.token}`);
+  const gone = await visit(`/s/${share.token}`);
+  assert.equal(gone.headers.get('set-cookie'), null);
+  assert.ok(await isApp(gone));
+  assert.ok(await isApp(await visit('/s/no-such-link')));
+  editing.close();
+}
+console.log('✓ share links: ready-made pages for guests, escaped, permission-checked every time, the app for the rest');
 
 // --- release audit: new endpoints, hardening ---
 {

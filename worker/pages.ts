@@ -1833,6 +1833,15 @@ export async function deleteShare(req: Request, env: Env, u: User | null, token:
  * and live sync all carry it) and returns the scoped tree with effective document permissions.
  */
 export async function openShare(env: Env, u: User | null, token: string): Promise<Response> {
+  const { expiresAt, ...tree } = await sharedPages(env, u, token);
+  const maxAge = expiresAt ? Math.floor((expiresAt - Date.now()) / 1000) : 30 * 86_400;
+  return json(tree, 200, { 'set-cookie': cookie(SHARE_COOKIE, token, maxAge) });
+}
+
+export type SharedTree = Awaited<ReturnType<typeof sharedPages>>;
+
+/** What a share link covers, as `u` may see it: 404 once the link is gone. */
+export async function sharedPages(env: Env, u: User | null, token: string) {
   const share = await env.DB.prepare(
     'SELECT token, scope_type, page_id, project_id, workspace_id, role, include_subpages, expires_at FROM page_shares WHERE token = ? AND (expires_at IS NULL OR expires_at > ?)'
   )
@@ -1848,6 +1857,7 @@ export async function openShare(env: Env, u: User | null, token: string): Promis
     icon: string;
     position: number;
     share_role: 'none' | Role | null;
+    link_page_id: string | null;
     updated_at: number;
   };
   let scopeName = '';
@@ -1899,7 +1909,7 @@ export async function openShare(env: Env, u: User | null, token: string): Promis
     ).results;
     rawPages = (
       await env.DB.prepare(
-        'SELECT p.id, p.project_id, p.parent_id, p.title, p.icon, p.position, p.share_role, p.updated_at FROM pages p JOIN projects pr ON pr.id = p.project_id WHERE pr.workspace_id = ? AND pr.trash = 0 ORDER BY p.position'
+        'SELECT p.id, p.project_id, p.parent_id, p.title, p.icon, p.position, p.share_role, p.link_page_id, p.updated_at FROM pages p JOIN projects pr ON pr.id = p.project_id WHERE pr.workspace_id = ? AND pr.trash = 0 ORDER BY p.position'
       )
         .bind(wsRow.id)
         .all<SharedPageRow>()
@@ -1932,23 +1942,19 @@ export async function openShare(env: Env, u: User | null, token: string): Promis
         : visiblePages[0]?.id ?? null
       : (visiblePages.find((p) => !p.parent_id || !visibleSet.has(p.parent_id)) ?? visiblePages[0])?.id ?? null;
 
-  const maxAge = share.expires_at ? Math.floor((share.expires_at - Date.now()) / 1000) : 30 * 86_400;
-  return json(
-    {
-      scopeType: share.scope_type,
-      scopeName,
-      rootPageId,
-      linkRole: share.role,
-      role: u ? share.role : 'viewer',
-      signedIn: !!u,
-      hasInteractiveRole,
-      workspaceStyle,
-      projects,
-      pages: visiblePages,
-    },
-    200,
-    { 'set-cookie': cookie(SHARE_COOKIE, token, maxAge) }
-  );
+  return {
+    expiresAt: share.expires_at,
+    scopeType: share.scope_type,
+    scopeName,
+    rootPageId,
+    linkRole: share.role,
+    role: u ? share.role : 'viewer',
+    signedIn: !!u,
+    hasInteractiveRole,
+    workspaceStyle,
+    projects,
+    pages: visiblePages,
+  };
 }
 
 /** Lists PDF (and optionally HTML) note groups across a workspace's visible pages so readers can resume sessions. */

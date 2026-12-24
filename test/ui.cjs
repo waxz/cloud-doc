@@ -465,7 +465,14 @@ const errors = [];
   const visitor = await ctx('visitor');
   let guestSockets = 0;
   visitor.on('websocket', () => guestSockets++);
+  // signed out, a text page arrives ready-made, without the app or any script
   await visitor.goto(url);
+  await visitor.locator('article', { hasText: 'Two engineers in Q2.' }).waitFor();
+  assert.equal(await visitor.locator('script, #root').count(), 0, 'no app is loaded for it');
+  assert.equal(await visitor.locator('article h1').innerText(), 'Hiring plan');
+  await shot(visitor, 'shared-static');
+  // what follows is about the app's own view for guests
+  await visitor.goto(`${url}?app=1`);
   await editorHas(visitor, 'Two engineers in Q2.');
   assert.equal(await visitor.getAttribute('.bn-editor', 'contenteditable'), 'false', 'visitor is read-only');
   assert.equal(guestSockets, 0, 'a guest opens no live connection');
@@ -1643,7 +1650,7 @@ const errors = [];
     const projVisitorCtx = await browser.newContext({ viewport: { width: 1280, height: 820 } });
     const projVisitor = await projVisitorCtx.newPage();
     projVisitor.on('pageerror', (e) => errors.push(`projVisitor: ${e.message}`));
-    await projVisitor.goto(projShareUrl);
+    await projVisitor.goto(`${projShareUrl}?app=1`);
     await projVisitor.locator('.shared-tree').waitFor({ timeout: 8000 });
     assert.equal(await projVisitor.locator('.shared-tree .tree-row', { hasText: 'Cited Companion' }).count(), 0, 'hidden document omitted from shared project tree');
     assert.ok((await projVisitor.locator('.shared-tree .tree-row', { hasText: 'Transfer Note' }).count()) >= 1, 'other project documents remain accessible');

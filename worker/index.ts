@@ -1,3 +1,4 @@
+import { appShell, sharePage } from './share-html.js';
 import { routePartykitRequest } from 'partyserver';
 import { atLeast, requirePage } from './access.js';
 import { authStatus, bearerToken, currentUser, getMe, login, loginToken, logout, recover, recoverWithLink, recoveryLinkInfo, registrationInfo, sessionHash, signup, type User } from './auth.js';
@@ -321,12 +322,16 @@ export default {
       const session = together && decodes(p) ? await sessionHash(req) : null;
       if (together && session) caller = new Caller(null, session);
       else if (p !== '/mcp') user = await currentUser(req, env);
-      const rate = caller ? refusedBefore(session!) : p === '/mcp' || p.startsWith('/api/') || p.startsWith('/parties/') ? await checkRate(env, user, req) : null;
+      const rate = caller ? refusedBefore(session!) : p === '/mcp' || p.startsWith('/api/') || p.startsWith('/parties/') || p.startsWith('/s/') ? await checkRate(env, user, req) : null;
       const allowExtensionApi =
         (p === '/api/auth/token' && !!extOrigin) ||
         (!!bearerToken(req) && (!origin || !!extOrigin));
       if (rate && !rate.ok) res = json({ error: rate.message }, 429, { 'retry-after': String(rate.retryAfter) });
       else if (p.startsWith('/parties/')) res = await sync(req, env, user);
+      else if (p.startsWith('/s/') && (req.method === 'GET' || req.method === 'HEAD')) {
+        const [, token, page] = /^\/s\/([\w-]+)(?:\/([\w-]+))?\/?$/.exec(p) ?? [];
+        res = token ? await sharePage(req, env, ctx, token, page) : await appShell(req, env);
+      }
       else if (p === '/mcp') res = await mcp.handleMcp(req, env, user, mcpTokenId);
       else if (p.startsWith('/api/') && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !sameSiteOrigin(req, url) && !allowExtensionApi) {
         res = json({ error: 'cross-origin request blocked' }, 403);
@@ -378,9 +383,9 @@ export default {
         }
       }
     }
-    if (p === '/mcp' || p.startsWith('/api/') || p.startsWith('/parties/')) {
+    if (p === '/mcp' || p.startsWith('/api/') || p.startsWith('/parties/') || p.startsWith('/s/')) {
       // Private data must not be kept by caches or sniffed into another type.
-      if (res.status !== 101 && (!res.headers.has('cache-control') || !res.headers.has('x-content-type-options') || (p.startsWith('/api/') && extOrigin))) {
+      if (!p.startsWith('/s/') && res.status !== 101 && (!res.headers.has('cache-control') || !res.headers.has('x-content-type-options') || (p.startsWith('/api/') && extOrigin))) {
         res = new Response(res.body, res);
         if (!res.headers.has('cache-control')) res.headers.set('cache-control', 'no-store');
         if (!res.headers.has('x-content-type-options')) res.headers.set('x-content-type-options', 'nosniff');

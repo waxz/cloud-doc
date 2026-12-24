@@ -6,7 +6,7 @@ export { ReadCache } from './read-cache.js';
 
 /** Returns true for paths handled by the Worker rather than static Pages assets. */
 function isWorkerRoute(pathname: string): boolean {
-  return pathname === '/mcp' || pathname.startsWith('/api/') || pathname.startsWith('/parties/');
+  return pathname === '/mcp' || pathname.startsWith('/api/') || pathname.startsWith('/parties/') || pathname.startsWith('/s/');
 }
 
 /**
