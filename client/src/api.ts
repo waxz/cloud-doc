@@ -490,6 +490,22 @@ export class ApiError extends Error {
 /** Names this browser tab, so a live notice about a change can skip the tab that made it. */
 export const TAB_ID = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : String(Math.random()).slice(2);
 
+declare global {
+  interface Window {
+    /** Requests client/boot.js started before this code arrived, by path. */
+    __cloudDocBoot?: { at: number; got: Record<string, Promise<Response> | undefined> };
+  }
+}
+
+/** The answer to a GET that client/boot.js already asked for: handed out once, and only while the page is opening. */
+function takeBoot(path: string): Promise<Response> | undefined {
+  const boot = typeof window === 'undefined' ? undefined : window.__cloudDocBoot;
+  const request = boot?.got[path];
+  if (!boot || !request) return undefined;
+  delete boot.got[path];
+  return Date.now() - boot.at < 20_000 ? request : undefined;
+}
+
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   // A request that hangs (a stalled connection, a Worker that never answers) must end in an error the page can show,
   // not an endless spinner. Uses AbortController for Safari 15 compatibility.
@@ -501,12 +517,18 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   }, 60_000);
   let res: Response;
   try {
-    res = await fetch(path, {
-      method,
-      headers: { 'x-tab-id': TAB_ID, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: controller.signal,
-    });
+    const early = method === 'GET' ? takeBoot(path) : undefined;
+    res = early
+      ? await Promise.race([
+          early,
+          new Promise<never>((_, reject) => controller.signal.addEventListener('abort', () => reject(new Error('aborted')))),
+        ])
+      : await fetch(path, {
+          method,
+          headers: { 'x-tab-id': TAB_ID, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+          body: body !== undefined ? JSON.stringify(body) : undefined,
+          signal: controller.signal,
+        });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     throw new ApiError(0, timedOut ? 'the server took too long to answer: check your connection and try again' : `could not reach the server (${msg})`);
@@ -671,10 +693,12 @@ export const api = {
   /** The page's current content as Yjs bytes, for readers without a live connection. */
   async pageSnapshot(id: string, version?: number): Promise<Uint8Array> {
     const query = version ? `?v=${encodeURIComponent(String(version))}` : '';
-    const res = await fetch(`/api/pages/${id}/snapshot${query}`, {
-      headers: { 'x-tab-id': TAB_ID },
-      ...(version ? { cache: 'force-cache' as RequestCache } : {}),
-    });
+    const path = `/api/pages/${id}/snapshot${query}`;
+    const res = await ((!version && takeBoot(path)) ||
+      fetch(path, {
+        headers: { 'x-tab-id': TAB_ID },
+        ...(version ? { cache: 'force-cache' as RequestCache } : {}),
+      }));
     if (!res.ok) throw new ApiError(res.status, 'could not load this page');
     return new Uint8Array(await res.arrayBuffer());
   },
