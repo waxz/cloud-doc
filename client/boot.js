@@ -3,7 +3,8 @@
 // - Marks the theme, so the first paint already has the right colours.
 // - Starts the requests the first screen makes, so they travel alongside the app's code instead of after it has run.
 //   The app takes each answer once, while it is fresh (takeBoot in api.ts); an answer nobody takes is ignored.
-// - On a page's address, fetches the reader's code too, which the app would otherwise only ask for once it runs.
+// - Fetches the code of the screen that comes first, which the app would otherwise only ask for once it runs: on a
+//   page's address the reader's, signed out the sign-in screen's.
 // - Run a second time after the page the Worker drew, fits that to this browser's settings (see below).
 // Plain ES5: it must run on every browser that opens the app.
 (function () {
@@ -65,20 +66,30 @@
     request['catch'](function () {});
     boot.got[path] = request;
   };
+  var preload = function (files) {
+    for (var i = 0; i < files.length; i++) {
+      var link = document.createElement('link');
+      // a stylesheet added from here doesn't hold up the page's first paint; the app's import() then finds it in place
+      link.rel = /\.css$/.test(files[i]) ? 'stylesheet' : 'modulepreload';
+      link.crossOrigin = '';
+      link.href = files[i];
+      document.head.appendChild(link);
+    }
+  };
   get('/api/me');
+  // Signed out: what the sign-in screen asks for, and its code, while the app's own code is still on its way.
+  // (Not on a share link: its page says what to do.)
+  boot.got['/api/me'].then(function (res) {
+    if (res.status !== 401) return;
+    get('/api/auth/status');
+    if (!/^\/s\//.test(location.pathname)) preload(__AUTH_CHUNKS__);
+  }, function () {});
 
   var page = /^\/w\/[^\/]+\/p\/([^\/]+)\/?$/.exec(location.pathname);
   if (!page) return;
   var id = page[1];
   get('/api/pages/' + id);
-  var chunks = __READER_CHUNKS__;
-  for (var i = 0; i < chunks.length; i++) {
-    var link = document.createElement('link');
-    link.rel = 'modulepreload';
-    link.crossOrigin = '';
-    link.href = chunks[i];
-    document.head.appendChild(link);
-  }
+  preload(__READER_CHUNKS__);
   // The page's content, unless this browser keeps a copy (the reader then shows that: see previewData.ts).
   // Same database, version and store as cache.ts.
   var fetchSnapshot = function () {

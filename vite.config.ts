@@ -6,8 +6,9 @@ type OutputChunk = Rollup.OutputChunk;
 
 /**
  * Adds client/boot.js to the built index.html, as the first script in <head>: it starts the first screen's requests
- * and, on a page's address, fetches the reader's code (PageReader and what it imports that the app's entry doesn't),
- * whose file names this fills in. Built only: `vite` in development runs without it.
+ * and fetches the code of the screen that comes first (on a page's address, the reader; signed out, the sign-in screen),
+ * whose file names this fills in: the module's chunk and what it imports that the app's entry doesn't.
+ * Built only: `vite` in development runs without it.
  */
 function bootScript(): Plugin {
   return {
@@ -17,9 +18,8 @@ function bootScript(): Plugin {
     generateBundle(_options, bundle) {
       const chunks = Object.values(bundle).filter((c): c is OutputChunk => c.type === 'chunk');
       const entry = chunks.find((c) => c.isEntry && c.facadeModuleId?.endsWith('index.html'));
-      const reader = chunks.find((c) => c.facadeModuleId?.endsWith('/client/src/PageReader.tsx'));
       const html = bundle['index.html'];
-      if (!entry || !reader || html?.type !== 'asset') this.error('boot script: entry, PageReader chunk or index.html not found');
+      if (!entry || html?.type !== 'asset') this.error('boot script: entry or index.html not found');
       const closure = (start: string) => {
         const seen = new Set<string>();
         const visit = (f: string) => {
@@ -31,8 +31,19 @@ function bootScript(): Plugin {
         return seen;
       };
       const loaded = closure(entry!.fileName);
-      const wanted = [...closure(reader!.fileName)].filter((f) => !loaded.has(f)).map((f) => `/${f}`);
-      const source = readFileSync(new URL('./client/boot.js', import.meta.url), 'utf8').replace('__READER_CHUNKS__', JSON.stringify(wanted));
+      const codeOf = (module: string) => {
+        const chunk = chunks.find((c) => c.facadeModuleId?.endsWith(`/client/src/${module}`));
+        if (!chunk) this.error(`boot script: no chunk for ${module}`);
+        const files = [...closure(chunk!.fileName)].filter((f) => !loaded.has(f));
+        // and their stylesheets, which the app's import() waits for before it shows the screen
+        const css = files.flatMap((f) => [...((bundle[f] as OutputChunk & { viteMetadata?: { importedCss: Set<string> } }).viteMetadata?.importedCss ?? [])]);
+        return JSON.stringify([...files, ...new Set(css)].map((f) => `/${f}`));
+      };
+      let source = readFileSync(new URL('./client/boot.js', import.meta.url), 'utf8');
+      for (const [placeholder, module] of [['__READER_CHUNKS__', 'PageReader.tsx'], ['__AUTH_CHUNKS__', 'AuthScreen.tsx']]) {
+        if (!source.includes(placeholder)) this.error(`boot script: ${placeholder} not in boot.js`);
+        source = source.split(placeholder).join(codeOf(module!));
+      }
       const file = this.getFileName(this.emitFile({ type: 'asset', name: 'boot.js', source }));
       const page = String(html!.source);
       if (!page.includes('<title>')) this.error('boot script: no <title> in index.html');
