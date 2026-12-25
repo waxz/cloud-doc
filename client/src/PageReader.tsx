@@ -9,6 +9,7 @@ import * as Y from 'yjs';
 import { api, atLeast, type PageInfo } from './api';
 import { writeCachedPage } from './cache';
 import { takeEarlyPage } from './early';
+import { announceReaderDrawn } from './pageReady';
 import { previewData } from './previewData';
 import type { Intent } from './readerIntent';
 import { loadReadingSettings } from './readingSettings';
@@ -181,6 +182,10 @@ export function PageReader({ pageId, updatedAt, dark, workspaceName, workspaceHr
   const [outline, setOutline] = useState(true);
   const needEditor = useRef(onNeedEditor);
   needEditor.current = onNeedEditor;
+  const hasPage = page !== null;
+  useEffect(() => {
+    if (hasPage) announceReaderDrawn();
+  }, [hasPage]);
 
   // Loads what there is to read, and again every minute while the tab is visible (or when the sidebar hears of a change).
   const version = useRef(0);

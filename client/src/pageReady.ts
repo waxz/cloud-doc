@@ -15,3 +15,15 @@ export function onPageReady(fn: () => void) {
   window.addEventListener(EVENT, fn);
   return () => window.removeEventListener(EVENT, fn);
 }
+
+// The reader says when a page's text is on screen, so what can wait (the sidebar's contents) renders after it.
+const DRAWN = 'cloud-doc-reader-drawn';
+
+export function announceReaderDrawn() {
+  window.dispatchEvent(new Event(DRAWN));
+}
+
+export function onReaderDrawn(fn: () => void) {
+  window.addEventListener(DRAWN, fn);
+  return () => window.removeEventListener(DRAWN, fn);
+}

@@ -56,9 +56,10 @@ import { ThemeMenu } from './ThemeMenu';
 import { useInbox } from './useInbox';
 import { AdminPanel, DeletePageDialog, GraphPanel, InboxDialog, ShareDialog, TrashDialog, WorkspaceForm, Loading, OnceOpened, PageView, ProjectSettings, UserSettings, WebClips, WorkspaceFiles, WorkspaceSettings } from './lazy';
 import { getFavorites, markCreatedPageForEdit, requestFind } from './util';
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, atLeast, type DeletePreview, type Me, type Page, type Project, type SearchHit, type SearchResult, type WebClip, type Workspace } from './api';
 import { PageOpening } from './PageOpening';
+import { editorShown, onPageReady, onReaderDrawn } from './pageReady';
 import { PageTree } from './PageTree';
 import { href, navigate } from './route';
 import { colorFor, errorText, pollWhenVisible, readStoredWidth, saveStoredWidth, startWidthDrag, timeAgo } from './util';
@@ -164,6 +165,22 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
     if (projectId) ensureProjectOpen(projectId);
   }, [projectId, ensureProjectOpen]);
   const searchInput = useRef<HTMLInputElement>(null);
+  // Opening the app on a page, the page comes first: the sidebar's contents (explorer, search, menus) render once the
+  // page's text is on screen, or after 3 s at most, instead of in the same render, which the page's text waited for.
+  // (Opening the menu on a phone shows them at once.)
+  const [navReady, setNavReady] = useState(() => !pageId || editorShown());
+  useEffect(() => {
+    if (navReady) return;
+    const show = () => startTransition(() => setNavReady(true));
+    const offDrawn = onReaderDrawn(show);
+    const offReady = onPageReady(show);
+    const timer = setTimeout(show, 3000);
+    return () => {
+      offDrawn();
+      offReady();
+      clearTimeout(timer);
+    };
+  }, [navReady]);
   const inbox = useInbox();
   const [inboxOpen, setInboxOpen] = useState(false);
   const [trashOpen, setTrashOpen] = useState(false);
@@ -175,8 +192,16 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
     const onKey = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
-        searchInput.current?.focus();
-        searchInput.current?.select();
+        const focus = () => {
+          searchInput.current?.focus();
+          searchInput.current?.select();
+        };
+        if (searchInput.current) focus();
+        else {
+          // the sidebar hasn't rendered yet: render it now, then focus its search box
+          setNavReady(true);
+          requestAnimationFrame(focus);
+        }
       }
     };
     window.addEventListener('keydown', onKey);
@@ -499,382 +524,386 @@ export function Shell({ me, workspace, pageId, projectId, commentId, dark, onMeC
   return (
     <AppShell navbar={{ width: navWidth, breakpoint: 'sm', collapsed: { mobile: !navOpen, desktop: navHidden } }} padding={0}>
       <AppShell.Navbar className="navbar">
-        {!phone && !navHidden && (
-          <div
-            className="nav-resizer"
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="Resize explorer sidebar"
-            aria-valuemin={220}
-            aria-valuemax={480}
-            aria-valuenow={navWidth}
-            tabIndex={0}
-            onPointerDown={(event) => startWidthDrag(event, navWidth, 220, 480, 1, 'cloud-doc-nav-width', setNavWidth)}
-            onKeyDown={(event) => {
-              if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-              event.preventDefault();
-              const next = saveStoredWidth('cloud-doc-nav-width', navWidth + (event.key === 'ArrowRight' ? 16 : -16), 220, 480);
-              setNavWidth(next);
-            }}
-          />
-        )}
-        <AppShell.Section p="xs" className="nav-head">
-          <Group gap={4} wrap="nowrap">
-            <Menu position="bottom-start" width={260} withinPortal>
+        {(navReady || navOpen) && (
+          <>
+          {!phone && !navHidden && (
+            <div
+              className="nav-resizer"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize explorer sidebar"
+              aria-valuemin={220}
+              aria-valuemax={480}
+              aria-valuenow={navWidth}
+              tabIndex={0}
+              onPointerDown={(event) => startWidthDrag(event, navWidth, 220, 480, 1, 'cloud-doc-nav-width', setNavWidth)}
+              onKeyDown={(event) => {
+                if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+                event.preventDefault();
+                const next = saveStoredWidth('cloud-doc-nav-width', navWidth + (event.key === 'ArrowRight' ? 16 : -16), 220, 480);
+                setNavWidth(next);
+              }}
+            />
+          )}
+          <AppShell.Section p="xs" className="nav-head">
+            <Group gap={4} wrap="nowrap">
+              <Menu position="bottom-start" width={260} withinPortal>
+                <Menu.Target>
+                  <UnstyledButton className="ws-switch" style={{ flex: 1, minWidth: 0 }}>
+                    <Avatar size={32} radius="md" color={colorFor(wid)} variant="filled" aria-hidden="true">
+                      {(workspace.displayName ?? workspace.name).slice(0, 1).toUpperCase()}
+                    </Avatar>
+                    <span className="ws-names">
+                      <Text fw={650} size="sm" truncate="end">
+                        {workspace.displayName ?? workspace.name}
+                      </Text>
+                      <Text size="xs" c="dimmed" truncate="end">
+                        {projects.length} {projects.length === 1 ? 'project' : 'projects'}
+                      </Text>
+                    </span>
+                    <IconSelector size={14} />
+                  </UnstyledButton>
+                </Menu.Target>
+                <Menu.Dropdown>
+                  <Menu.Label>Workspaces</Menu.Label>
+                  {me.workspaces.map((w) => (
+                    <Menu.Item
+                      key={w.id}
+                      onClick={() => navigate(href.workspace(w.id))}
+                      fw={w.id === wid ? 600 : 400}
+                      aria-current={w.id === wid}
+                      leftSection={
+                        <Avatar size={22} radius="sm" color={colorFor(w.id)} variant="filled" aria-hidden="true">
+                          {(w.displayName ?? w.name).slice(0, 1).toUpperCase()}
+                        </Avatar>
+                      }
+                      rightSection={w.id === wid ? <IconCheck size={14} /> : null}
+                    >
+                      {w.displayName ?? w.name}
+                    </Menu.Item>
+                  ))}
+                  {(me.canCreateWorkspaces || me.user.role === 'admin') && (
+                    <Menu.Item leftSection={<IconPlus size={15} />} onClick={() => setNewWorkspace(true)}>
+                      New workspace
+                    </Menu.Item>
+                  )}
+                </Menu.Dropdown>
+              </Menu>
+              {phone && (
+                <ActionIcon size="lg" variant="default" onClick={nav.close} aria-label="Close pages">
+                  <IconX size={20} />
+                </ActionIcon>
+              )}
+            {!phone && (
+                <Tooltip label="Hide sidebar (Ctrl+\)">
+                  <ActionIcon size="md" variant="default" aria-label="Hide sidebar" onClick={() => hideNav(true)}><IconLayoutSidebarLeftCollapse size={18} /></ActionIcon>
+                </Tooltip>
+              )}
+            </Group>
+            <nav className="nav-quick" aria-label="Main">
+              <UnstyledButton className={`nav-quick-item${!pageId && !projectId ? ' is-current' : ''}`} onClick={() => open(null)}>
+                <IconHome size={17} stroke={1.7} />
+                <span>Home</span>
+              </UnstyledButton>
+              <UnstyledButton className="nav-quick-item" onClick={() => setInboxOpen(true)} aria-label={inbox.unread ? `Inbox, ${inbox.unread} unread` : 'Inbox'}>
+                <IconInbox size={17} stroke={1.7} />
+                <span>Inbox</span>
+                {inbox.unread > 0 && <span className="nav-badge">{inbox.unread}</span>}
+              </UnstyledButton>
+            </nav>
+            <TextInput
+              mt={6}
+              size="sm"
+              placeholder={searchMode === 'titles' ? 'Find a page by title' : searchMode === 'comments' ? 'Search comments' : searchMode === 'pages' ? 'Search articles' : 'Search workspace'}
+              ref={searchInput}
+              leftSection={<IconSearch size={15} />}
+              value={query}
+              onChange={(e) => setQuery(e.currentTarget.value)}
+              onKeyDown={(e) => { if (e.key === 'Escape') setQuery(''); }}
+              rightSectionWidth={query || phone ? undefined : 58}
+              rightSection={query
+                ? <ActionIcon size="sm" variant="default" aria-label="Exit search" onClick={() => setQuery('')}><IconX size={14} /></ActionIcon>
+                : !phone && <kbd className="nav-kbd">{/Mac|iP(hone|ad)/.test(navigator.platform) ? '⌘K' : 'Ctrl K'}</kbd>}
+            />
+            <SegmentedControl
+              mt={6}
+              size="xs"
+              fullWidth
+              className="nav-search-mode"
+              value={searchMode}
+              onChange={(v) => pickSearchMode(v as 'all' | 'pages' | 'comments' | 'titles')}
+              data={[{ value: 'all', label: 'All' }, { value: 'pages', label: 'Pages' }, { value: 'comments', label: 'Comments' }, { value: 'titles', label: 'Titles' }]}
+              aria-label="What to search"
+            />
+          </AppShell.Section>
+          <AppShell.Section grow component={ScrollArea} px="xs" type="auto">
+            {titleHits ? (
+              <Stack gap={2}>
+                {titleHits.length === 0 && <Text size="sm" c="dimmed" p={8}>No page with that title</Text>}
+                {titleHits.map(({ page: p, trail }) => (
+                  <div key={p.id} className={`hit${p.id === pageId ? ' is-active' : ''}`} onClick={() => open(p.id, true)}>
+                    <div className="hit-title">{p.icon ? `${p.icon} ` : ''}{p.title || 'Untitled'}</div>
+                    {trail && <div className="hit-project">{trail}</div>}
+                  </div>
+                ))}
+              </Stack>
+            ) : hits ? (
+              <Stack gap={2}>
+                {hits.length === 0 && clipHits.length === 0 && (
+                  <Text size="sm" c="dimmed" p={8}>
+                    No matches
+                  </Text>
+                )}
+                {clipHits.map((c) => (
+                  <div key={`clip-${c.id}`} className={`hit${c.page_id === pageId ? ' is-active' : ''}`} onClick={() => open(c.page_id, true)}>
+                    <div className="hit-title">
+                      {c.kind === 'html' ? 'HTML' : 'Bookmark'} · {c.title || 'Untitled'}
+                    </div>
+                    <div className="hit-project">
+                      {c.project_name ? `${c.project_name} · ` : ''}{c.page_title}
+                    </div>
+                    {c.keywords.length > 0 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 3 }}>
+                        {c.keywords.map((kw) => (
+                          <button
+                            key={kw}
+                            type="button"
+                            className="html-keyword-chip"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              jumpToKeywordFilter(kw);
+                            }}
+                          >
+                            #{kw}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {c.url && <div className="hit-snippet">{c.url}</div>}
+                  </div>
+                ))}
+                {hits.map((h) => (
+                  h.kind === 'page' ? (
+                    <div key={h.id} className={`hit${h.id === pageId ? ' is-active' : ''}`}>
+                      <div className="hit-title" onClick={() => open(h.id, true)}>{h.title || 'Untitled'} <span className="hit-project">· {projectName[h.project_id]}</span></div>
+                      {h.matches.length > 0 ? h.matches.map((m) => (
+                        <div
+                          key={m.n}
+                          className="hit-match"
+                          title="Jump to this match"
+                          onClick={() => {
+                            requestFind({ pageId: h.id, words: query.split(/\s+/).filter(Boolean), n: m.n, before: m.before, text: m.text });
+                            open(h.id, true);
+                          }}
+                        >
+                          <span className="hit-before">…{m.before}</span><mark>{m.text}</mark><span className="hit-after">{m.after}…</span>
+                        </div>
+                      )) : (
+                        <div className="hit-snippet">{renderSnippet(h.snippet)}</div>
+                      )}
+                    </div>
+                  ) : (
+                    <div
+                      key={`${h.kind}-${h.thread_id}`}
+                      className="hit hit-annotation"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => openGraphTarget(h.page_id, h.thread_id)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault();
+                          openGraphTarget(h.page_id, h.thread_id);
+                        }
+                      }}
+                    >
+                      <div className="hit-title">{h.kind === 'comment' ? 'Passage note' : 'Discussion'} · {h.title || 'Untitled'}</div>
+                      <div className="hit-project">{h.author_name} · {projectName[h.project_id]}</div>
+                      {h.quote && <div className="hit-snippet">“{h.quote}”</div>}
+                      <div className="hit-snippet">{h.snippet}</div>
+                    </div>
+                  )
+                ))}
+              </Stack>
+            ) : (
+              <>
+              <div className="explorer-head">
+                <span>Projects</span>
+                {projects.length > 0 && (
+                  <Tooltip label={allCollapsed ? 'Expand all projects' : 'Collapse all projects'}>
+                    <ActionIcon size="sm" variant="subtle" color="gray" aria-label={allCollapsed ? 'Expand all projects' : 'Collapse all projects'} onClick={() => setAllCollapsed(!allCollapsed)}>
+                      {allCollapsed ? <IconArrowsMaximize size={14} /> : <IconArrowsMinimize size={14} />}
+                    </ActionIcon>
+                  </Tooltip>
+                )}
+              </div>
+              {favoritePages.length > 0 && (
+                <div className="project">
+                  <Text size="xs" fw={600} c="dimmed" tt="uppercase" className="project-head">Favorites</Text>
+                  {favoritePages.map((p) => (
+                    <div
+                      key={p.id}
+                      role="button"
+                      tabIndex={0}
+                      className={`tree-row${p.id === pageId ? ' active' : ''}`}
+                      onClick={() => open(p.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          open(p.id);
+                        }
+                      }}
+                    >
+                      <span className="tree-spacer" />
+                      <span className="tree-icon">{p.icon || <IconFileText size={15} stroke={1.6} />}</span>
+                      <span className="tree-title">{p.title || 'Untitled'}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {projects.map((project) => (
+                <div key={project.id} className="project">
+                  <Group justify="space-between" className="project-head" wrap="nowrap" gap={4}>
+                    <UnstyledButton
+                      className="project-toggle"
+                      onClick={() => toggleProject(project.id)}
+                      aria-expanded={!collapsed[project.id]}
+                      aria-label={`${collapsed[project.id] ? 'Expand' : 'Collapse'} ${project.name}`}
+                      style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, flex: 1 }}
+                    >
+                      <IconChevronRight className={`project-chevron${collapsed[project.id] ? '' : ' open'}`} size={phone ? 16 : 14} />
+                      {(() => {
+                        const Folder = collapsed[project.id] ? IconFolder : IconFolderOpen;
+                        return <Folder size={16} stroke={1.9} className="project-folder" style={{ color: `var(--mantine-color-${colorFor(project.id)}-6)` }} />;
+                      })()}
+                      <Text size="sm" fw={600} truncate="end">
+                        {project.name}
+                      </Text>
+                      {project.readOnly && (
+                        <Tooltip label="Read only">
+                          <IconLock size={12} aria-label="Read only" style={{ flex: 'none', opacity: 0.6 }} />
+                        </Tooltip>
+                      )}
+                      <span className="project-count">{(pages[project.id] ?? []).length}</span>
+                    </UnstyledButton>
+                    <Group gap={phone ? 4 : 3} wrap="nowrap" className="project-actions">
+                      {atLeast(project.role, 'editor') && (
+                        <Menu position="bottom-end" width={200} withinPortal>
+                          <Menu.Target>
+                            <ActionIcon size={phone ? 'lg' : 'md'} variant="default" aria-label={`Menu for project ${project.name}`}>
+                              <IconDots size={phone ? 17 : 15} />
+                            </ActionIcon>
+                          </Menu.Target>
+                          <Menu.Dropdown>
+                            <Menu.Label>{project.name}</Menu.Label>
+                            <Menu.Item leftSection={<IconShare size={15} />} onClick={() => setShareProject(project)}>
+                              Share project
+                            </Menu.Item>
+                            {atLeast(project.role, 'admin') && (
+                              <Menu.Item leftSection={<IconSettings size={15} />} onClick={() => setProjectDialog({ project })}>
+                                Project settings
+                              </Menu.Item>
+                            )}
+                          </Menu.Dropdown>
+                        </Menu>
+                      )}
+                      {atLeast(project.role, 'editor') && (
+                        <Tooltip label="New page">
+                          <ActionIcon size={phone ? 'lg' : 'md'} variant="default" onClick={() => createPage(project.id, null)} aria-label={`New page in ${project.name}`}>
+                            <IconPlus size={phone ? 18 : 16} />
+                          </ActionIcon>
+                        </Tooltip>
+                      )}
+                    </Group>
+                  </Group>
+                  {!collapsed[project.id] && <PageTree
+                    workspaceId={wid}
+                    workspaces={me.workspaces}
+                    projects={projects}
+                    allPages={pages}
+                    projectId={project.id}
+                    pages={pages[project.id] ?? []}
+                    canEdit={atLeast(project.role, 'editor')}
+                    activeId={pageId}
+                    linkFor={linkFor}
+                    onOpen={open}
+                    onCreate={(parentId) => createPage(project.id, parentId)}
+                    onDelete={deletePage}
+                    onMove={movePage}
+                    onCopy={copyPage}
+                    onLink={linkPage}
+                    onUpload={(p) => {
+                      uploadTarget.current = p.id;
+                      fileInput.current?.click();
+                    }}
+                    onNeedChildren={partial ? needChildren : undefined}
+                  />}
+                </div>
+              ))}
+              </>
+            )}
+            {canCreateProjects && (
+              <Button className="nav-new-project-btn" variant="default" justify="flex-start" size={phone ? 'md' : 'sm'} leftSection={<IconPlus size={phone ? 17 : 15} />} onClick={() => setProjectDialog({ project: null })} my="xs">
+                New project
+              </Button>
+            )}
+          </AppShell.Section>
+          <SidebarTasks />
+          <AppShell.Section px="xs" py={6} className="nav-places">
+            <nav className="nav-quick" aria-label="Workspace">
+              {([
+                ['Files', 'Workspace files', IconPaperclip, () => setFilesOpen(true)],
+                ['Clips', 'Bookmarks and HTML', IconBookmark, () => setClipsOpen(true)],
+                ['Graph', 'Open knowledge graph', IconAffiliate, () => setGraphOpen(true)],
+                ['Trash', 'Trash', IconTrash, () => setTrashOpen(true)],
+                ['Settings', 'Workspace settings', IconUsersGroup, () => setWsSettings(true)],
+              ] as const).map(([label, name, Icon, onClick]) => (
+                <UnstyledButton key={label} className="nav-quick-item" onClick={onClick} aria-label={name}>
+                  <Icon size={17} stroke={1.7} />
+                  <span>{label}</span>
+                </UnstyledButton>
+              ))}
+            </nav>
+          </AppShell.Section>
+          <AppShell.Section p="xs" className="nav-footer">
+            <Menu position="top-start" width={240} withinPortal>
               <Menu.Target>
-                <UnstyledButton className="ws-switch" style={{ flex: 1, minWidth: 0 }}>
-                  <Avatar size={32} radius="md" color={colorFor(wid)} variant="filled" aria-hidden="true">
-                    {(workspace.displayName ?? workspace.name).slice(0, 1).toUpperCase()}
+                <UnstyledButton className="me-button">
+                  <Avatar src={me.user.avatar || null} size={28} radius="xl" color={colorFor(me.user.id)} variant="filled">
+                    {me.user.name.slice(0, 1).toUpperCase()}
                   </Avatar>
-                  <span className="ws-names">
-                    <Text fw={650} size="sm" truncate="end">
-                      {workspace.displayName ?? workspace.name}
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <Text size="sm" fw={500} truncate="end">
+                      {me.user.name}
                     </Text>
                     <Text size="xs" c="dimmed" truncate="end">
-                      {projects.length} {projects.length === 1 ? 'project' : 'projects'}
+                      {me.user.email}
                     </Text>
-                  </span>
-                  <IconSelector size={14} />
+                  </div>
+                  <IconChevronDown size={14} />
                 </UnstyledButton>
               </Menu.Target>
               <Menu.Dropdown>
-                <Menu.Label>Workspaces</Menu.Label>
-                {me.workspaces.map((w) => (
-                  <Menu.Item
-                    key={w.id}
-                    onClick={() => navigate(href.workspace(w.id))}
-                    fw={w.id === wid ? 600 : 400}
-                    aria-current={w.id === wid}
-                    leftSection={
-                      <Avatar size={22} radius="sm" color={colorFor(w.id)} variant="filled" aria-hidden="true">
-                        {(w.displayName ?? w.name).slice(0, 1).toUpperCase()}
-                      </Avatar>
-                    }
-                    rightSection={w.id === wid ? <IconCheck size={14} /> : null}
-                  >
-                    {w.displayName ?? w.name}
-                  </Menu.Item>
-                ))}
-                {(me.canCreateWorkspaces || me.user.role === 'admin') && (
-                  <Menu.Item leftSection={<IconPlus size={15} />} onClick={() => setNewWorkspace(true)}>
-                    New workspace
+                <Menu.Label>
+                  Signed in as {me.user.email}
+                  {me.user.role === 'admin' ? ' · Admin' : ''}
+                </Menu.Label>
+                <Menu.Item leftSection={<IconSettings size={15} />} onClick={() => setUserSettings('profile')}>
+                  Settings and storage
+                </Menu.Item>
+                {me.user.role === 'admin' && (
+                  <Menu.Item leftSection={<IconShieldLock size={15} />} onClick={() => setAdmin(true)}>
+                    Admin
                   </Menu.Item>
                 )}
+                <Menu.Divider />
+                <Menu.Item color="red" leftSection={<IconLogout size={15} />} onClick={onSignOut}>
+                  Sign out
+                </Menu.Item>
               </Menu.Dropdown>
             </Menu>
-            {phone && (
-              <ActionIcon size="lg" variant="default" onClick={nav.close} aria-label="Close pages">
-                <IconX size={20} />
-              </ActionIcon>
-            )}
-          {!phone && (
-              <Tooltip label="Hide sidebar (Ctrl+\)">
-                <ActionIcon size="md" variant="default" aria-label="Hide sidebar" onClick={() => hideNav(true)}><IconLayoutSidebarLeftCollapse size={18} /></ActionIcon>
-              </Tooltip>
-            )}
-          </Group>
-          <nav className="nav-quick" aria-label="Main">
-            <UnstyledButton className={`nav-quick-item${!pageId && !projectId ? ' is-current' : ''}`} onClick={() => open(null)}>
-              <IconHome size={17} stroke={1.7} />
-              <span>Home</span>
-            </UnstyledButton>
-            <UnstyledButton className="nav-quick-item" onClick={() => setInboxOpen(true)} aria-label={inbox.unread ? `Inbox, ${inbox.unread} unread` : 'Inbox'}>
-              <IconInbox size={17} stroke={1.7} />
-              <span>Inbox</span>
-              {inbox.unread > 0 && <span className="nav-badge">{inbox.unread}</span>}
-            </UnstyledButton>
-          </nav>
-          <TextInput
-            mt={6}
-            size="sm"
-            placeholder={searchMode === 'titles' ? 'Find a page by title' : searchMode === 'comments' ? 'Search comments' : searchMode === 'pages' ? 'Search articles' : 'Search workspace'}
-            ref={searchInput}
-            leftSection={<IconSearch size={15} />}
-            value={query}
-            onChange={(e) => setQuery(e.currentTarget.value)}
-            onKeyDown={(e) => { if (e.key === 'Escape') setQuery(''); }}
-            rightSectionWidth={query || phone ? undefined : 58}
-            rightSection={query
-              ? <ActionIcon size="sm" variant="default" aria-label="Exit search" onClick={() => setQuery('')}><IconX size={14} /></ActionIcon>
-              : !phone && <kbd className="nav-kbd">{/Mac|iP(hone|ad)/.test(navigator.platform) ? '⌘K' : 'Ctrl K'}</kbd>}
-          />
-          <SegmentedControl
-            mt={6}
-            size="xs"
-            fullWidth
-            className="nav-search-mode"
-            value={searchMode}
-            onChange={(v) => pickSearchMode(v as 'all' | 'pages' | 'comments' | 'titles')}
-            data={[{ value: 'all', label: 'All' }, { value: 'pages', label: 'Pages' }, { value: 'comments', label: 'Comments' }, { value: 'titles', label: 'Titles' }]}
-            aria-label="What to search"
-          />
-        </AppShell.Section>
-        <AppShell.Section grow component={ScrollArea} px="xs" type="auto">
-          {titleHits ? (
-            <Stack gap={2}>
-              {titleHits.length === 0 && <Text size="sm" c="dimmed" p={8}>No page with that title</Text>}
-              {titleHits.map(({ page: p, trail }) => (
-                <div key={p.id} className={`hit${p.id === pageId ? ' is-active' : ''}`} onClick={() => open(p.id, true)}>
-                  <div className="hit-title">{p.icon ? `${p.icon} ` : ''}{p.title || 'Untitled'}</div>
-                  {trail && <div className="hit-project">{trail}</div>}
-                </div>
-              ))}
-            </Stack>
-          ) : hits ? (
-            <Stack gap={2}>
-              {hits.length === 0 && clipHits.length === 0 && (
-                <Text size="sm" c="dimmed" p={8}>
-                  No matches
-                </Text>
-              )}
-              {clipHits.map((c) => (
-                <div key={`clip-${c.id}`} className={`hit${c.page_id === pageId ? ' is-active' : ''}`} onClick={() => open(c.page_id, true)}>
-                  <div className="hit-title">
-                    {c.kind === 'html' ? 'HTML' : 'Bookmark'} · {c.title || 'Untitled'}
-                  </div>
-                  <div className="hit-project">
-                    {c.project_name ? `${c.project_name} · ` : ''}{c.page_title}
-                  </div>
-                  {c.keywords.length > 0 && (
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 3 }}>
-                      {c.keywords.map((kw) => (
-                        <button
-                          key={kw}
-                          type="button"
-                          className="html-keyword-chip"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            jumpToKeywordFilter(kw);
-                          }}
-                        >
-                          #{kw}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  {c.url && <div className="hit-snippet">{c.url}</div>}
-                </div>
-              ))}
-              {hits.map((h) => (
-                h.kind === 'page' ? (
-                  <div key={h.id} className={`hit${h.id === pageId ? ' is-active' : ''}`}>
-                    <div className="hit-title" onClick={() => open(h.id, true)}>{h.title || 'Untitled'} <span className="hit-project">· {projectName[h.project_id]}</span></div>
-                    {h.matches.length > 0 ? h.matches.map((m) => (
-                      <div
-                        key={m.n}
-                        className="hit-match"
-                        title="Jump to this match"
-                        onClick={() => {
-                          requestFind({ pageId: h.id, words: query.split(/\s+/).filter(Boolean), n: m.n, before: m.before, text: m.text });
-                          open(h.id, true);
-                        }}
-                      >
-                        <span className="hit-before">…{m.before}</span><mark>{m.text}</mark><span className="hit-after">{m.after}…</span>
-                      </div>
-                    )) : (
-                      <div className="hit-snippet">{renderSnippet(h.snippet)}</div>
-                    )}
-                  </div>
-                ) : (
-                  <div
-                    key={`${h.kind}-${h.thread_id}`}
-                    className="hit hit-annotation"
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => openGraphTarget(h.page_id, h.thread_id)}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault();
-                        openGraphTarget(h.page_id, h.thread_id);
-                      }
-                    }}
-                  >
-                    <div className="hit-title">{h.kind === 'comment' ? 'Passage note' : 'Discussion'} · {h.title || 'Untitled'}</div>
-                    <div className="hit-project">{h.author_name} · {projectName[h.project_id]}</div>
-                    {h.quote && <div className="hit-snippet">“{h.quote}”</div>}
-                    <div className="hit-snippet">{h.snippet}</div>
-                  </div>
-                )
-              ))}
-            </Stack>
-          ) : (
-            <>
-            <div className="explorer-head">
-              <span>Projects</span>
-              {projects.length > 0 && (
-                <Tooltip label={allCollapsed ? 'Expand all projects' : 'Collapse all projects'}>
-                  <ActionIcon size="sm" variant="subtle" color="gray" aria-label={allCollapsed ? 'Expand all projects' : 'Collapse all projects'} onClick={() => setAllCollapsed(!allCollapsed)}>
-                    {allCollapsed ? <IconArrowsMaximize size={14} /> : <IconArrowsMinimize size={14} />}
-                  </ActionIcon>
-                </Tooltip>
-              )}
-            </div>
-            {favoritePages.length > 0 && (
-              <div className="project">
-                <Text size="xs" fw={600} c="dimmed" tt="uppercase" className="project-head">Favorites</Text>
-                {favoritePages.map((p) => (
-                  <div
-                    key={p.id}
-                    role="button"
-                    tabIndex={0}
-                    className={`tree-row${p.id === pageId ? ' active' : ''}`}
-                    onClick={() => open(p.id)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        open(p.id);
-                      }
-                    }}
-                  >
-                    <span className="tree-spacer" />
-                    <span className="tree-icon">{p.icon || <IconFileText size={15} stroke={1.6} />}</span>
-                    <span className="tree-title">{p.title || 'Untitled'}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-            {projects.map((project) => (
-              <div key={project.id} className="project">
-                <Group justify="space-between" className="project-head" wrap="nowrap" gap={4}>
-                  <UnstyledButton
-                    className="project-toggle"
-                    onClick={() => toggleProject(project.id)}
-                    aria-expanded={!collapsed[project.id]}
-                    aria-label={`${collapsed[project.id] ? 'Expand' : 'Collapse'} ${project.name}`}
-                    style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, flex: 1 }}
-                  >
-                    <IconChevronRight className={`project-chevron${collapsed[project.id] ? '' : ' open'}`} size={phone ? 16 : 14} />
-                    {(() => {
-                      const Folder = collapsed[project.id] ? IconFolder : IconFolderOpen;
-                      return <Folder size={16} stroke={1.9} className="project-folder" style={{ color: `var(--mantine-color-${colorFor(project.id)}-6)` }} />;
-                    })()}
-                    <Text size="sm" fw={600} truncate="end">
-                      {project.name}
-                    </Text>
-                    {project.readOnly && (
-                      <Tooltip label="Read only">
-                        <IconLock size={12} aria-label="Read only" style={{ flex: 'none', opacity: 0.6 }} />
-                      </Tooltip>
-                    )}
-                    <span className="project-count">{(pages[project.id] ?? []).length}</span>
-                  </UnstyledButton>
-                  <Group gap={phone ? 4 : 3} wrap="nowrap" className="project-actions">
-                    {atLeast(project.role, 'editor') && (
-                      <Menu position="bottom-end" width={200} withinPortal>
-                        <Menu.Target>
-                          <ActionIcon size={phone ? 'lg' : 'md'} variant="default" aria-label={`Menu for project ${project.name}`}>
-                            <IconDots size={phone ? 17 : 15} />
-                          </ActionIcon>
-                        </Menu.Target>
-                        <Menu.Dropdown>
-                          <Menu.Label>{project.name}</Menu.Label>
-                          <Menu.Item leftSection={<IconShare size={15} />} onClick={() => setShareProject(project)}>
-                            Share project
-                          </Menu.Item>
-                          {atLeast(project.role, 'admin') && (
-                            <Menu.Item leftSection={<IconSettings size={15} />} onClick={() => setProjectDialog({ project })}>
-                              Project settings
-                            </Menu.Item>
-                          )}
-                        </Menu.Dropdown>
-                      </Menu>
-                    )}
-                    {atLeast(project.role, 'editor') && (
-                      <Tooltip label="New page">
-                        <ActionIcon size={phone ? 'lg' : 'md'} variant="default" onClick={() => createPage(project.id, null)} aria-label={`New page in ${project.name}`}>
-                          <IconPlus size={phone ? 18 : 16} />
-                        </ActionIcon>
-                      </Tooltip>
-                    )}
-                  </Group>
-                </Group>
-                {!collapsed[project.id] && <PageTree
-                  workspaceId={wid}
-                  workspaces={me.workspaces}
-                  projects={projects}
-                  allPages={pages}
-                  projectId={project.id}
-                  pages={pages[project.id] ?? []}
-                  canEdit={atLeast(project.role, 'editor')}
-                  activeId={pageId}
-                  linkFor={linkFor}
-                  onOpen={open}
-                  onCreate={(parentId) => createPage(project.id, parentId)}
-                  onDelete={deletePage}
-                  onMove={movePage}
-                  onCopy={copyPage}
-                  onLink={linkPage}
-                  onUpload={(p) => {
-                    uploadTarget.current = p.id;
-                    fileInput.current?.click();
-                  }}
-                  onNeedChildren={partial ? needChildren : undefined}
-                />}
-              </div>
-            ))}
-            </>
-          )}
-          {canCreateProjects && (
-            <Button className="nav-new-project-btn" variant="default" justify="flex-start" size={phone ? 'md' : 'sm'} leftSection={<IconPlus size={phone ? 17 : 15} />} onClick={() => setProjectDialog({ project: null })} my="xs">
-              New project
-            </Button>
-          )}
-        </AppShell.Section>
-        <SidebarTasks />
-        <AppShell.Section px="xs" py={6} className="nav-places">
-          <nav className="nav-quick" aria-label="Workspace">
-            {([
-              ['Files', 'Workspace files', IconPaperclip, () => setFilesOpen(true)],
-              ['Clips', 'Bookmarks and HTML', IconBookmark, () => setClipsOpen(true)],
-              ['Graph', 'Open knowledge graph', IconAffiliate, () => setGraphOpen(true)],
-              ['Trash', 'Trash', IconTrash, () => setTrashOpen(true)],
-              ['Settings', 'Workspace settings', IconUsersGroup, () => setWsSettings(true)],
-            ] as const).map(([label, name, Icon, onClick]) => (
-              <UnstyledButton key={label} className="nav-quick-item" onClick={onClick} aria-label={name}>
-                <Icon size={17} stroke={1.7} />
-                <span>{label}</span>
-              </UnstyledButton>
-            ))}
-          </nav>
-        </AppShell.Section>
-        <AppShell.Section p="xs" className="nav-footer">
-          <Menu position="top-start" width={240} withinPortal>
-            <Menu.Target>
-              <UnstyledButton className="me-button">
-                <Avatar src={me.user.avatar || null} size={28} radius="xl" color={colorFor(me.user.id)} variant="filled">
-                  {me.user.name.slice(0, 1).toUpperCase()}
-                </Avatar>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <Text size="sm" fw={500} truncate="end">
-                    {me.user.name}
-                  </Text>
-                  <Text size="xs" c="dimmed" truncate="end">
-                    {me.user.email}
-                  </Text>
-                </div>
-                <IconChevronDown size={14} />
-              </UnstyledButton>
-            </Menu.Target>
-            <Menu.Dropdown>
-              <Menu.Label>
-                Signed in as {me.user.email}
-                {me.user.role === 'admin' ? ' · Admin' : ''}
-              </Menu.Label>
-              <Menu.Item leftSection={<IconSettings size={15} />} onClick={() => setUserSettings('profile')}>
-                Settings and storage
-              </Menu.Item>
-              {me.user.role === 'admin' && (
-                <Menu.Item leftSection={<IconShieldLock size={15} />} onClick={() => setAdmin(true)}>
-                  Admin
-                </Menu.Item>
-              )}
-              <Menu.Divider />
-              <Menu.Item color="red" leftSection={<IconLogout size={15} />} onClick={onSignOut}>
-                Sign out
-              </Menu.Item>
-            </Menu.Dropdown>
-          </Menu>
-        </AppShell.Section>
+          </AppShell.Section>
+          </>
+        )}
       </AppShell.Navbar>
       <AppShell.Main className={`main${workspace.style?.background && workspace.style.background !== 'default' ? ` ws-bg-${workspace.style.background}` : ''}`}>
         {pageId ? (
