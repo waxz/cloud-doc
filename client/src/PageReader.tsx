@@ -1,5 +1,5 @@
 // A page for reading, without the editor: title and text drawn with the editor's own class names, so the same styles
-// apply. It needs Yjs but not BlockNote. Anything it can't show faithfully (images, code, equations, colours,
+// apply. It needs Yjs but not BlockNote. Anything it can't show faithfully (images, equations, colours,
 // comments and highlights) or can't do (editing, commenting, the side panels) is handed to the editor: see PageOpening.
 import { ActionIcon, Breadcrumbs, Button, CloseButton, Divider, Group, SegmentedControl, Stack, Text, UnstyledButton } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
@@ -8,6 +8,7 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 
 import * as Y from 'yjs';
 import { api, atLeast, type PageInfo } from './api';
 import { writeCachedPage } from './cache';
+import { CODE_LANGUAGES, codeColouring, highlightCode, resolveCodeLanguage } from './codeHighlight';
 import { takeEarlyPage } from './early';
 import { announceReaderDrawn } from './pageReady';
 import { previewData } from './previewData';
@@ -182,6 +183,65 @@ function table(content: Y.XmlElement, out: Drawn): ReactNode {
   );
 }
 
+function CopyCode() {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1500);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+  return (
+    <button
+      type="button"
+      className={`code-copy-btn${copied ? ' is-copied' : ''}`}
+      aria-label="Copy code"
+      onClick={(e) => {
+        const code = e.currentTarget.closest('.bn-block-content')?.querySelector('pre code')?.textContent ?? '';
+        if (navigator.clipboard?.writeText) navigator.clipboard.writeText(code).then(() => setCopied(true), () => setCopied(true));
+        else setCopied(true);
+      }}
+    >
+      {copied ? 'Copied' : 'Copy'}
+    </button>
+  );
+}
+
+// A code block as the editor shows it when it isn't editable (blocks.tsx's codeBlock, coloured by codeHighlight.ts):
+// the language (a disabled choice) and Copy above the code, each coloured piece a span.shiki.
+function codeBlock(content: Y.XmlElement, attrs: Record<string, any>, out: Drawn): ReactNode {
+  const ops = content.toArray().flatMap((c) => (c instanceof Y.XmlText ? (c.toDelta() as Delta) : [null]));
+  const plain = ops.every((op) => op && typeof op.insert === 'string' && !op.attributes);
+  const colouring = codeColouring(attrs.language);
+  let code: ReactNode;
+  if (!plain || colouring === 'unknown') {
+    out.complete = false; // marks in code, or a language only the editor knows what to do with
+    code = inline(content, out);
+  } else {
+    const text = ops.map((op) => op!.insert as string).join('');
+    code = colouring === 'plain' ? text : highlightCode(text, attrs.language).flatMap((line, i) => [
+      i > 0 ? '\n' : null,
+      ...line.filter((t) => t.content).map((t, j) => (
+        <span key={`${i}-${j}`} className="shiki" style={t.htmlStyle && Object.keys(t.htmlStyle).length ? (t.htmlStyle as CSSProperties) : undefined}>{t.content}</span>
+      )),
+    ]);
+  }
+  // the editor's extra line break where the code ends with an empty line (or is empty), without which it wouldn't show
+  const trailing = plain && colouring !== 'unknown' && /(^|\n)$/.test(ops.map((op) => op!.insert as string).join(''));
+  const lang = resolveCodeLanguage(attrs.language);
+  return (
+    <>
+      <div className="code-block-lang-wrap" contentEditable={false}>
+        <select className="code-language-select" aria-label="Code language" disabled value={lang} onChange={() => {}}>
+          {Object.entries(CODE_LANGUAGES).map(([id, info]) => <option key={id} value={id}>{info.name}</option>)}
+          {!(lang in CODE_LANGUAGES) && <option value={lang}>{lang}</option>}
+        </select>
+        <CopyCode />
+      </div>
+      <pre><code className="bn-inline-content">{code}{trailing && <br className="ProseMirror-trailingBreak" />}</code></pre>
+    </>
+  );
+}
+
 function blocks(group: Y.XmlElement, out: Drawn): ReactNode[] {
   const nodes: ReactNode[] = [];
   let number = 0;
@@ -198,10 +258,7 @@ function blocks(group: Y.XmlElement, out: Drawn): ReactNode[] {
       number = type === 'numberedListItem' ? (number ? number + 1 : Number(attrs.start) || 1) : 0;
       let body: ReactNode;
       if (type === 'divider') body = <hr />;
-      else if (type === 'codeBlock') {
-        out.complete = false; // the editor colours it and adds a copy button
-        body = <pre><code className="bn-inline-content">{inline(content, out)}</code></pre>;
-      } else if (type === 'image') body = image(attrs, out);
+      else if (type === 'codeBlock') body = codeBlock(content, attrs, out); else if (type === 'image') body = image(attrs, out);
       else if (type === 'table') body = table(content, out);
       else {
         const Tag = type === 'heading' ? (`h${Math.min(6, Number(attrs.level) || 1)}` as 'h1') : TAGS[type];
@@ -220,6 +277,7 @@ function blocks(group: Y.XmlElement, out: Drawn): ReactNode[] {
               data-level={type === 'heading' ? attrs.level : undefined}
               data-index={number || undefined}
               data-text-alignment={attrs.textAlignment && attrs.textAlignment !== 'left' ? attrs.textAlignment : undefined}
+              data-language={type === 'codeBlock' ? resolveCodeLanguage(attrs.language) : undefined}
               {...(type === 'image' ? imageData(attrs) : {})}
             >
               {type === 'checkListItem' && <div><input type="checkbox" checked={attrs.checked === true || attrs.checked === 'true'} disabled readOnly /></div>}

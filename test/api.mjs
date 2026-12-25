@@ -338,7 +338,11 @@ await carol.expect(404, 'GET', `/api/pages/${gPage.id}`);
       block.push([content]);
       return content;
     };
-    add(1, (b) => textIn(el(b, 'codeBlock'), `code ${run}`));
+    add(1, (b) => {
+      const code = el(b, 'codeBlock');
+      code.setAttribute('language', 'ts');
+      textIn(code, `const x = 1; // code ${run}`);
+    });
     add(2, (b) => textIn(el(b, 'paragraph'), `before ${run}`));
     add(3, (b) => {
       const img = el(b, 'image');
@@ -357,6 +361,7 @@ await carol.expect(404, 'GET', `/api/pages/${gPage.id}`);
   await sleep(1000);
   const drawnMixed = (await first(bob, ws.id, mixed.id)).text;
   assert.ok(drawnMixed.includes(`code ${run}`) && drawnMixed.includes(`before ${run}`), 'a code block is drawn as the reader draws it');
+  assert.ok(drawnMixed.includes('<span class="shiki" style="--shiki-light: #cf222e; --shiki-dark: #ff7b72;">const</span>') && drawnMixed.includes('data-language="typescript"'), 'in colour, as the editor shows it');
   assert.ok(drawnMixed.includes('<img class="bn-visual-media" src="/api/files/x/pic &#34;1&#34;.png"') && drawnMixed.includes('width="320"'), 'an image, at its width');
   assert.ok(drawnMixed.includes(`<figcaption class="bn-file-caption">caption &#60;${run}&#62;</figcaption>`), 'with its caption, escaped');
   assert.ok(drawnMixed.includes(`<td colspan="1" rowspan="1"><p><span>cell ${run}</span></p></td>`) && drawnMixed.includes(`between ${run}`), 'a table of text');

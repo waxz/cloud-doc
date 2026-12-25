@@ -112,7 +112,7 @@ function langFamily(lang: string): string {
   return l;
 }
 
-interface HighlightToken {
+export interface HighlightToken {
   content: string;
   htmlStyle?: Record<string, string>;
 }
@@ -384,16 +384,27 @@ function tokenizeLine(line: string, lang: string, state: TokenState): HighlightT
 
 const ALL_LANG_IDS = Object.entries(CODE_LANGUAGES).flatMap(([k, v]) => [k, ...(v.aliases ?? [])]);
 
+/** Languages BlockNote's highlighting leaves alone (its SyntaxHighlighting extension). */
+const UNCOLOURED = ['text', 'none', 'plaintext', 'txt'];
+
+/** How the editor shows a code block of this (stored) language: in colour, plain, or unknown here. */
+export function codeColouring(lang: string | undefined): 'colour' | 'plain' | 'unknown' {
+  if (!lang || UNCOLOURED.includes(lang)) return 'plain';
+  return ALL_LANG_IDS.includes(lang) ? 'colour' : 'unknown';
+}
+
+/** A code block's text as coloured pieces, line by line: what the editor shows, and the reader and first view copy. */
+export function highlightCode(code: string, lang: string): HighlightToken[][] {
+  const state: TokenState = { inBlockComment: false, inTripleQuote: null, inTag: false };
+  return code.split('\n').map((line) => tokenizeLine(line, lang || 'text', state));
+}
+
 /** Returns a Shiki-compatible highlighter instance consumed by BlockNote's SyntaxHighlightingExtension. */
 export async function createCodeHighlighter(): Promise<any> {
   return {
     getLoadedThemes: () => ['github-light', 'github-dark'],
     getLoadedLanguages: () => ALL_LANG_IDS,
     loadLanguage: async () => undefined,
-    codeToTokens: (code: string, opts: { lang: string }) => {
-      const state: TokenState = { inBlockComment: false, inTripleQuote: null, inTag: false };
-      const tokens = code.split('\n').map((line) => tokenizeLine(line, opts.lang || 'text', state));
-      return { tokens };
-    },
+    codeToTokens: (code: string, opts: { lang: string }) => ({ tokens: highlightCode(code, opts.lang) }),
   };
 }

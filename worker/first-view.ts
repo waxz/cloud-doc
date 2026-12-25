@@ -10,10 +10,11 @@ import type { Env } from './env.js';
 import { logError } from './errors.js';
 import { HttpError } from './http.js';
 import { exportRoom } from './rooms.js';
+import { CODE_LANGUAGES, codeColouring, highlightCode, resolveCodeLanguage } from '../client/src/codeHighlight.js';
 import { escapeHtml } from './share-html.js';
 
 /** Part of the cache key: change it whenever what `drawForReader` produces changes. */
-const VERSION = 3;
+const VERSION = 4;
 /** Bigger pages are left to the app: decoding one could take more CPU time than a free-plan request has. */
 const MAX_BYTES = 256 * 1024;
 
@@ -123,6 +124,41 @@ function table(content: Y.XmlElement): string {
   );
 }
 
+// PageReader's `codeBlock`, as HTML (Copy works once the app has taken over).
+function codeBlock(content: Y.XmlElement, attrs: Record<string, unknown>): string {
+  const ops = content.toArray().flatMap((c) => (c instanceof Y.XmlText ? (c.toDelta() as Delta) : [null]));
+  const plain = ops.every((op) => op && typeof op.insert === 'string' && !op.attributes);
+  const stored = attrs.language as string | undefined;
+  const colouring = codeColouring(stored);
+  let code: string;
+  if (!plain || colouring === 'unknown') code = inline(content);
+  else {
+    const text = ops.map((op) => op!.insert as string).join('');
+    code =
+      colouring === 'plain'
+        ? escapeHtml(text)
+        : highlightCode(text, stored!)
+            .map((line) =>
+              line
+                .filter((t) => t.content)
+                .map((t) => {
+                  const style = Object.entries(t.htmlStyle ?? {}).map(([k, v]) => `${k}: ${v};`).join(' ');
+                  return `<span class="shiki"${style ? attr('style', style) : ''}>${escapeHtml(t.content)}</span>`;
+                })
+                .join(''),
+            )
+            .join('\n');
+    if (/(^|\n)$/.test(text)) code += '<br class="ProseMirror-trailingBreak">';
+  }
+  const lang = resolveCodeLanguage(stored);
+  const options = Object.entries(CODE_LANGUAGES).map(([id, info]) => `<option${attr('value', id)}${id === lang ? ' selected' : ''}>${escapeHtml(info.name)}</option>`).join('');
+  const other = lang in CODE_LANGUAGES ? '' : `<option${attr('value', lang)} selected>${escapeHtml(lang)}</option>`;
+  return (
+    `<div class="code-block-lang-wrap" contenteditable="false"><select class="code-language-select" aria-label="Code language" disabled>${options}${other}</select>` +
+    `<button type="button" class="code-copy-btn" aria-label="Copy code">Copy</button></div><pre><code class="bn-inline-content">${code}</code></pre>`
+  );
+}
+
 // PageReader's `blocks`, as HTML: up to the first block it can't draw, at any depth.
 function blocks(group: Y.XmlElement, state: { stopped: boolean }): string {
   let out = '';
@@ -143,7 +179,10 @@ function blocks(group: Y.XmlElement, state: { stopped: boolean }): string {
       if (type === 'divider') body = '<hr>';
       else if (type === 'image') ({ body, data } = image(attrs));
       else if (type === 'table') body = table(content);
-      else if (type === 'codeBlock') body = `<pre><code class="bn-inline-content">${inline(content)}</code></pre>`;
+      else if (type === 'codeBlock') {
+        body = codeBlock(content, attrs);
+        data = attr('data-language', resolveCodeLanguage(attrs.language as string | undefined));
+      }
       else {
         const tag = type === 'heading' ? `h${Math.min(6, Number(attrs.level) || 1)}` : TAGS[type];
         if (!tag || (type === 'heading' && attrs.isToggleable)) throw new Unsupported();
