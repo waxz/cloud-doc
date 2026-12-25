@@ -370,17 +370,17 @@ export default {
     if (caller) {
       user = caller.user;
       const session = caller.tried;
-      if (!refusedBefore(session)) {
-        try {
-          const rate = await checkRate(env, user, req);
-          if (!rate.ok) {
-            noteRefused(session, rate);
-            res = json({ error: rate.message }, 429, { 'retry-after': String(rate.retryAfter) });
-          }
-        } catch (err) {
-          logError(env, 'request', `${req.method} ${p}`, err);
-          res = json({ error: 'internal error' }, 500);
+      // A parallel request may have been refused while this one ran: its verdict holds for this one too.
+      try {
+        const prior = refusedBefore(session);
+        const rate = prior ?? (await checkRate(env, user, req));
+        if (!rate.ok) {
+          if (!prior) noteRefused(session, rate);
+          res = json({ error: rate.message }, 429, { 'retry-after': String(rate.retryAfter) });
         }
+      } catch (err) {
+        logError(env, 'request', `${req.method} ${p}`, err);
+        res = json({ error: 'internal error' }, 500);
       }
     }
     if (p === '/mcp' || p.startsWith('/api/') || p.startsWith('/parties/') || p.startsWith('/s/')) {
