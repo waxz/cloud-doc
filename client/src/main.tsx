@@ -1,4 +1,5 @@
-import '@mantine/core/styles.css';
+// Mantine's base styles; each component's own come with its code (see mantineStylesPerComponent in vite.config.ts).
+import 'virtual:mantine-styles';
 import '@blocknote/core/fonts/inter.css';
 // BlockNote's own rules only: its style.css also carries a second copy of every Mantine component style, already loaded above.
 import '@blocknote/mantine/blocknoteStyles.css';

@@ -1,5 +1,5 @@
 import react from '@vitejs/plugin-react';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { defineConfig, type Plugin, type Rollup } from 'vite';
 
 type OutputChunk = Rollup.OutputChunk;
@@ -41,9 +41,44 @@ function bootScript(): Plugin {
   };
 }
 
+/**
+ * Mantine's styles in pieces: each Mantine component's module imports its own stylesheet, so a component's CSS travels
+ * with the code that uses it (the first screen's in the first stylesheet, a dialog's when the dialog's code loads)
+ * instead of all 300 kB up front. main.tsx imports `virtual:mantine-styles`, the shared base.
+ * The pieces are the `@layer mantine` versions: a piece that arrives late can't override the app's own CSS, which
+ * (unlayered) always wins over it. Each piece is imported after the module's other imports, so a component's CSS comes
+ * after the CSS of the components it is built from, as in Mantine's own styles.css.
+ * `vite` in development pre-bundles Mantine, past this transform: it gets the whole layered stylesheet instead.
+ */
+function mantineStylesPerComponent(): Plugin {
+  const dir = new URL('./node_modules/@mantine/core/styles/', import.meta.url);
+  const sheets = new Set(readdirSync(dir).filter((f) => f.endsWith('.layer.css')).map((f) => f.slice(0, -'.layer.css'.length)));
+  const BASE = '\0virtual:mantine-styles';
+  let build = false;
+  return {
+    name: 'mantine-styles-per-component',
+    configResolved(config) {
+      build = config.command === 'build';
+    },
+    resolveId: (id) => (id === 'virtual:mantine-styles' ? BASE : null),
+    load(id) {
+      if (id !== BASE) return null;
+      return build
+        ? ['baseline', 'default-css-variables', 'global'].map((s) => `import '@mantine/core/styles/${s}.layer.css';`).join('\n')
+        : `import '@mantine/core/styles.layer.css';`;
+    },
+    transform(code, id) {
+      if (!build) return null;
+      const m = /[\\/]@mantine[\\/]core[\\/]esm[\\/](?:.*[\\/])?([^\\/]+)\.mjs$/.exec(id.split('?')[0]!);
+      if (!m || !sheets.has(m[1]!)) return null;
+      return { code: `${code}\nimport '@mantine/core/styles/${m[1]}.layer.css';\n`, map: null };
+    },
+  };
+}
+
 export default defineConfig({
   root: 'client',
-  plugins: [react(), bootScript()],
+  plugins: [react(), bootScript(), mantineStylesPerComponent()],
   worker: { format: 'es' },
   // BlockNote is ~400 kB gzipped; translations load separately on demand.
   // `target`: syntax is written down to what Safari 15 can read (iPhones that stopped at iOS 15 or 16 still open the app).
