@@ -10,6 +10,7 @@ export interface Env {
   CACHE_READS?: string;
   /** "1" sends signed-out visitors of a share link ready-made HTML (see share-html.ts). */
   STATIC_SHARES?: string;
+  STATIC_PAGES?: string;
   /** Where to create the cache: a Durable Object location hint such as "apac", "weur" or "enam". */
   CACHE_LOCATION?: string;
   ASSETS: Fetcher;

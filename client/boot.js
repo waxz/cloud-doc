@@ -4,8 +4,50 @@
 // - Starts the requests the first screen makes, so they travel alongside the app's code instead of after it has run.
 //   The app takes each answer once, while it is fresh (takeBoot in api.ts); an answer nobody takes is ignored.
 // - On a page's address, fetches the reader's code too, which the app would otherwise only ask for once it runs.
+// - Run a second time after the page the Worker drew, fits that to this browser's settings (see below).
 // Plain ES5: it must run on every browser that opens the app.
 (function () {
+  // Run again right after the page the Worker drew (worker/first-view.ts): fit it to this browser's settings, which the
+  // server can't know, before it is painted. The same reading of them as the app's (readingSettings.ts, Shell.tsx).
+  var view = document.getElementById('first-view');
+  if (view) {
+    try {
+      var colors = document.documentElement.getAttribute('data-mantine-color-scheme') || 'light';
+      var editor = view.querySelector('.bn-container');
+      editor.setAttribute('data-color-scheme', colors);
+      editor.setAttribute('data-mantine-color-scheme', colors);
+      var phone = matchMedia('(max-width: 48em)').matches;
+      var size = phone ? 16 : 19;
+      var line = phone ? 1.65 : 1.8;
+      var font = 'auto';
+      try {
+        var saved = JSON.parse(localStorage.getItem('cloud-doc-reading-settings') || 'null');
+        if (saved && saved.fontSize % 1 === 0 && saved.fontSize >= 16 && saved.fontSize <= 24 && isFinite(saved.lineHeight) && saved.lineHeight >= 1.5 && saved.lineHeight <= 2.2) {
+          size = saved.fontSize;
+          line = saved.lineHeight;
+          if (saved.fontFamily === 'serif' || saved.fontFamily === 'sans') font = saved.fontFamily;
+        }
+      } catch (e) {
+        /* the defaults */
+      }
+      var page = view.querySelector('.page');
+      page.style.setProperty('--article-font-size', size + 'px');
+      page.style.setProperty('--article-line-height', String(line));
+      if (font !== 'auto') page.className += ' is-font-' + font;
+      var reader = view.querySelector('.page-reader');
+      if (localStorage.getItem('cloud-doc-wide') === '1') reader.className += ' is-wide';
+      if (localStorage.getItem('cloud-doc-hide-annotations') === '1') reader.className += ' hide-annotations';
+      var width = Number(localStorage.getItem('cloud-doc-nav-width'));
+      view.style.setProperty('--first-view-nav', (isFinite(width) && width > 0 ? Math.min(480, Math.max(220, width)) : 288) + 'px');
+      if (localStorage.getItem('cloud-doc-nav-hidden') === '1') {
+        view.className += ' is-nav-hidden';
+        document.body.classList.add('nav-hidden');
+      }
+    } catch (e) {
+      /* shown as drawn */
+    }
+    return;
+  }
   var root = document.documentElement;
   try {
     var theme = localStorage.getItem('cloud-doc-theme') || localStorage.getItem('mantine-color-scheme-value') || 'auto';

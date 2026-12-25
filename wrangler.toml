@@ -17,7 +17,7 @@ watch_dir = "client"
 directory = "./dist/client"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
-run_worker_first = ["/api/*", "/parties/*", "/mcp", "/s/*"]
+run_worker_first = ["/api/*", "/parties/*", "/mcp", "/s/*", "/w/*"]
 
 # Migrations are bundled into the Worker, which applies pending ones itself
 # on first use (see worker/migrate.ts).
@@ -63,6 +63,10 @@ PASSWORD_ITERATIONS = "50000"
 # "1" sends signed-out visitors of a share link a ready-made page instead of the app (pages with images, tables,
 # equations or columns still open in the app). Delete the line to turn it off.
 STATIC_SHARES = "1"
+# "1" puts a page's text in the first answer when someone signed in opens its address, so it shows before the app has
+# loaded (pages the app's reader can't show in full open as before). Costs one Worker request per page opened afresh,
+# like any address under /w/, which the Worker answers first. Delete the line to turn it off.
+STATIC_PAGES = "1"
 # "1" answers page-opening requests from the ReadCache object while nothing has changed. Worth it only if that object
 # is nearer your users than the database: compare the Server-Timing of /api/me with it on and off.
 # CACHE_READS = "1"

@@ -11,6 +11,7 @@ import { MantineProvider, createTheme, type MantineColorsTuple } from '@mantine/
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { startPageEarly } from './early';
+import { retireFirstView } from './firstView';
 import { watchBrowserErrors } from './errorLog';
 import { restoreTheme } from './themes';
 import { syncVisualViewport } from './viewport';
@@ -19,6 +20,7 @@ syncVisualViewport();
 watchBrowserErrors();
 restoreTheme();
 startPageEarly();
+retireFirstView();
 
 const UI_FONT = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
 

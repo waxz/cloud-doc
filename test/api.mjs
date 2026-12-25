@@ -273,6 +273,49 @@ const sChild = await alice.ok('POST', `/api/projects/${secret.id}/pages`, { pare
 const sOther = await alice.ok('POST', `/api/projects/${secret.id}/pages`, {});
 await bob.expect(404, 'GET', `/api/pages/${sPage.id}`);
 await carol.expect(404, 'GET', `/api/pages/${gPage.id}`);
+// a page's text in the first answer to its address (STATIC_PAGES), only for those who may read it
+{
+  const blocks = (doc, s) =>
+    doc.transact(() => {
+      const group = new Y.XmlElement('blockGroup');
+      doc.getXmlFragment('document-store').push([group]);
+      const block = new Y.XmlElement('blockContainer');
+      group.push([block]);
+      block.setAttribute('id', 'b1');
+      const paragraph = new Y.XmlElement('paragraph');
+      block.push([paragraph]);
+      const text = new Y.XmlText();
+      paragraph.push([text]);
+      text.insert(0, s);
+    });
+  for (const [page, text] of [[gPage, `Open text ${run}`], [sOther, `Secret text ${run}`]]) {
+    const live = await alice.connect(page.id);
+    blocks(live.doc, text);
+    await sleep(1500);
+    live.close();
+  }
+  await sleep(1000);
+  const first = async (client, wid, pid) => {
+    const r = await fetch(`${BASE}/w/${wid}/p/${pid}`, { headers: { cookie: client.cookieHeader } });
+    return { status: r.status, cc: r.headers.get('cache-control'), csp: r.headers.get('content-security-policy') ?? '', text: await r.text() };
+  };
+  const open = await first(bob, ws.id, gPage.id);
+  assert.ok(open.text.includes('id="first-view"') && open.text.includes(`Open text ${run}`), "a member gets the page's text in the first answer");
+  assert.ok(open.text.includes('<div id="root">'), 'along with the app');
+  assert.equal(open.cc, 'private, no-store', 'kept by no cache');
+  assert.ok(open.csp.includes("script-src 'self'"), "under the app's content security policy");
+  assert.ok((await first(alice, ws.id, sOther.id)).text.includes(`Secret text ${run}`));
+  for (const [who, wid, pid, why] of [
+    [bob, ws.id, sOther.id, 'a private project'],
+    [carol, ws.id, gPage.id, 'a workspace they are not in'],
+    [anon, ws.id, gPage.id, 'anyone signed out'],
+    [alice, bobWs.id, gPage.id, "another workspace's address"],
+  ]) {
+    const r = await first(who, wid, pid);
+    assert.equal(r.status, 200, `${why}: the app all the same`);
+    assert.ok(!r.text.includes('id="first-view"') && !r.text.includes(`text ${run}`), `${why}: no text in the first answer`);
+  }
+}
 await alice.ok('PUT', `/api/projects/${secret.id}/members/${(await bob.ok('GET', '/api/me')).user.id}`, { role: 'viewer' });
 assert.equal((await bob.ok('GET', `/api/pages/${sPage.id}`)).role, 'viewer');
 await bob.expect(403, 'POST', `/api/projects/${secret.id}/pages`, {});

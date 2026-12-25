@@ -1,0 +1,224 @@
+// A page's text for the first paint, when someone signed in opens its address: the Worker sends the app's HTML at once
+// (so the browser starts on its styles and scripts) and, as soon as it has checked access and drawn the page, the page
+// itself, in the markup the app's reader (client/src/PageReader.tsx) gives it, so the app's own styles lay it out the
+// same. The app removes it once its reader shows the page (client/src/firstView.ts). Pages the reader can't show
+// faithfully, and anything that goes wrong, get the plain app, as before.
+import * as Y from 'yjs';
+import { requirePage } from './access.js';
+import type { User } from './auth.js';
+import type { Env } from './env.js';
+import { logError } from './errors.js';
+import { HttpError } from './http.js';
+import { exportRoom } from './rooms.js';
+import { escapeHtml } from './share-html.js';
+
+/** Part of the cache key: change it whenever what `drawForReader` produces changes. */
+const VERSION = 1;
+/** Bigger pages are left to the app: decoding one could take more CPU time than a free-plan request has. */
+const MAX_BYTES = 256 * 1024;
+
+class Unsupported extends Error {}
+
+type Delta = { insert: unknown; attributes?: Record<string, unknown> }[];
+
+interface Drawn {
+  title: string;
+  icon: string;
+  article: boolean;
+  words: number;
+  html: string;
+}
+
+const TAGS: Record<string, string> = { paragraph: 'p', bulletListItem: 'p', numberedListItem: 'p', checkListItem: 'p', quote: 'blockquote' };
+const coloured = (attrs: Record<string, unknown>) => ['textColor', 'backgroundColor'].some((k) => attrs[k] && attrs[k] !== 'default');
+
+// PageReader's `inline`, as HTML; whatever the reader would only show simplified is left to the app.
+function inline(node: Y.XmlElement): string {
+  return node
+    .toArray()
+    .map((child) => {
+      if (child instanceof Y.XmlElement) {
+        if (child.nodeName === 'hardBreak') return '<br>';
+        throw new Unsupported();
+      }
+      return ((child as Y.XmlText).toDelta() as Delta)
+        .map((op) => {
+          if (typeof op.insert !== 'string' || op.insert.includes('[./')) throw new Unsupported();
+          let out = escapeHtml(op.insert);
+          let link = '';
+          for (const [mark, value] of Object.entries(op.attributes ?? {})) {
+            if (mark === 'code') out = `<code>${out}</code>`;
+            else if (mark === 'bold') out = `<strong>${out}</strong>`;
+            else if (mark === 'italic') out = `<em>${out}</em>`;
+            else if (mark === 'underline') out = `<u>${out}</u>`;
+            else if (mark === 'strike') out = `<s>${out}</s>`;
+            else if (mark === 'link') link = String((value as { href?: unknown })?.href ?? '');
+            else throw new Unsupported();
+          }
+          if (link) out = /^(https?:|mailto:|\/(?!\/))/i.test(link) ? `<a href="${escapeHtml(link)}" rel="noopener noreferrer nofollow">${out}</a>` : `<a>${out}</a>`;
+          return `<span>${out}</span>`;
+        })
+        .join('');
+    })
+    .join('');
+}
+
+// PageReader's `blocks`, as HTML.
+function blocks(group: Y.XmlElement): string {
+  let out = '';
+  let number = 0;
+  let index = 0;
+  for (const container of group.toArray()) {
+    if (!(container instanceof Y.XmlElement) || container.nodeName !== 'blockContainer') throw new Unsupported();
+    const [content, children] = container.toArray() as Y.XmlElement[];
+    if (!content) continue;
+    const type = content.nodeName;
+    const attrs = content.getAttributes() as Record<string, unknown>;
+    const id = escapeHtml(String(container.getAttribute('id') ?? index));
+    index++;
+    if (coloured(attrs) || coloured(container.getAttributes() as Record<string, unknown>)) throw new Unsupported();
+    number = type === 'numberedListItem' ? (number ? number + 1 : Number(attrs.start) || 1) : 0;
+    let body: string;
+    if (type === 'divider') body = '<hr>';
+    else {
+      const tag = type === 'heading' ? `h${Math.min(6, Number(attrs.level) || 1)}` : TAGS[type];
+      if (!tag || (type === 'heading' && attrs.isToggleable)) throw new Unsupported(); // code blocks too: the reader simplifies them
+      body = `<${tag} class="bn-inline-content">${inline(content)}</${tag}>`;
+    }
+    const check = type === 'checkListItem' ? `<div><input type="checkbox" disabled${attrs.checked === true || attrs.checked === 'true' ? ' checked' : ''}></div>` : '';
+    const align = attrs.textAlignment && attrs.textAlignment !== 'left' ? ` data-text-alignment="${escapeHtml(String(attrs.textAlignment))}"` : '';
+    const level = type === 'heading' && attrs.level !== undefined ? ` data-level="${escapeHtml(String(attrs.level))}"` : '';
+    const nested = children ? blocks(children) : '';
+    out +=
+      `<div class="bn-block-outer" data-id="${id}"><div class="bn-block" data-id="${id}">` +
+      `<div class="bn-block-content" data-content-type="${escapeHtml(type)}"${level}${number ? ` data-index="${number}"` : ''}${align}>${check}${body}</div>` +
+      (nested ? `<div class="bn-block-group">${nested}</div>` : '') +
+      `</div></div>`;
+  }
+  return out;
+}
+
+/** The page as the reader would draw it, or null when the reader would leave some of it out or simplify it. */
+export function drawForReader(snapshot: Uint8Array): Drawn | null {
+  const doc = new Y.Doc();
+  try {
+    Y.applyUpdate(doc, snapshot);
+    if (doc.getMap('layouts').size) return null; // blocks side by side
+    const meta = doc.getMap<string>('meta');
+    const fragment = doc.getXmlFragment('document-store');
+    const root = fragment.get(0);
+    return {
+      title: String(meta.get('title') ?? ''),
+      icon: String(meta.get('icon') ?? ''),
+      article: meta.get('layout') === 'article',
+      // counted as the reader counts
+      words: fragment.toString().replace(/<[^>]+>/g, ' ').trim().split(/\s+/).filter(Boolean).length,
+      html: root instanceof Y.XmlElement ? blocks(root) : '',
+    };
+  } catch (e) {
+    if (e instanceof Unsupported) return null;
+    throw e;
+  } finally {
+    doc.destroy();
+  }
+}
+
+/** `drawForReader` of the page as it is, kept for this version of it (on a custom domain; workers.dev has no cache). */
+async function drawn(env: Env, ctx: ExecutionContext, id: string, updatedAt: number, cold: Parameters<typeof exportRoom>[2]): Promise<Drawn | null> {
+  const key = `https://first-view.cloud-doc.internal/${VERSION}/${id}/${updatedAt}`;
+  const cache = (caches as unknown as { default: Cache }).default;
+  const hit = await cache.match(key);
+  if (hit) return hit.json<Drawn | null>();
+  const snapshot = await exportRoom(env, id, cold);
+  const page = snapshot.byteLength > MAX_BYTES ? null : drawForReader(snapshot);
+  ctx.waitUntil(cache.put(key, new Response(JSON.stringify(page), { headers: { 'content-type': 'application/json', 'cache-control': 'max-age=86400' } })));
+  return page;
+}
+
+// util.timeAgo, as of now
+function ago(ms: number): string {
+  const s = Math.round((Date.now() - ms) / 1000);
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86_400) return `${Math.floor(s / 3600)} h ago`;
+  return new Date(ms).toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+}
+
+const STYLE_KEYS = ['background', 'margin', 'font'] as const;
+
+function markup(page: Drawn, projectName: string, updatedAt: number, styleJson: string, editor: boolean): string {
+  let style: Partial<Record<(typeof STYLE_KEYS)[number], string>> = {};
+  try {
+    style = JSON.parse(styleJson || '{}') ?? {};
+  } catch {
+    /* default style */
+  }
+  const word = (v: unknown) => (typeof v === 'string' && /^[\w-]+$/.test(v) ? v : '');
+  const bg = word(style.background) && style.background !== 'default' ? ` ws-bg-${word(style.background)}` : '';
+  const margin = word(style.margin) && style.margin !== 'medium' ? ` ws-margin-${word(style.margin)}` : '';
+  const font = word(style.font) ? ` ws-font-${word(style.font)}` : '';
+  const title = escapeHtml(page.title);
+  const meta = [`<time class="page-updated">Updated ${ago(updatedAt)}</time>`];
+  if (page.words >= 30) meta.push(`<span aria-hidden="true">·</span><span>${Math.max(1, Math.round(page.words / 220))} min read</span><span aria-hidden="true">·</span><span>${page.words.toLocaleString('en-US')} words</span>`);
+  return (
+    `<div id="first-view" class="first-view" aria-hidden="true"><div class="first-view-nav"></div>` +
+    `<div class="main first-view-main${bg}"><div class="page-opening"><div class="page-reader page-layout${bg}${margin}${font}"><div class="page-main">` +
+    `<div class="page-header first-view-header"><span class="crumb crumb-root">${escapeHtml(projectName)}</span><span class="crumb-sep">/</span><span class="crumb current">${title || 'Untitled'}</span></div>` +
+    `<div class="page is-reading${page.article ? ' is-article' : ''}">` +
+    `<div class="page-bar first-view-bar"><span class="live-pill is-reading"><span class="live-dot"></span><span class="live-pill-text">Reading</span></span><div class="page-bar-tools first-view-tools">${editor ? '<span class="first-view-modes"></span>' : ''}</div></div>` +
+    `<div class="title-row">${page.icon ? `<span class="page-icon">${escapeHtml(page.icon)}</span>` : ''}<div class="title">${title}</div></div>` +
+    `<div class="page-story-bar"><div class="page-story-meta">${meta.join('')}</div><div class="page-story-actions"><span class="story-bar-btn reader-spacer"></span></div></div>` +
+    `<div class="bn-root bn-container bn-mantine"><div class="bn-editor bn-default-styles"><div class="bn-block-group">${page.html}</div></div></div>` +
+    `</div></div><div class="right-col"></div></div></div></div></div>`
+  );
+}
+
+/** What goes before the app's root for this page: nothing unless the person may read it and the reader would show it all. */
+async function firstView(req: Request, env: Env, ctx: ExecutionContext, user: User, wid: string, pid: string): Promise<string> {
+  try {
+    const access = await requirePage(req, env, user, pid, 'viewer');
+    if (access.project.workspace_id !== wid) return '';
+    const page = await drawn(env, ctx, pid, access.page.updated_at, access.cold);
+    if (!page) return '';
+    return markup(page, access.project.name, access.page.updated_at, access.project.style_json, ['editor', 'admin'].includes(access.role));
+  } catch (err) {
+    // no access, or gone: the app says so in its own words
+    if (!(err instanceof HttpError) || err.status >= 500) logError(env, 'request', 'first view', err);
+    return '';
+  }
+}
+
+/**
+ * The app's page for a page's address (`/w/:wid/p/:pid`), with the page's text in it for someone signed in.
+ * Anything else, and STATIC_PAGES off, is the app's page as it is.
+ */
+export async function pageAddress(req: Request, env: Env, ctx: ExecutionContext, user: User | null, path: string): Promise<Response> {
+  const shell = () => env.ASSETS.fetch(new Request(new URL('/', req.url), { method: req.method, headers: req.headers }));
+  const m = /^\/w\/([\w-]+)\/p\/([\w-]+)\/?$/.exec(path);
+  if (env.STATIC_PAGES !== '1' || !user || !m || req.method !== 'GET') return shell();
+  // the app's page as it is, never a "not modified": what follows the head differs from one visit to the next
+  const app = await env.ASSETS.fetch(new Request(new URL('/', req.url)));
+  if (!app.ok) return shell();
+  const html = await app.text();
+  const at = html.indexOf('<div id="root">');
+  const boot = /<script src="(\/assets\/boot-[\w-]+\.js)"><\/script>/.exec(html)?.[1];
+  if (at < 0 || !boot) return shell();
+  const headers = new Headers(app.headers);
+  // it holds the page's text: for this person only, asked for again every time
+  headers.set('cache-control', 'private, no-store');
+  for (const h of ['content-length', 'etag', 'last-modified']) headers.delete(h);
+  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+  const writer = writable.getWriter();
+  const encoder = new TextEncoder();
+  // the head right away, so the browser starts on the styles and scripts while the page is looked up
+  void writer.write(encoder.encode(html.slice(0, at)));
+  ctx.waitUntil(
+    (async () => {
+      const view = await firstView(req, env, ctx, user, m[1]!, m[2]!);
+      // boot.js, run again after the view, fits it to this browser's settings (theme, reading font, sidebar width)
+      await writer.write(encoder.encode((view ? `${view}<script src="${boot}"></script>` : '') + html.slice(at)));
+      await writer.close();
+    })().catch(() => writer.abort())
+  );
+  return new Response(readable, { status: 200, headers });
+}

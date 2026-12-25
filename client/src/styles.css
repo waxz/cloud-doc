@@ -707,6 +707,19 @@ button.page-icon:hover { background: var(--hover); }
 .page.is-loading > :not(.page-loading) { visibility: hidden; }
 .page-loading { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; min-height: 40vh; }
 .page-loading-static { position: static; min-height: 60vh; }
+/* The page the Worker drew before the app ran (worker/first-view.ts), laid out as the app lays out its reader, on top
+   until the reader shows the page (firstView.ts). */
+.first-view { position: fixed; inset: 0; z-index: 150; display: flex; background: var(--canvas); }
+.first-view-nav { flex: none; width: var(--first-view-nav, 288px); background: var(--side); border-right: 1px solid var(--line); }
+.first-view.is-nav-hidden .first-view-nav { display: none; }
+.first-view-main { flex: 1; min-width: 0; }
+.first-view-header { display: flex; align-items: center; gap: 4px; font-size: 13px; color: var(--muted); }
+.first-view-bar { display: flex; align-items: center; justify-content: space-between; }
+.first-view-tools { display: flex; align-items: center; gap: 10px; }
+/* where the reader has its Edit / Markdown / Read switch (an xs SegmentedControl) */
+.first-view-modes { width: 196px; height: 30.59px; }
+.first-view .title { white-space: pre-wrap; overflow-wrap: break-word; }
+@media (max-width: 48em) { .first-view-nav { display: none; } }
 
 .editor-highlight-layer { position: fixed; inset: 0; pointer-events: none; z-index: 5; }
 

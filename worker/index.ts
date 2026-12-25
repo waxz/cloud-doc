@@ -1,4 +1,5 @@
 import { appShell, sharePage } from './share-html.js';
+import { pageAddress } from './first-view.js';
 import { routePartykitRequest } from 'partyserver';
 import { atLeast, requirePage } from './access.js';
 import { authStatus, bearerToken, currentUser, getMe, login, loginToken, logout, recover, recoverWithLink, recoveryLinkInfo, registrationInfo, sessionHash, signup, type User } from './auth.js';
@@ -332,6 +333,7 @@ export default {
         const [, token, page] = /^\/s\/([\w-]+)(?:\/([\w-]+))?\/?$/.exec(p) ?? [];
         res = token ? await sharePage(req, env, ctx, token, page) : await appShell(req, env);
       }
+      else if (p.startsWith('/w/') && (req.method === 'GET' || req.method === 'HEAD')) res = await pageAddress(req, env, ctx, user, p);
       else if (p === '/mcp') res = await mcp.handleMcp(req, env, user, mcpTokenId);
       else if (p.startsWith('/api/') && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !sameSiteOrigin(req, url) && !allowExtensionApi) {
         res = json({ error: 'cross-origin request blocked' }, 403);
