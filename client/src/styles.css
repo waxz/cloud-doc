@@ -1562,6 +1562,8 @@ button.page-icon:hover { background: var(--hover); }
 .page .bn-editor [data-content-type="table"] th { vertical-align: top; }
 .page .bn-editor [data-content-type="table"] td p + p,
 .page .bn-editor [data-content-type="table"] th p + p { margin-top: 4px; }
+/* BlockNote's minimum cell width (its rule needs .ProseMirror), for the reader's and first view's copies of a table */
+.page .bn-editor:not(.ProseMirror) [data-content-type="table"] :is(td, th):not([colwidth]) { min-width: var(--default-cell-min-width); }
 
 /* Sidebar background tasks collapsible progress bar */
 .bg-tasks { border-top: 1px solid var(--line); padding-top: 8px; }

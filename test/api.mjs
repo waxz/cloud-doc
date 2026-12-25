@@ -305,30 +305,61 @@ await carol.expect(404, 'GET', `/api/pages/${gPage.id}`);
   assert.equal(open.cc, 'private, no-store', 'kept by no cache');
   assert.ok(open.csp.includes("script-src 'self'"), "under the app's content security policy");
   assert.ok((await first(alice, ws.id, sOther.id)).text.includes(`Secret text ${run}`));
-  // drawn as the reader draws it: a code block too, and up to the first block it can't show (an image)
+  // drawn as the reader draws it: code blocks, images and tables too, and up to the first block it can't show
   const mixed = await alice.ok('POST', `/api/projects/${general.id}/pages`, {});
   const live = await alice.connect(mixed.id);
+  const textIn = (el, words) => {
+    const text = new Y.XmlText();
+    el.push([text]);
+    text.insert(0, words);
+  };
+  const tableOf = (block, cell) => {
+    const table = new Y.XmlElement('table');
+    block.push([table]);
+    const row = new Y.XmlElement('tableRow');
+    table.push([row]);
+    const td = new Y.XmlElement('tableCell');
+    row.push([td]);
+    const para = new Y.XmlElement('tableParagraph');
+    td.push([para]);
+    cell(para);
+  };
   live.doc.transact(() => {
     const group = new Y.XmlElement('blockGroup');
     live.doc.getXmlFragment('document-store').push([group]);
-    for (const [i, type, words] of [[1, 'codeBlock', `code ${run}`], [2, 'paragraph', `before ${run}`], [3, 'image', ''], [4, 'paragraph', `after ${run}`]]) {
+    const add = (i, fill) => {
       const block = new Y.XmlElement('blockContainer');
       group.push([block]);
       block.setAttribute('id', `m${i}`);
+      fill(block);
+    };
+    const el = (block, type) => {
       const content = new Y.XmlElement(type);
       block.push([content]);
-      if (words) {
-        const text = new Y.XmlText();
-        content.push([text]);
-        text.insert(0, words);
-      }
-    }
+      return content;
+    };
+    add(1, (b) => textIn(el(b, 'codeBlock'), `code ${run}`));
+    add(2, (b) => textIn(el(b, 'paragraph'), `before ${run}`));
+    add(3, (b) => {
+      const img = el(b, 'image');
+      img.setAttribute('url', '/api/files/x/pic "1".png');
+      img.setAttribute('caption', `caption <${run}>`);
+      img.setAttribute('previewWidth', 320);
+    });
+    add(4, (b) => tableOf(b, (p) => textIn(p, `cell ${run}`)));
+    add(5, (b) => textIn(el(b, 'paragraph'), `between ${run}`));
+    // a table with an image in a cell: the reader stops there
+    add(6, (b) => tableOf(b, (p) => p.push([new Y.XmlElement('inline-image')])));
+    add(7, (b) => textIn(el(b, 'paragraph'), `after ${run}`));
   });
   await sleep(1500);
   live.close();
   await sleep(1000);
   const drawnMixed = (await first(bob, ws.id, mixed.id)).text;
   assert.ok(drawnMixed.includes(`code ${run}`) && drawnMixed.includes(`before ${run}`), 'a code block is drawn as the reader draws it');
+  assert.ok(drawnMixed.includes('<img class="bn-visual-media" src="/api/files/x/pic &#34;1&#34;.png"') && drawnMixed.includes('width="320"'), 'an image, at its width');
+  assert.ok(drawnMixed.includes(`<figcaption class="bn-file-caption">caption &#60;${run}&#62;</figcaption>`), 'with its caption, escaped');
+  assert.ok(drawnMixed.includes(`<td colspan="1" rowspan="1"><p><span>cell ${run}</span></p></td>`) && drawnMixed.includes(`between ${run}`), 'a table of text');
   assert.ok(!drawnMixed.includes(`after ${run}`), 'and nothing past a block the reader stops at');
   for (const [who, wid, pid, why] of [
     [bob, ws.id, sOther.id, 'a private project'],

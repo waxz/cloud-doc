@@ -10,18 +10,22 @@ export type Intent =
   | { type: 'select'; start: TextPoint; end: TextPoint }
   | { type: 'event'; event: Event };
 
-function textPosition({ id, offset }: TextPoint): [Node, number] | null {
+/** Where a point falls in the editor's text. Where two pieces of text meet (two cells of a table), a selection's start
+ * belongs at the beginning of the next and its end at the end of the one before. */
+function textPosition({ id, offset }: TextPoint, start: boolean): [Node, number] | null {
   const content = document.querySelector(`.page-opening .bn-editor[contenteditable] [data-id="${CSS.escape(id)}"] .bn-block-content`);
   if (!content) return null;
   const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
   let left = offset;
   let node: Node | null;
+  let last: [Node, number] | null = null;
   while ((node = walker.nextNode())) {
     const length = node.textContent?.length ?? 0;
-    if (left <= length) return [node, left];
+    if (start ? left < length : left <= length) return [node, left];
     left -= length;
+    last = [node, length];
   }
-  return null;
+  return start && left === 0 ? last : null;
 }
 
 /** Tries for a few seconds: the editor's controls appear a moment after its text. */
@@ -36,8 +40,8 @@ export function replay(intent: Intent, attempt = 0): void {
     if (target) target.click();
     else again();
   } else {
-    const start = textPosition(intent.start);
-    const end = textPosition(intent.end);
+    const start = textPosition(intent.start, true);
+    const end = textPosition(intent.end, false);
     if (!start || !end) return again();
     const range = document.createRange();
     range.setStart(...start);

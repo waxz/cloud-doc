@@ -13,7 +13,7 @@ import { exportRoom } from './rooms.js';
 import { escapeHtml } from './share-html.js';
 
 /** Part of the cache key: change it whenever what `drawForReader` produces changes. */
-const VERSION = 2;
+const VERSION = 3;
 /** Bigger pages are left to the app: decoding one could take more CPU time than a free-plan request has. */
 const MAX_BYTES = 256 * 1024;
 
@@ -62,6 +62,67 @@ function inline(node: Y.XmlElement): string {
     .join('');
 }
 
+const attr = (name: string, value: unknown) => ` ${name}="${escapeHtml(String(value))}"`;
+
+// PageReader's `image`, as HTML, and the settings BlockNote puts on the block (`imageData`).
+function image(attrs: Record<string, unknown>): { body: string; data: string } {
+  const url = String(attrs.url ?? '');
+  if (!url || !/^(https?:\/\/|\/(?!\/)|data:image\/)/i.test(url) || attrs.showPreview === false || attrs.showPreview === 'false') throw new Unsupported();
+  const width = Number(attrs.previewWidth) || 0;
+  const caption = String(attrs.caption ?? '');
+  const wrapper = caption ? 'figure' : 'div';
+  const body =
+    `<${wrapper} class="bn-file-block-content-wrapper" style="position:relative;width:${width ? `${width}px` : 'fit-content'}">` +
+    `<div class="bn-visual-media-wrapper"><img class="bn-visual-media"${attr('src', url)}${attr('alt', attrs.name ?? '')} draggable="false" fetchpriority="low"${width ? attr('width', width) : ''}></div>` +
+    (caption ? `<figcaption class="bn-file-caption">${escapeHtml(caption)}</figcaption>` : '') +
+    `</${wrapper}>`;
+  let data = ' data-file-block=""';
+  for (const [key, name] of [['name', 'data-name'], ['url', 'data-url'], ['caption', 'data-caption'], ['previewWidth', 'data-preview-width']]) {
+    if (attrs[key!] !== undefined && attrs[key!] !== '' && attrs[key!] !== null) data += attr(name!, attrs[key!]);
+  }
+  return { body, data };
+}
+
+const CELL_MIN_WIDTH = 120;
+const plainCell = (cell: Y.XmlElement) => Object.entries(cell.getAttributes()).every(([k, v]) => ['colspan', 'rowspan', 'colwidth'].includes(k) || v === undefined || v === null || v === 'default' || v === 'left');
+
+// PageReader's `table`, as HTML.
+function table(content: Y.XmlElement): string {
+  const rows = content
+    .toArray()
+    .map((row) => {
+      if (!(row instanceof Y.XmlElement) || row.nodeName !== 'tableRow') throw new Unsupported();
+      const cells = row.toArray().map((cell) => {
+        if (!(cell instanceof Y.XmlElement) || !['tableCell', 'tableHeader'].includes(cell.nodeName) || !plainCell(cell)) throw new Unsupported();
+        const tag = cell.nodeName === 'tableHeader' ? 'th' : 'td';
+        const paras = cell.toArray().map((para) => {
+          if (!(para instanceof Y.XmlElement) || para.nodeName !== 'tableParagraph') throw new Unsupported();
+          return `<p>${inline(para)}</p>`;
+        });
+        const widths = cell.getAttribute('colwidth') as unknown;
+        const span = attr('colspan', Number(cell.getAttribute('colspan')) || 1) + attr('rowspan', Number(cell.getAttribute('rowspan')) || 1);
+        return `<${tag}${span}${Array.isArray(widths) ? attr('colwidth', widths.join(',')) : ''}>${paras.join('')}</${tag}>`;
+      });
+      return `<tr>${cells.join('')}</tr>`;
+    })
+    .join('');
+  const first = content.get(0);
+  const columns = first instanceof Y.XmlElement
+    ? first.toArray().flatMap((cell) => {
+        if (!(cell instanceof Y.XmlElement)) return [];
+        const widths = cell.getAttribute('colwidth') as unknown;
+        return Array.from({ length: Number(cell.getAttribute('colspan')) || 1 }, (_, j) => (Array.isArray(widths) ? Number(widths[j]) || 0 : 0));
+      })
+    : [];
+  const total = columns.reduce((sum, w) => sum + (w || CELL_MIN_WIDTH), 0);
+  const style = `--default-cell-min-width:${CELL_MIN_WIDTH}px;${columns.every(Boolean) ? 'width' : 'min-width'}:${total}px`;
+  return (
+    `<div class="tableWrapper"><div class="tableWrapper-inner"><table style="${style}"><colgroup>` +
+    columns.map((w) => (w ? `<col style="width:${w}px">` : '<col>')).join('') +
+    `</colgroup><tbody>${rows}</tbody></table></div><div class="table-widgets-container" style="position:relative"></div></div>`
+  );
+}
+
 // PageReader's `blocks`, as HTML: up to the first block it can't draw, at any depth.
 function blocks(group: Y.XmlElement, state: { stopped: boolean }): string {
   let out = '';
@@ -78,7 +139,10 @@ function blocks(group: Y.XmlElement, state: { stopped: boolean }): string {
       const id = escapeHtml(String(container.getAttribute('id') ?? drawn));
       number = type === 'numberedListItem' ? (number ? number + 1 : Number(attrs.start) || 1) : 0;
       let body: string;
+      let data = '';
       if (type === 'divider') body = '<hr>';
+      else if (type === 'image') ({ body, data } = image(attrs));
+      else if (type === 'table') body = table(content);
       else if (type === 'codeBlock') body = `<pre><code class="bn-inline-content">${inline(content)}</code></pre>`;
       else {
         const tag = type === 'heading' ? `h${Math.min(6, Number(attrs.level) || 1)}` : TAGS[type];
@@ -91,7 +155,7 @@ function blocks(group: Y.XmlElement, state: { stopped: boolean }): string {
       const nested = children ? blocks(children, state) : '';
       out +=
         `<div class="bn-block-outer" data-id="${id}"><div class="bn-block" data-id="${id}">` +
-        `<div class="bn-block-content" data-content-type="${escapeHtml(type)}"${level}${number ? ` data-index="${number}"` : ''}${align}>${check}${body}</div>` +
+        `<div class="bn-block-content" data-content-type="${escapeHtml(type)}"${level}${number ? ` data-index="${number}"` : ''}${align}${data}>${check}${body}</div>` +
         (nested ? `<div class="bn-block-group">${nested}</div>` : '') +
         `</div></div>`;
       drawn++;

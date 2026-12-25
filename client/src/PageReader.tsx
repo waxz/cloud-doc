@@ -1,5 +1,5 @@
 // A page for reading, without the editor: title and text drawn with the editor's own class names, so the same styles
-// apply. It needs Yjs but not BlockNote. Anything it can't show faithfully (tables, images, code, equations, colours,
+// apply. It needs Yjs but not BlockNote. Anything it can't show faithfully (images, code, equations, colours,
 // comments and highlights) or can't do (editing, commenting, the side panels) is handed to the editor: see PageOpening.
 import { ActionIcon, Breadcrumbs, Button, CloseButton, Divider, Group, SegmentedControl, Stack, Text, UnstyledButton } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
@@ -85,6 +85,103 @@ const plainText = (node: Y.XmlElement) =>
 
 const coloured = (attrs: Record<string, any>) => ['textColor', 'backgroundColor'].some((k) => attrs[k] && attrs[k] !== 'default');
 
+/** Where an image may come from: this site, the web, or inline data. */
+const imageSource = (url: string) => /^(https?:\/\/|\/(?!\/)|data:image\/)/i.test(url);
+
+// An image as the editor draws it when it isn't editable (BlockNote's image block): at its chosen width, or its own.
+function image(attrs: Record<string, any>, out: Drawn): ReactNode {
+  const url = String(attrs.url ?? '');
+  if (!url || !imageSource(url) || attrs.showPreview === false || attrs.showPreview === 'false') throw new Unsupported();
+  out.complete = false; // commenting on an image, and the image tools, are the editor's
+  // fetched after the editor's code, which this page is waiting for (fetchPriority only orders the downloads)
+  const width = Number(attrs.previewWidth) || 0;
+  const caption = String(attrs.caption ?? '');
+  const Wrapper = caption ? 'figure' : 'div';
+  return (
+    <Wrapper className="bn-file-block-content-wrapper" style={{ position: 'relative', width: width ? `${width}px` : 'fit-content' }}>
+      <div className="bn-visual-media-wrapper">
+        <img className="bn-visual-media" src={url} alt={String(attrs.name ?? '')} draggable={false} width={width || undefined} fetchPriority="low" />
+      </div>
+      {caption && <figcaption className="bn-file-caption">{caption}</figcaption>}
+    </Wrapper>
+  );
+}
+
+/** The image block's settings as BlockNote puts them on it (those that differ from its defaults). */
+function imageData(attrs: Record<string, any>): Record<string, string> {
+  const data: Record<string, string> = { 'data-file-block': '' };
+  for (const [key, name] of [['name', 'data-name'], ['url', 'data-url'], ['caption', 'data-caption'], ['previewWidth', 'data-preview-width']] as const) {
+    if (attrs[key] !== undefined && attrs[key] !== '' && attrs[key] !== null) data[name] = String(attrs[key]);
+  }
+  return data;
+}
+
+const CELL_MIN_WIDTH = 120;
+
+/** A table's column widths as the editor sets them (prosemirror-tables): 0 for a column without one. */
+function columnWidths(table: Y.XmlElement): number[] {
+  const first = table.get(0);
+  if (!(first instanceof Y.XmlElement)) return [];
+  return first.toArray().flatMap((cell) => {
+    if (!(cell instanceof Y.XmlElement)) return [];
+    const widths = cell.getAttribute('colwidth') as unknown;
+    return Array.from({ length: Number(cell.getAttribute('colspan')) || 1 }, (_, j) => (Array.isArray(widths) ? Number(widths[j]) || 0 : 0));
+  });
+}
+
+/** The table's width: fixed if every column has one, otherwise at least the columns' widths or minimums. */
+function tableStyle(columns: number[]): CSSProperties {
+  const total = columns.reduce((sum, w) => sum + (w || CELL_MIN_WIDTH), 0);
+  const style: Record<string, string> = { '--default-cell-min-width': `${CELL_MIN_WIDTH}px` };
+  if (columns.every(Boolean)) style.width = `${total}px`;
+  else style.minWidth = `${total}px`;
+  return style as CSSProperties;
+}
+
+/** The cells' own settings: anything but their span and width is left to the editor. */
+const plainCell = (cell: Y.XmlElement) => Object.entries(cell.getAttributes()).every(([k, v]) => ['colspan', 'rowspan', 'colwidth'].includes(k) || v === undefined || v === null || v === 'default' || v === 'left');
+
+// A table as the editor draws it when it isn't editable: cells of text, each of its paragraphs a <p>.
+function table(content: Y.XmlElement, out: Drawn): ReactNode {
+  const rows = content.toArray().map((row, r) => {
+    if (!(row instanceof Y.XmlElement) || row.nodeName !== 'tableRow') throw new Unsupported();
+    return (
+      <tr key={r}>
+        {row.toArray().map((cell, c) => {
+          if (!(cell instanceof Y.XmlElement) || !['tableCell', 'tableHeader'].includes(cell.nodeName) || !plainCell(cell)) throw new Unsupported();
+          const Cell = cell.nodeName === 'tableHeader' ? 'th' : 'td';
+          const widths = cell.getAttribute('colwidth') as unknown;
+          return (
+            <Cell
+              key={c}
+              colSpan={Number(cell.getAttribute('colspan')) || 1}
+              rowSpan={Number(cell.getAttribute('rowspan')) || 1}
+              {...(Array.isArray(widths) ? { colwidth: widths.join(',') } : {})}
+            >
+              {cell.toArray().map((para, i) => {
+                if (!(para instanceof Y.XmlElement) || para.nodeName !== 'tableParagraph') throw new Unsupported();
+                return <p key={i}>{inline(para, out)}</p>;
+              })}
+            </Cell>
+          );
+        })}
+      </tr>
+    );
+  });
+  const columns = columnWidths(content);
+  return (
+    <div className="tableWrapper">
+      <div className="tableWrapper-inner">
+        <table style={tableStyle(columns)}>
+          <colgroup>{columns.map((w, i) => <col key={i} style={w ? { width: `${w}px` } : undefined} />)}</colgroup>
+          <tbody>{rows}</tbody>
+        </table>
+      </div>
+      <div className="table-widgets-container" style={{ position: 'relative' }} />
+    </div>
+  );
+}
+
 function blocks(group: Y.XmlElement, out: Drawn): ReactNode[] {
   const nodes: ReactNode[] = [];
   let number = 0;
@@ -104,7 +201,9 @@ function blocks(group: Y.XmlElement, out: Drawn): ReactNode[] {
       else if (type === 'codeBlock') {
         out.complete = false; // the editor colours it and adds a copy button
         body = <pre><code className="bn-inline-content">{inline(content, out)}</code></pre>;
-      } else {
+      } else if (type === 'image') body = image(attrs, out);
+      else if (type === 'table') body = table(content, out);
+      else {
         const Tag = type === 'heading' ? (`h${Math.min(6, Number(attrs.level) || 1)}` as 'h1') : TAGS[type];
         if (!Tag || (type === 'heading' && attrs.isToggleable)) throw new Unsupported();
         body = <Tag className="bn-inline-content">{inline(content, out)}</Tag>;
@@ -121,6 +220,7 @@ function blocks(group: Y.XmlElement, out: Drawn): ReactNode[] {
               data-level={type === 'heading' ? attrs.level : undefined}
               data-index={number || undefined}
               data-text-alignment={attrs.textAlignment && attrs.textAlignment !== 'left' ? attrs.textAlignment : undefined}
+              {...(type === 'image' ? imageData(attrs) : {})}
             >
               {type === 'checkListItem' && <div><input type="checkbox" checked={attrs.checked === true || attrs.checked === 'true'} disabled readOnly /></div>}
               {body}
