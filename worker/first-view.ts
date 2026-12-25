@@ -1,8 +1,8 @@
 // A page's text for the first paint, when someone signed in opens its address: the Worker sends the app's HTML at once
 // (so the browser starts on its styles and scripts) and, as soon as it has checked access and drawn the page, the page
-// itself, in the markup the app's reader (client/src/PageReader.tsx) gives it, so the app's own styles lay it out the
-// same. The app removes it once its reader shows the page (client/src/firstView.ts). Pages the reader can't show
-// faithfully, and anything that goes wrong, get the plain app, as before.
+// itself, drawn exactly as the app's reader (client/src/PageReader.tsx) draws it, in the same markup, so the app's own
+// styles lay it out the same. The app removes it once its reader shows the page (client/src/firstView.ts); where the
+// reader then leaves the page to the editor, so does this, as before. Anything that goes wrong gets the plain app.
 import * as Y from 'yjs';
 import { requirePage } from './access.js';
 import type { User } from './auth.js';
@@ -13,10 +13,11 @@ import { exportRoom } from './rooms.js';
 import { escapeHtml } from './share-html.js';
 
 /** Part of the cache key: change it whenever what `drawForReader` produces changes. */
-const VERSION = 1;
+const VERSION = 2;
 /** Bigger pages are left to the app: decoding one could take more CPU time than a free-plan request has. */
 const MAX_BYTES = 256 * 1024;
 
+/** A block the reader can't draw: it stops there, and so does this. */
 class Unsupported extends Error {}
 
 type Delta = { insert: unknown; attributes?: Record<string, unknown> }[];
@@ -30,9 +31,8 @@ interface Drawn {
 }
 
 const TAGS: Record<string, string> = { paragraph: 'p', bulletListItem: 'p', numberedListItem: 'p', checkListItem: 'p', quote: 'blockquote' };
-const coloured = (attrs: Record<string, unknown>) => ['textColor', 'backgroundColor'].some((k) => attrs[k] && attrs[k] !== 'default');
 
-// PageReader's `inline`, as HTML; whatever the reader would only show simplified is left to the app.
+// PageReader's `inline`, as HTML: marks it doesn't know (colours, comments) are left out, as there.
 function inline(node: Y.XmlElement): string {
   return node
     .toArray()
@@ -43,7 +43,7 @@ function inline(node: Y.XmlElement): string {
       }
       return ((child as Y.XmlText).toDelta() as Delta)
         .map((op) => {
-          if (typeof op.insert !== 'string' || op.insert.includes('[./')) throw new Unsupported();
+          if (typeof op.insert !== 'string') throw new Unsupported();
           let out = escapeHtml(op.insert);
           let link = '';
           for (const [mark, value] of Object.entries(op.attributes ?? {})) {
@@ -53,7 +53,6 @@ function inline(node: Y.XmlElement): string {
             else if (mark === 'underline') out = `<u>${out}</u>`;
             else if (mark === 'strike') out = `<s>${out}</s>`;
             else if (mark === 'link') link = String((value as { href?: unknown })?.href ?? '');
-            else throw new Unsupported();
           }
           if (link) out = /^(https?:|mailto:|\/(?!\/))/i.test(link) ? `<a href="${escapeHtml(link)}" rel="noopener noreferrer nofollow">${out}</a>` : `<a>${out}</a>`;
           return `<span>${out}</span>`;
@@ -63,61 +62,64 @@ function inline(node: Y.XmlElement): string {
     .join('');
 }
 
-// PageReader's `blocks`, as HTML.
-function blocks(group: Y.XmlElement): string {
+// PageReader's `blocks`, as HTML: up to the first block it can't draw, at any depth.
+function blocks(group: Y.XmlElement, state: { stopped: boolean }): string {
   let out = '';
+  let drawn = 0;
   let number = 0;
-  let index = 0;
   for (const container of group.toArray()) {
-    if (!(container instanceof Y.XmlElement) || container.nodeName !== 'blockContainer') throw new Unsupported();
-    const [content, children] = container.toArray() as Y.XmlElement[];
-    if (!content) continue;
-    const type = content.nodeName;
-    const attrs = content.getAttributes() as Record<string, unknown>;
-    const id = escapeHtml(String(container.getAttribute('id') ?? index));
-    index++;
-    if (coloured(attrs) || coloured(container.getAttributes() as Record<string, unknown>)) throw new Unsupported();
-    number = type === 'numberedListItem' ? (number ? number + 1 : Number(attrs.start) || 1) : 0;
-    let body: string;
-    if (type === 'divider') body = '<hr>';
-    else {
-      const tag = type === 'heading' ? `h${Math.min(6, Number(attrs.level) || 1)}` : TAGS[type];
-      if (!tag || (type === 'heading' && attrs.isToggleable)) throw new Unsupported(); // code blocks too: the reader simplifies them
-      body = `<${tag} class="bn-inline-content">${inline(content)}</${tag}>`;
+    if (state.stopped) break;
+    try {
+      if (!(container instanceof Y.XmlElement) || container.nodeName !== 'blockContainer') throw new Unsupported();
+      const [content, children] = container.toArray() as Y.XmlElement[];
+      if (!content) continue;
+      const type = content.nodeName;
+      const attrs = content.getAttributes() as Record<string, unknown>;
+      const id = escapeHtml(String(container.getAttribute('id') ?? drawn));
+      number = type === 'numberedListItem' ? (number ? number + 1 : Number(attrs.start) || 1) : 0;
+      let body: string;
+      if (type === 'divider') body = '<hr>';
+      else if (type === 'codeBlock') body = `<pre><code class="bn-inline-content">${inline(content)}</code></pre>`;
+      else {
+        const tag = type === 'heading' ? `h${Math.min(6, Number(attrs.level) || 1)}` : TAGS[type];
+        if (!tag || (type === 'heading' && attrs.isToggleable)) throw new Unsupported();
+        body = `<${tag} class="bn-inline-content">${inline(content)}</${tag}>`;
+      }
+      const check = type === 'checkListItem' ? `<div><input type="checkbox" disabled${attrs.checked === true || attrs.checked === 'true' ? ' checked' : ''}></div>` : '';
+      const align = attrs.textAlignment && attrs.textAlignment !== 'left' ? ` data-text-alignment="${escapeHtml(String(attrs.textAlignment))}"` : '';
+      const level = type === 'heading' && attrs.level !== undefined ? ` data-level="${escapeHtml(String(attrs.level))}"` : '';
+      const nested = children ? blocks(children, state) : '';
+      out +=
+        `<div class="bn-block-outer" data-id="${id}"><div class="bn-block" data-id="${id}">` +
+        `<div class="bn-block-content" data-content-type="${escapeHtml(type)}"${level}${number ? ` data-index="${number}"` : ''}${align}>${check}${body}</div>` +
+        (nested ? `<div class="bn-block-group">${nested}</div>` : '') +
+        `</div></div>`;
+      drawn++;
+    } catch (e) {
+      if (!(e instanceof Unsupported)) throw e;
+      state.stopped = true;
     }
-    const check = type === 'checkListItem' ? `<div><input type="checkbox" disabled${attrs.checked === true || attrs.checked === 'true' ? ' checked' : ''}></div>` : '';
-    const align = attrs.textAlignment && attrs.textAlignment !== 'left' ? ` data-text-alignment="${escapeHtml(String(attrs.textAlignment))}"` : '';
-    const level = type === 'heading' && attrs.level !== undefined ? ` data-level="${escapeHtml(String(attrs.level))}"` : '';
-    const nested = children ? blocks(children) : '';
-    out +=
-      `<div class="bn-block-outer" data-id="${id}"><div class="bn-block" data-id="${id}">` +
-      `<div class="bn-block-content" data-content-type="${escapeHtml(type)}"${level}${number ? ` data-index="${number}"` : ''}${align}>${check}${body}</div>` +
-      (nested ? `<div class="bn-block-group">${nested}</div>` : '') +
-      `</div></div>`;
   }
   return out;
 }
 
-/** The page as the reader would draw it, or null when the reader would leave some of it out or simplify it. */
+/** The page as the reader draws it; null for a page with nothing of its own (a link to another page shows that one). */
 export function drawForReader(snapshot: Uint8Array): Drawn | null {
   const doc = new Y.Doc();
   try {
     Y.applyUpdate(doc, snapshot);
-    if (doc.getMap('layouts').size) return null; // blocks side by side
     const meta = doc.getMap<string>('meta');
     const fragment = doc.getXmlFragment('document-store');
     const root = fragment.get(0);
-    return {
+    const page = {
       title: String(meta.get('title') ?? ''),
       icon: String(meta.get('icon') ?? ''),
       article: meta.get('layout') === 'article',
       // counted as the reader counts
       words: fragment.toString().replace(/<[^>]+>/g, ' ').trim().split(/\s+/).filter(Boolean).length,
-      html: root instanceof Y.XmlElement ? blocks(root) : '',
+      html: root instanceof Y.XmlElement ? blocks(root, { stopped: false }) : '',
     };
-  } catch (e) {
-    if (e instanceof Unsupported) return null;
-    throw e;
+    return page.html || page.title ? page : null;
   } finally {
     doc.destroy();
   }
@@ -173,7 +175,7 @@ function markup(page: Drawn, projectName: string, updatedAt: number, styleJson: 
   );
 }
 
-/** What goes before the app's root for this page: nothing unless the person may read it and the reader would show it all. */
+/** What goes before the app's root for this page: nothing unless the person may read it. */
 async function firstView(req: Request, env: Env, ctx: ExecutionContext, user: User, wid: string, pid: string): Promise<string> {
   try {
     const access = await requirePage(req, env, user, pid, 'viewer');

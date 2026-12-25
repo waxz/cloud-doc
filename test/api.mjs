@@ -305,6 +305,31 @@ await carol.expect(404, 'GET', `/api/pages/${gPage.id}`);
   assert.equal(open.cc, 'private, no-store', 'kept by no cache');
   assert.ok(open.csp.includes("script-src 'self'"), "under the app's content security policy");
   assert.ok((await first(alice, ws.id, sOther.id)).text.includes(`Secret text ${run}`));
+  // drawn as the reader draws it: a code block too, and up to the first block it can't show (an image)
+  const mixed = await alice.ok('POST', `/api/projects/${general.id}/pages`, {});
+  const live = await alice.connect(mixed.id);
+  live.doc.transact(() => {
+    const group = new Y.XmlElement('blockGroup');
+    live.doc.getXmlFragment('document-store').push([group]);
+    for (const [i, type, words] of [[1, 'codeBlock', `code ${run}`], [2, 'paragraph', `before ${run}`], [3, 'image', ''], [4, 'paragraph', `after ${run}`]]) {
+      const block = new Y.XmlElement('blockContainer');
+      group.push([block]);
+      block.setAttribute('id', `m${i}`);
+      const content = new Y.XmlElement(type);
+      block.push([content]);
+      if (words) {
+        const text = new Y.XmlText();
+        content.push([text]);
+        text.insert(0, words);
+      }
+    }
+  });
+  await sleep(1500);
+  live.close();
+  await sleep(1000);
+  const drawnMixed = (await first(bob, ws.id, mixed.id)).text;
+  assert.ok(drawnMixed.includes(`code ${run}`) && drawnMixed.includes(`before ${run}`), 'a code block is drawn as the reader draws it');
+  assert.ok(!drawnMixed.includes(`after ${run}`), 'and nothing past a block the reader stops at');
   for (const [who, wid, pid, why] of [
     [bob, ws.id, sOther.id, 'a private project'],
     [carol, ws.id, gPage.id, 'a workspace they are not in'],
