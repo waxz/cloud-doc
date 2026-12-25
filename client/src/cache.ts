@@ -11,6 +11,20 @@ export interface CachedPage {
 const DB_NAME = 'cloud-doc-cache';
 const STORE_NAME = 'pages';
 const MAX_CACHED_PAGES = 120;
+/** The ids of the pages kept here, newest last, where the boot script (client/boot.js) can read them at once: for a
+ * page not among them it fetches the content straight away instead of first asking IndexedDB, whose answer can wait
+ * behind the app's code. Only a hint: a page missing from either side is fetched, as without it. */
+const INDEX_KEY = 'cloud-doc-cached-ids';
+
+function noteCached(id: string): void {
+  try {
+    const ids = (JSON.parse(localStorage.getItem(INDEX_KEY) ?? '[]') as unknown[]).filter((x) => typeof x === 'string' && x !== id);
+    ids.push(id);
+    localStorage.setItem(INDEX_KEY, JSON.stringify(ids.slice(-MAX_CACHED_PAGES)));
+  } catch {
+    /* without the hint the boot script asks IndexedDB */
+  }
+}
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 
@@ -74,7 +88,10 @@ export async function writeCachedPage(
         };
         store.put(next);
       };
-      tx.oncomplete = () => resolve();
+      tx.oncomplete = () => {
+        if (patch.snapshot?.byteLength) noteCached(id);
+        resolve();
+      };
       tx.onerror = () => resolve();
     } catch {
       resolve();
@@ -102,6 +119,11 @@ export async function writeCachedPage(
 
 /** Clears all cached page snapshots and metadata (e.g., on sign-out or account switch). */
 export async function clearCachedPages(): Promise<void> {
+  try {
+    localStorage.removeItem(INDEX_KEY);
+  } catch {
+    /* nothing kept */
+  }
   const db = await openCacheDb();
   if (!db) return;
   await new Promise<void>((resolve) => {

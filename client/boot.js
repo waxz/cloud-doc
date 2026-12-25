@@ -95,6 +95,15 @@
   var fetchSnapshot = function () {
     get('/api/pages/' + id + '/snapshot');
   };
+  // cache.ts lists the pages it keeps: one not listed is fetched now, without waiting for IndexedDB to answer.
+  var listed = false;
+  try {
+    var ids = JSON.parse(localStorage.getItem('cloud-doc-cached-ids') || '[]');
+    for (var i = 0; i < ids.length; i++) if (ids[i] === id) listed = true;
+  } catch (e) {
+    /* asked below */
+  }
+  if (!listed) return fetchSnapshot();
   try {
     var open = indexedDB.open('cloud-doc-cache', 1);
     open.onupgradeneeded = function () {

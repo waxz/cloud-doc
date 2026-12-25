@@ -8,8 +8,11 @@ export function syncVisualViewport(): () => void {
   if (typeof window === 'undefined') return () => {};
   const root = document.documentElement;
   let maxHeight = (window.visualViewport?.height ?? window.innerHeight) * (window.visualViewport?.scale ?? 1);
-  let lastWidth = root.clientWidth;
+  let lastWidth = 0;
 
+  const set = (name: string, value: string) => {
+    if (root.style.getPropertyValue(name) !== value) root.style.setProperty(name, value);
+  };
   const update = () => {
     const vv = window.visualViewport;
     const width = root.clientWidth;
@@ -21,23 +24,27 @@ export function syncVisualViewport(): () => void {
     maxHeight = Math.max(maxHeight, height);
     root.toggleAttribute('data-keyboard-open', maxHeight - height > 140);
     if (vv) {
-      root.style.setProperty('--bn-vv-top', `${vv.offsetTop}px`);
-      root.style.setProperty('--bn-vv-left', `${vv.offsetLeft}px`);
-      root.style.setProperty('--bn-vv-width', `${vv.width}px`);
-      root.style.setProperty('--bn-vv-height', `${vv.height}px`);
-      root.style.setProperty('--bn-vv-scale', `${vv.scale}`);
+      // only what changed: setting a variable on <html> makes the browser restyle the whole page
+      set('--bn-vv-top', `${vv.offsetTop}px`);
+      set('--bn-vv-left', `${vv.offsetLeft}px`);
+      set('--bn-vv-width', `${vv.width}px`);
+      set('--bn-vv-height', `${vv.height}px`);
+      set('--bn-vv-scale', `${vv.scale}`);
     }
     if (window.matchMedia('(max-width: 48em)').matches && (window.scrollY !== 0 || window.scrollX !== 0)) {
       window.scrollTo(0, 0);
     }
   };
 
-  update();
+  // At the next frame, not now: reading the page's width while the app is still being put on screen makes the browser
+  // lay the page out an extra time.
+  const first = requestAnimationFrame(update);
   const vv = window.visualViewport;
   vv?.addEventListener('resize', update);
   vv?.addEventListener('scroll', update);
   window.addEventListener('resize', update);
   return () => {
+    cancelAnimationFrame(first);
     vv?.removeEventListener('resize', update);
     vv?.removeEventListener('scroll', update);
     window.removeEventListener('resize', update);
