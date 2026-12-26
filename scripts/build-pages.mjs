@@ -47,7 +47,8 @@ writeFileSync(
   JSON.stringify(
     {
       version: 1,
-      include: ['/api/*', '/parties/*', '/mcp'],
+      // /w/*: a page's address opens with the page's text (worker/first-view.ts)
+      include: ['/api/*', '/parties/*', '/mcp', '/w/*'],
       exclude: [],
     },
     null,

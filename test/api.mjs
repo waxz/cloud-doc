@@ -381,7 +381,18 @@ await carol.expect(404, 'GET', `/api/pages/${gPage.id}`);
     const r = await first(who, wid, pid);
     assert.equal(r.status, 200, `${why}: the app all the same`);
     assert.ok(!r.text.includes('id="first-view"') && !r.text.includes(`text ${run}`), `${why}: no text in the first answer`);
+    // what Pages asks the Worker for (worker/pages-entry.ts): nothing either
+    const alone = await fetch(`${BASE}/w/${wid}/p/${pid}`, { headers: { cookie: who.cookieHeader ?? '', 'x-cloud-doc-first-view': '1' } }).then((x) => x.text());
+    assert.ok(!alone.includes('id="first-view"') && !alone.includes(`text ${run}`), `${why}: no text asked for alone`);
   }
+}
+{
+  // Pages asks the Worker for the page's view alone, to put into its own copy of the app
+  const r = await fetch(`${BASE}/w/${ws.id}/p/${gPage.id}`, { headers: { cookie: bob.cookieHeader, 'x-cloud-doc-first-view': '1' } });
+  const view = await r.text();
+  assert.equal(r.headers.get('x-cloud-doc-first-view'), '1', 'the view alone, marked as such');
+  assert.equal(r.headers.get('cache-control'), 'private, no-store', 'kept by no cache');
+  assert.ok(view.startsWith('<div id="first-view"') && view.includes(`Open text ${run}`) && !view.includes('<html'), 'the page drawn, without the app around it');
 }
 await alice.ok('PUT', `/api/projects/${secret.id}/members/${(await bob.ok('GET', '/api/me')).user.id}`, { role: 'viewer' });
 assert.equal((await bob.ok('GET', `/api/pages/${sPage.id}`)).role, 'viewer');

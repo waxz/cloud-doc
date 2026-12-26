@@ -88,6 +88,9 @@ export async function revokeOtherAccess(req: Request, env: Env, userId: string):
 }
 
 /** The stored id of the session this request carries, if it carries one. */
+/** Whether the request carries a session cookie, valid or not (worker/pages-entry.ts: whether to ask the Worker). */
+export const hasSession = (req: Request) => !!getCookie(req, SESSION_COOKIE);
+
 export async function sessionHash(req: Request): Promise<string | null> {
   const token = bearerToken(req) ?? getCookie(req, SESSION_COOKIE);
   return token ? sha256Hex(token) : null;

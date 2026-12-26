@@ -4,7 +4,7 @@
 // styles lay it out the same. The app removes it once its reader shows the page (client/src/firstView.ts); where the
 // reader then leaves the page to the editor, so does this, as before. Anything that goes wrong gets the plain app.
 import { requirePage } from './access.js';
-import type { User } from './auth.js';
+import { hasSession, type User } from './auth.js';
 import type { Env } from './env.js';
 import { logError } from './errors.js';
 import { drawForReader, markup, type Drawn } from './first-view-draw.js';
@@ -46,14 +46,45 @@ async function firstView(req: Request, env: Env, ctx: ExecutionContext, user: Us
   }
 }
 
+const PAGE_PATH = /^\/w\/([\w-]+)\/p\/([\w-]+)\/?$/;
+/** Asks the Worker for the page's view alone, which Pages (worker/pages-entry.ts) puts into its own copy of the app. */
+const FRAGMENT_HEADER = 'x-cloud-doc-first-view';
+
 /**
  * The app's page for a page's address (`/w/:wid/p/:pid`), with the page's text in it for someone signed in.
  * Anything else, and STATIC_PAGES off, is the app's page as it is.
  */
 export async function pageAddress(req: Request, env: Env, ctx: ExecutionContext, user: User | null, path: string): Promise<Response> {
-  const shell = () => env.ASSETS.fetch(new Request(new URL('/', req.url), { method: req.method, headers: req.headers }));
-  const m = /^\/w\/([\w-]+)\/p\/([\w-]+)\/?$/.exec(path);
-  if (env.STATIC_PAGES !== '1' || !user || !m || req.method !== 'GET') return shell();
+  const m = PAGE_PATH.exec(path);
+  if (env.STATIC_PAGES !== '1' || !user || !m || req.method !== 'GET') return plainApp(req, env);
+  const view = () => firstView(req, env, ctx, user, m[1]!, m[2]!);
+  if (req.headers.get(FRAGMENT_HEADER) === '1') {
+    return new Response(await view(), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'private, no-store', [FRAGMENT_HEADER]: '1' } });
+  }
+  return appWithView(req, env, ctx, view);
+}
+
+/**
+ * The same on Cloudflare Pages, whose files are its own build's: its own copy of the app's page, with the view the
+ * Worker behind `worker` draws (asked for alone: the Worker's copy of the app may be another build's). Signed out, the
+ * app's page as it is; a Worker that doesn't draw views (STATIC_PAGES off, or older) leaves it without one.
+ */
+export function pageAddressVia(req: Request, env: Env, ctx: ExecutionContext, worker: Fetcher): Promise<Response> {
+  if (!PAGE_PATH.test(new URL(req.url).pathname) || req.method !== 'GET' || !hasSession(req)) return env.ASSETS.fetch(req);
+  return appWithView(req, env, ctx, async () => {
+    const headers = new Headers(req.headers);
+    headers.set(FRAGMENT_HEADER, '1');
+    const res = await worker.fetch(new Request(req.url, { headers }));
+    if (res.ok && res.headers.get(FRAGMENT_HEADER) === '1') return res.text();
+    await res.body?.cancel();
+    return '';
+  });
+}
+
+const plainApp = (req: Request, env: Env) => env.ASSETS.fetch(new Request(new URL('/', req.url), { method: req.method, headers: req.headers }));
+
+/** The app's page with `view` (once drawn: the head goes at once) before its root; without, if `view` is empty. */
+async function appWithView(req: Request, env: Env, ctx: ExecutionContext, view: () => Promise<string>): Promise<Response> {
   // the app's page for this address (page-shell.html: it paints without waiting for the stylesheets; see pageShell in
   // vite.config.ts), never a "not modified": what follows the head differs from one visit to the next
   let app = await env.ASSETS.fetch(new Request(new URL('/page-shell', req.url)));
@@ -62,12 +93,12 @@ export async function pageAddress(req: Request, env: Env, ctx: ExecutionContext,
   const version = /<style id="critical-css" data-version="(\w+)">/.exec(html)?.[1];
   if (!html || (version && getCookie(req, STYLES_COOKIE) === version)) {
     app = await env.ASSETS.fetch(new Request(new URL('/', req.url)));
-    if (!app.ok) return shell();
+    if (!app.ok) return plainApp(req, env);
     html = await app.text();
   }
   const at = html.indexOf('<div id="root">');
   const boot = /<script src="(\/assets\/boot-[\w-]+\.js)"><\/script>/.exec(html)?.[1];
-  if (at < 0 || !boot) return shell();
+  if (at < 0 || !boot) return plainApp(req, env);
   const headers = new Headers(app.headers);
   // it holds the page's text: for this person only, asked for again every time
   headers.set('cache-control', 'private, no-store');
@@ -79,9 +110,9 @@ export async function pageAddress(req: Request, env: Env, ctx: ExecutionContext,
   void writer.write(encoder.encode(html.slice(0, at)));
   ctx.waitUntil(
     (async () => {
-      const view = await firstView(req, env, ctx, user, m[1]!, m[2]!);
+      const drawn = await view().catch(() => '');
       // boot.js, run again after the view, fits it to this browser's settings (theme, reading font, sidebar width)
-      await writer.write(encoder.encode((view ? `${view}<script src="${boot}"></script>` : '') + html.slice(at)));
+      await writer.write(encoder.encode((drawn ? `${drawn}<script src="${boot}"></script>` : '') + html.slice(at)));
       await writer.close();
     })().catch(() => writer.abort())
   );
