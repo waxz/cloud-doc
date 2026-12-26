@@ -23,7 +23,8 @@ restoreTheme();
 startPageEarly();
 retireFirstView();
 
-const UI_FONT = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+// 'Inter Fallback': see styles.css
+const UI_FONT = "'Inter', 'Inter Fallback', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
 
 // Signature Electric Indigo accent ramp (crisp studio feel in both light and dark modes).
 const studioIndigo: MantineColorsTuple = [
