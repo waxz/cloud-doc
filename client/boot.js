@@ -50,6 +50,16 @@
     return;
   }
   var root = document.documentElement;
+  // On a page's address the stylesheets come as preloads (`data-late`: see pageShell in vite.config.ts), so they don't
+  // hold up the first paint, which has the styles it needs inline: each is applied as soon as it arrives.
+  document.addEventListener(
+    'load',
+    function (e) {
+      var link = e.target;
+      if (link && link.tagName === 'LINK' && link.rel === 'preload' && link.hasAttribute('data-late')) link.rel = 'stylesheet';
+    },
+    true
+  );
   try {
     var theme = localStorage.getItem('cloud-doc-theme') || localStorage.getItem('mantine-color-scheme-value') || 'auto';
     if (theme === 'paper' || theme === 'newsletter' || theme === 'hacker') root.setAttribute('data-theme', theme);

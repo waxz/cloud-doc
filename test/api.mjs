@@ -304,6 +304,12 @@ await carol.expect(404, 'GET', `/api/pages/${gPage.id}`);
   assert.ok(open.text.includes('<div id="root">'), 'along with the app');
   assert.equal(open.cc, 'private, no-store', 'kept by no cache');
   assert.ok(open.csp.includes("script-src 'self'"), "under the app's content security policy");
+  // the styles the first paint needs come inline, the stylesheets as preloads; a browser that has them gets neither
+  const styles = /<style id="critical-css" data-version="(\w+)">/.exec(open.text);
+  assert.ok(styles && open.text.indexOf(styles[0]) < open.text.indexOf('id="first-view"'), 'the first paint has its styles inline, ahead of the page');
+  assert.ok(/<link rel="preload" as="style" crossorigin href="\/assets\/index-[\w-]+\.css" data-late>/.test(open.text) && !/rel="stylesheet"/.test(open.text), 'the stylesheets come as preloads');
+  const again = await fetch(`${BASE}/w/${ws.id}/p/${gPage.id}`, { headers: { cookie: `${bob.cookieHeader}; cloud-doc-css=${styles[1]}` } }).then((r) => r.text());
+  assert.ok(!again.includes('critical-css') && /<link rel="stylesheet" crossorigin href="\/assets\/index-[\w-]+\.css">/.test(again) && again.includes(`Open text ${run}`), 'a browser that has the stylesheets gets them as they are, and the page');
   assert.ok((await first(alice, ws.id, sOther.id)).text.includes(`Secret text ${run}`));
   // drawn as the reader draws it: code blocks, images and tables too, and up to the first block it can't show
   const mixed = await alice.ok('POST', `/api/projects/${general.id}/pages`, {});

@@ -1,6 +1,8 @@
 import react from '@vitejs/plugin-react';
+import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { defineConfig, type Plugin, type Rollup } from 'vite';
+import { criticalCss } from './scripts/critical-css.js';
 
 type OutputChunk = Rollup.OutputChunk;
 
@@ -53,6 +55,44 @@ function bootScript(): Plugin {
 }
 
 /**
+ * page-shell.html: index.html for a page's address (worker/first-view.ts sends it there), which paints without waiting
+ * for the stylesheets: it carries the styles the first paint needs inline (scripts/critical-css.ts) and fetches the
+ * stylesheets as preloads instead (`data-late`), applied as each arrives (boot.js) and in any case before the app shows
+ * anything (main.tsx). A browser that has had these stylesheets, and so keeps them, gets index.html as it is instead:
+ * the stylesheets from its cache, without the inline copy.
+ */
+function pageShell(): Plugin {
+  return {
+    name: 'cloud-doc-page-shell',
+    apply: 'build',
+    enforce: 'post',
+    generateBundle(_options, bundle) {
+      const html = bundle['index.html'];
+      if (html?.type !== 'asset') return this.error('page shell: no index.html');
+      const page = String(html.source);
+      const LINK = /<link rel="stylesheet" crossorigin href="\/([^"]+\.css)">/g;
+      const sheets = [...page.matchAll(LINK)].map((m) => {
+        const asset = bundle[m[1]!];
+        if (asset?.type !== 'asset') this.error(`page shell: no ${m[1]}`);
+        return String((asset as Rollup.OutputAsset).source);
+      });
+      if (!sheets.length) this.error('page shell: no stylesheets in index.html');
+      const css = criticalCss(page, sheets.join('\n'));
+      // names these stylesheets: a browser that has them (the cookie lateStyles.ts sets) gets index.html instead
+      const version = createHash('sha256').update([...page.matchAll(LINK)].map((m) => m[1]).join(',')).digest('hex').slice(0, 12);
+      let first = true;
+      const source = page.replace(LINK, (_all, file: string) => {
+        const link = `<link rel="preload" as="style" crossorigin href="/${file}" data-late>`;
+        if (!first) return link;
+        first = false;
+        return `<style id="critical-css" data-version="${version}">${css.replace(/<\//g, '<\\/')}</style>\n    ${link}`;
+      });
+      this.emitFile({ type: 'asset', fileName: 'page-shell.html', source });
+    },
+  };
+}
+
+/**
  * Mantine's styles in pieces: each Mantine component's module imports its own stylesheet, so a component's CSS travels
  * with the code that uses it (the first screen's in the first stylesheet, a dialog's when the dialog's code loads)
  * instead of all 300 kB up front. main.tsx imports `virtual:mantine-styles`, the shared base.
@@ -89,7 +129,7 @@ function mantineStylesPerComponent(): Plugin {
 
 export default defineConfig({
   root: 'client',
-  plugins: [react(), bootScript(), mantineStylesPerComponent()],
+  plugins: [react(), bootScript(), pageShell(), mantineStylesPerComponent()],
   worker: { format: 'es' },
   // BlockNote is ~400 kB gzipped; translations load separately on demand.
   // `target`: syntax is written down to what Safari 15 can read (iPhones that stopped at iOS 15 or 16 still open the app).

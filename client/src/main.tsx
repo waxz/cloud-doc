@@ -12,6 +12,7 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { startPageEarly } from './early';
 import { retireFirstView } from './firstView';
+import { lateStyles } from './lateStyles';
 import { watchBrowserErrors } from './errorLog';
 import { restoreTheme } from './themes';
 import { syncVisualViewport } from './viewport';
@@ -82,8 +83,10 @@ const theme = createTheme({
 });
 
 // No StrictMode: its double mount would tear down the live sync connection.
-createRoot(document.getElementById('root')!).render(
-  <MantineProvider defaultColorScheme="auto" theme={theme}>
-    <App />
-  </MantineProvider>
+void lateStyles().then(() =>
+  createRoot(document.getElementById('root')!).render(
+    <MantineProvider defaultColorScheme="auto" theme={theme}>
+      <App />
+    </MantineProvider>
+  )
 );

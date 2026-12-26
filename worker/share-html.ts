@@ -2,6 +2,7 @@
 // decided on every request by the same code the app's own calls use; only the drawn body of a page is kept, per version
 // of the page. Whatever can't be drawn faithfully here is left to the app, which is what `/s/…` served before.
 import * as Y from 'yjs';
+import { escapeHtml } from './escape-html.js';
 import { requirePage, SHARE_COOKIE } from './access.js';
 import type { Env } from './env.js';
 import { sessionHash } from './auth.js';
@@ -16,8 +17,6 @@ const VERSION = 1;
 class Unsupported extends Error {}
 
 type Delta = { insert: unknown; attributes?: Record<string, unknown> }[];
-
-export const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 function inline(node: Y.XmlElement): string {
   return node
