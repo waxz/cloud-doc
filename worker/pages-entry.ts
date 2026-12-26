@@ -11,10 +11,24 @@ function isWorkerRoute(pathname: string): boolean {
 }
 
 /**
+ * A share link: the Worker's ready-made page for it, which is self-contained (share-html.ts, under its own
+ * `default-src 'none'` policy); where the Worker would answer with the app, this build's app instead, since the
+ * Worker's copy of it may be another build's.
+ */
+async function shareLink(req: Request, env: Env, worker: Fetcher): Promise<Response> {
+  const res = await worker.fetch(req);
+  const html = res.headers.get('content-type')?.startsWith('text/html');
+  if (!html || res.headers.get('content-security-policy')?.startsWith("default-src 'none'")) return res;
+  await res.body?.cancel();
+  return env.ASSETS.fetch(req);
+}
+
+/**
  * Cloudflare Pages Advanced Mode (`_worker.js`) entry script.
  *
  * Routes `/api/*`, `/parties/*`, and `/mcp` to the application Worker handler, answers a page's address (`/w/*`)
- * with this build's app and the page's text from the Worker, and delegates all other requests to `env.ASSETS`
+ * with this build's app and the page's text from the Worker, and a share link (`/s/*`) with the Worker's ready-made
+ * page, and delegates all other requests to `env.ASSETS`
  * (static files and SPA fallback).
  *
  * Cloudflare Pages projects cannot host Durable Object classes directly, so
@@ -26,6 +40,7 @@ export default {
     const { pathname } = new URL(req.url);
     // A page's address: this build's copy of the app's page, with the page's text the Worker draws (see first-view.ts)
     if (pathname.startsWith('/w/') && env.WORKER && env.ASSETS) return pageAddressVia(req, env, ctx, env.WORKER);
+    if (pathname.startsWith('/s/') && env.WORKER && env.ASSETS) return shareLink(req, env, env.WORKER);
     if (isWorkerRoute(pathname)) {
       if (env.WORKER) {
         return env.WORKER.fetch(req);
