@@ -1,10 +1,11 @@
-import { Alert, Button, Divider, Group, Loader, Paper, Stack, Text, Title, useComputedColorScheme } from '@mantine/core';
-import { IconCloudOff, IconFileText, IconFolderPlus } from '@tabler/icons-react';
+import { Alert, Button, Divider, Group, Paper, Stack, Text, Title, useComputedColorScheme } from '@mantine/core';
+import { IconCloudOff, IconFolderPlus } from '@tabler/icons-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, api, type Me } from './api';
 import { AuthScreen, Loading, SharedView, WorkspaceForm } from './lazy';
 import { href, navigate, useRoute } from './route';
 import { Shell } from './Shell';
+import { BootMark } from './Skeleton';
 import { errorText, getBrowserDefaultWorkspace } from './util';
 
 export function App() {
@@ -190,15 +191,10 @@ export function App() {
 function BootScreen() {
   return (
     <div className="boot-screen" role="status" aria-label="Loading Cloud Doc">
-      <Stack align="center" gap="sm">
-        <div className="brand-mark">
-          <IconFileText size={22} stroke={1.7} />
-        </div>
-        <Group gap="xs">
-          <Loader size="xs" />
-          <Text size="sm" c="dimmed">Loading Cloud Doc…</Text>
-        </Group>
-      </Stack>
+      <div className="boot-stack">
+        <BootMark />
+        <div className="boot-text">Loading Cloud Doc…</div>
+      </div>
     </div>
   );
 }

@@ -21,7 +21,7 @@ import {
   useCreateBlockNote,
   useUIMode,
 } from '@blocknote/react';
-import { ActionIcon, Alert, Avatar, Button, Checkbox, Group, Loader, Menu, Modal, Popover, SegmentedControl, Slider, Stack, Switch, Text, Textarea, TextInput, Tooltip, UnstyledButton } from '@mantine/core';
+import { ActionIcon, Alert, Avatar, Button, Checkbox, Group, Menu, Modal, Popover, SegmentedControl, Slider, Stack, Switch, Text, Textarea, TextInput, Tooltip, UnstyledButton } from '@mantine/core';
 import { EmojiGrid } from './EmojiPicker';
 import { blocksToMarkdown, RichText } from './richText';
 import {
@@ -64,6 +64,7 @@ import YProvider from 'y-partyserver/provider';
 import { Awareness } from 'y-protocols/awareness';
 import * as Y from 'yjs';
 import { api, TAB_ID, type Comment, type WorkspaceStyle } from './api';
+import { PageSkeleton } from './Skeleton';
 import { readCachedPage, writeCachedPage } from './cache';
 import { announcePageReady } from './pageReady';
 import { defaultReadingSettings, loadReadingSettings, READING_SETTINGS_KEY, type ReadingSettings } from './readingSettings';
@@ -2374,9 +2375,8 @@ export function PageEditor({ workspaceId, workspaceStyle, workspaceArticles, pag
       } as React.CSSProperties : undefined}
     >
       {!synced && !cacheReady && (
-        <div className="page-loading" role="status">
-          <Loader size="md" />
-          <Text size="sm" c="dimmed">{slow ? 'Still connecting… check your network' : 'Loading page…'}</Text>
+        <div className="page-loading">
+          <PageSkeleton label="Loading page…" note={slow ? 'Still connecting… check your network' : undefined} />
         </div>
       )}
       {workspaceStyle?.banner && workspaceStyle.banner !== 'none' && (

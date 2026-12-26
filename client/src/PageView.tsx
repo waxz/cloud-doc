@@ -1,9 +1,10 @@
-import { ActionIcon, Breadcrumbs, Button, CloseButton, Drawer, Group, Loader, Menu, Text, Tooltip } from '@mantine/core';
+import { ActionIcon, Breadcrumbs, Button, CloseButton, Drawer, Group, Menu, Text, Tooltip } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { IconArrowsHorizontal, IconArrowsMinimize, IconDots, IconEye, IconEyeOff, IconFolder, IconHistory, IconHome, IconListDetails, IconHighlight, IconMessages, IconPaperclip, IconShare, IconStar, IconStarFilled, IconCheck,
 } from '@tabler/icons-react';
 import { useCallback, useEffect, useState, useRef, useMemo } from 'react';
 import { api, ApiError, atLeast, type FileInfo, type PageInfo, type User, type WorkspaceStyle } from './api';
+import { PageSkeleton } from './Skeleton';
 import { isHtmlComment } from './blocks';
 import { readCachedPage, writeCachedPage } from './cache';
 import { takeEarlyPage } from './early';
@@ -304,7 +305,7 @@ export function PageView({ workspaceId, workspaceName, workspaceHref, workspaceS
       </div>
     );
   }
-  if (!info) return <div className="page-loading page-loading-static" role="status"><Loader size="md" /></div>;
+  if (!info) return <PageSkeleton />;
   const crumbs = info.path.map((p) => (p.id === pageId ? { ...p, title } : p));
   const shown = phone ? crumbs.slice(-1) : crumbs;
   const toggle = (p: Panel) => {

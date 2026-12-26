@@ -1,5 +1,6 @@
 import { Component, lazy, type ReactNode, Suspense, useRef } from 'react';
-import { Button, Loader, Stack, Text } from '@mantine/core';
+import { Button, Stack, Text } from '@mantine/core';
+import { PageSkeleton } from './Skeleton';
 
 import { loadPageView } from './pageCode';
 import { announcePageReady } from './pageReady';
@@ -56,17 +57,12 @@ class LoadErrorBoundary extends Component<{ children: ReactNode }, { error: Erro
   }
 }
 
-/** A centred spinner while a lazy screen's code arrives (and a clear message if it never does). */
+/** The page's shape, shimmering, while a lazy screen's code arrives (and a clear message if it never does). */
 export function Loading({ children, label = 'Opening page…' }: { children: ReactNode; label?: string }) {
   return (
     <LoadErrorBoundary>
       <Suspense
-        fallback={
-          <div className="page-loading page-loading-static" role="status">
-            <Loader size="sm" />
-            <Text size="sm" c="dimmed">{label}</Text>
-          </div>
-        }
+        fallback={<PageSkeleton label={label} />}
       >
         {children}
       </Suspense>

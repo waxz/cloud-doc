@@ -3,6 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNod
 import { editorShown, onPageReady } from './pageReady';
 import type { ReaderProps } from './PageReader';
 import { loadPreview } from './previewCode';
+import { PageSkeleton } from './Skeleton';
 import { replay, type Intent } from './readerIntent';
 import { hasPendingFind, isNewPageForEdit } from './util';
 
@@ -76,7 +77,7 @@ export function PageOpening({ className, direct, children, ...reader }: Omit<Rea
     <div className="page-opening">
       {full ? children : null}
       {covering && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<div className={`page-reader page-layout ${className}`}><div className="page-main"><PageSkeleton /></div></div>}>
           <div className={`${full ? 'page-preview' : 'page-reader'} page-layout ${className}`} aria-hidden={full || undefined}>
             <PageReader {...reader} dark={dark} interactive={!full} onNeedEditor={needEditor} />
           </div>

@@ -598,6 +598,55 @@ button.page-icon:hover { background: var(--hover); }
   min-height: 100dvh; display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; padding: 24px 16px;
   background: radial-gradient(ellipse 90% 55% at 50% -10%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 70%), var(--side);
 }
+/* While the app loads: the document mark writes its lines, a ring ripples out of it, and the words shimmer.
+   (index.html and BootScreen in App.tsx; CSS only, so it runs before any script.) */
+.boot-stack { display: flex; flex-direction: column; align-items: center; gap: 14px; }
+.boot-mark { position: relative; animation: boot-float 2.4s ease-in-out infinite; }
+.boot-mark::after {
+  content: ''; position: absolute; inset: -1px; border-radius: 12px; pointer-events: none;
+  border: 1.5px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  animation: boot-ring 2.4s cubic-bezier(.2, .6, .3, 1) infinite;
+}
+.boot-line { stroke-dasharray: 1; stroke-dashoffset: 1; animation: boot-write 2.4s ease-in-out infinite; }
+.boot-line:nth-of-type(4) { animation-delay: .18s; }
+.boot-line:nth-of-type(5) { animation-delay: .36s; }
+.boot-text {
+  font-size: 14px; letter-spacing: .01em; color: var(--ink-muted);
+  background: linear-gradient(90deg, var(--ink-muted) 35%, var(--accent) 50%, var(--ink-muted) 65%) 0 0 / 300% 100%;
+  -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+  animation: cd-shimmer 2.4s linear infinite;
+}
+@keyframes boot-float { 50% { transform: translateY(-3px); } }
+@keyframes boot-ring { 0% { opacity: .9; transform: scale(1); } 70%, 100% { opacity: 0; transform: scale(1.5); } }
+@keyframes boot-write { 0% { stroke-dashoffset: 1; opacity: 1; } 35%, 72% { stroke-dashoffset: 0; opacity: 1; } 88%, 100% { stroke-dashoffset: 0; opacity: 0; } }
+@keyframes cd-shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
+
+/* While a page loads: its shape, shimmering in a wave (PageSkeleton in Skeleton.tsx). It fades in after a moment,
+   so a quick load never shows it. */
+.page-skeleton {
+  --sk-base: color-mix(in srgb, var(--ink) 7%, transparent);
+  --sk-shine: color-mix(in srgb, var(--accent) 18%, transparent);
+  width: 100%; max-width: 760px; margin: 0 auto; padding: 64px var(--page-pad-x) 0; box-sizing: border-box;
+  display: flex; flex-direction: column; gap: 13px; opacity: 0; animation: sk-in .35s ease-out .15s forwards;
+}
+.page-skeleton .sk {
+  height: 13px; border-radius: 7px; flex: none;
+  background: linear-gradient(90deg, var(--sk-base) 35%, var(--sk-shine) 50%, var(--sk-base) 65%) 0 0 / 300% 100%;
+  animation: cd-shimmer 1.8s ease-in-out infinite;
+}
+.page-skeleton .sk-title { height: 32px; width: 58%; border-radius: 9px; }
+.page-skeleton .sk-meta { height: 10px; width: 30%; margin-bottom: 22px; }
+.page-skeleton .sk-gap { height: 9px; }
+.page-skeleton-note { margin: 20px 0 0; font-size: 13px; color: var(--ink-muted); text-align: center; }
+.page-loading:has(> .page-skeleton) { justify-content: flex-start; }
+@keyframes sk-in { to { opacity: 1; } }
+@media (max-width: 48em) { .page-skeleton { padding-top: 40px; } }
+@media (prefers-reduced-motion: reduce) {
+  .boot-mark, .boot-mark::after, .boot-line, .boot-text, .page-skeleton, .page-skeleton .sk { animation: none; }
+  .boot-mark::after { opacity: 0; }
+  .boot-line { stroke-dashoffset: 0; }
+  .page-skeleton { opacity: 1; }
+}
 .workspace-landing { min-height: 100%; display: flex; flex-direction: column; }
 .workspace-landing-body {
   flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; justify-items: center; padding: 28px 24px 64px;

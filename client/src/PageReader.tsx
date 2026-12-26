@@ -7,6 +7,7 @@ import { IconDots, IconFolder, IconHome, IconShare } from '@tabler/icons-react';
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import * as Y from 'yjs';
 import { api, atLeast, type PageInfo } from './api';
+import { PageSkeleton } from './Skeleton';
 import { writeCachedPage } from './cache';
 import { CODE_LANGUAGES, codeColouring, highlightCode, resolveCodeLanguage } from './codeHighlight';
 import { takeEarlyPage } from './early';
@@ -434,7 +435,7 @@ export function PageReader({ pageId, updatedAt, dark, workspaceName, workspaceHr
     };
   }, [interactive, canComment]);
 
-  if (!page) return <div className="page-main"><div className="page-loading page-loading-static" role="status">Opening page…</div></div>;
+  if (!page) return <div className="page-main"><PageSkeleton /></div>;
 
   const settings = loadReadingSettings();
   const font = settings.fontFamily === 'auto' ? '' : ` is-font-${settings.fontFamily}`;

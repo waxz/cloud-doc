@@ -10,8 +10,8 @@
     <title>Cloud Doc</title>
   </head>
   <body>
-    <!-- Shown from the first paint until the app has run (which replaces it): the same as BootScreen in App.tsx. -->
-    <div id="root"><div class="boot-screen" role="status" aria-label="Loading Cloud Doc"><div style="display:flex;flex-direction:column;align-items:center;gap:12px"><div class="brand-mark"><svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3v4a1 1 0 0 0 1 1h4"/><path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2"/><path d="M9 9l1 0"/><path d="M9 13l6 0"/><path d="M9 17l6 0"/></svg></div><div style="font-size:var(--mantine-font-size-sm);color:var(--mantine-color-dimmed)">Loading Cloud Doc…</div></div></div></div>
+    <!-- Shown from the first paint until the app has run (which replaces it): the same as BootScreen in App.tsx (BootMark in Skeleton.tsx). -->
+    <div id="root"><div class="boot-screen" role="status" aria-label="Loading Cloud Doc"><div class="boot-stack"><div class="brand-mark boot-mark"><svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3v4a1 1 0 0 0 1 1h4"/><path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2"/><path class="boot-line" pathLength="1" d="M9 9l1 0"/><path class="boot-line" pathLength="1" d="M9 13l6 0"/><path class="boot-line" pathLength="1" d="M9 17l6 0"/></svg></div><div class="boot-text">Loading Cloud Doc…</div></div></div></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
