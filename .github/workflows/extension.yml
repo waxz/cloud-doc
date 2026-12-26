@@ -1,0 +1,74 @@
+# Builds the browser extension, checks that it loads, and uploads it as an artifact: download it from the run's
+# Summary page, unzip, and use "Load unpacked" on chrome://extensions (or upload the zip to the Chrome Web Store).
+name: Extension
+
+on:
+  push:
+    paths:
+      - 'extension/**'
+      - 'extension-src/**'
+      - 'client/src/**'
+      - 'scripts/build-extension.mjs'
+      - 'scripts/check-extension.cjs'
+      - 'vite.extension.config.ts'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/extension.yml'
+  pull_request:
+    paths:
+      - 'extension/**'
+      - 'extension-src/**'
+      - 'client/src/**'
+      - 'scripts/build-extension.mjs'
+      - 'scripts/check-extension.cjs'
+      - 'vite.extension.config.ts'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/extension.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: extension-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Build
+        run: npm run build:extension
+
+      - name: Check that it loads
+        run: |
+          npx playwright install --with-deps chromium
+          npm run check:extension
+
+      - name: Package
+        id: package
+        run: |
+          version=$(node -p "require('./extension/manifest.json').version")
+          name="cloud-doc-extension-${version}-${GITHUB_SHA::7}"
+          mkdir -p "dist-extension/$name"
+          cp -r extension/. "dist-extension/$name/"
+          rm -f "dist-extension/$name/README.md"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: dist-extension/${{ steps.package.outputs.name }}
+          if-no-files-found: error
+          retention-days: 30
