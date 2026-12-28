@@ -120,13 +120,15 @@ async function migrate(db: D1Database): Promise<void> {
   }
 }
 
-let ready: Promise<void> | undefined;
+let current = false;
 
-/** Resolves once the schema is current; runs the check once per isolate. */
-export function ensureSchema(db: D1Database): Promise<void> {
-  ready ??= migrate(db).catch((err) => {
-    ready = undefined; // try again on the next request
-    throw err;
-  });
-  return ready;
+/**
+ * Resolves once the schema is current; once it has been seen to be, this isolate doesn't ask again. Only that outcome is
+ * kept, never the check while it runs: a request that ends first takes its pending work with it, and every later request
+ * waiting on that would fail. Requests that arrive together each check, which `migrate` allows for.
+ */
+export async function ensureSchema(db: D1Database): Promise<void> {
+  if (current) return;
+  await migrate(db);
+  current = true;
 }
