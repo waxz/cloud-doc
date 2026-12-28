@@ -185,6 +185,7 @@ route('POST', '/api/workspaces/:w/projects', (r, e, u, [w]) => ws.createProject(
 route('GET', '/api/workspaces/:w/search', (r, e, u, [w], url) => pages.search(e, u, w!, url.searchParams.get('q') ?? '', url.searchParams.get('source') ?? 'all'));
 route('GET', '/api/workspaces/:w/graph', (r, e, u, [w]) => pages.graph(e, u, w!));
 route('GET', '/api/workspaces/:w/pdf-notes', (r, e, u, [w], url) => pages.listWorkspacePdfNotes(e, u, w!, url));
+route('GET', '/api/workspaces/:w/bookmarks/lookup', (r, e, u, [w], url) => pages.lookUpBookmark(e, u, w!, url));
 route('GET', '/api/workspaces/:w/clips', (r, e, u, [w], url) => pages.listWorkspaceClips(e, u, w!, url));
 route('DELETE', '/api/clips/:id', (r, e, u, [id]) => pages.deleteWebClip(r, e, u, id!));
 

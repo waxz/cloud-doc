@@ -2328,6 +2328,27 @@ console.log('✓ share links: ready-made pages for guests, escaped, permission-c
   assert.equal(bookmarked.data.inserted, true);
   assert.deepEqual(bookmarked.data.keywords, ['reading', 'ai']);
 
+  // the same address again, however it is written, isn't added twice
+  const save = (pageId, extra) => extCall('POST', `/api/pages/${pageId}/blocks/bookmark`, { url: 'http://example.com/bookmark-target/?utm_source=x#part', title: 'Another title', ...extra });
+  let again = await save(extPage.data.id, {});
+  assert.deepEqual([again.status, again.data.duplicate, again.data.updated, again.data.conflict], [200, true, false, false]);
+  again = await save(extPage.data.id, { keywords: 'ai, later', note: 'A different note' });
+  assert.deepEqual([again.data.updated, again.data.conflict], [true, true], 'new keywords are added; the note is a conflict');
+  assert.deepEqual([again.data.existing.note, again.data.existing.title, again.data.existing.keywords], ['Important reference', 'Example Bookmark', ['reading', 'ai', 'later']]);
+  again = await save(extPage.data.id, { note: 'A different note', replaceNote: true });
+  assert.deepEqual([again.data.updated, again.data.conflict, again.data.existing.note], [true, false, 'A different note']);
+  const info = await extCall('GET', `/api/pages/${extPage.data.id}`);
+  const wid = info.data.project.workspace_id;
+  const marked = async () => (await extCall('GET', `/api/workspaces/${wid}/clips?kind=bookmark`)).data.clips.filter((c) => c.url.includes('bookmark-target'));
+  assert.deepEqual((await marked()).map((c) => [c.note, c.keywords.join()]), [['A different note', 'reading,ai,later']], 'one entry, up to date');
+  // saved to another page of the workspace: still the one bookmark
+  const otherPage = await extCall('POST', `/api/projects/${info.data.project.id}/pages`, {});
+  again = await save(otherPage.data.id, {});
+  assert.deepEqual([again.data.duplicate, again.data.pageId], [true, extPage.data.id]);
+  const looked = await extCall('GET', `/api/workspaces/${wid}/bookmarks/lookup?url=${encodeURIComponent('https://EXAMPLE.com/bookmark-target')}`);
+  assert.equal(looked.data.bookmark.pageId, extPage.data.id);
+  assert.equal((await extCall('GET', `/api/workspaces/${wid}/bookmarks/lookup?url=${encodeURIComponent('https://example.com/bookmark-target?id=2')}`)).data.bookmark, null, 'a real parameter makes it another address');
+
   // Upload a normal unclipped .html file + post normal text/image notes -> verify neither leaks into Scraped HTML or pdf-notes?includeHtml=1
   const normalHtmlAttach = await extCall('POST', `/api/pages/${extPage.data.id}/files`, new TextEncoder().encode('<!doctype html><html><body>Regular attachment</body></html>'), {
     'content-type': 'text/html; charset=utf-8',
@@ -2366,6 +2387,11 @@ console.log('✓ share links: ready-made pages for guests, escaped, permission-c
   const clipsHtmlFiltered = await extCall('GET', `/api/workspaces/${ws.id}/clips?kind=html&keyword=research`);
   assert.equal(clipsHtmlFiltered.status, 200);
   assert.equal(clipsHtmlFiltered.data.clips.length, 1);
+
+  // two saves at once make one
+  const spare = await extCall('POST', `/api/projects/${info.data.project.id}/pages`, {});
+  const both = await Promise.all([1, 2].map(() => extCall('POST', `/api/pages/${spare.data.id}/blocks/bookmark`, { url: 'https://example.com/twice', title: 'Twice' })));
+  assert.deepEqual(both.map((r) => r.status).sort(), [200, 201]);
 
   const afterClipBody = await extCall('GET', `/api/pages/${extPage.data.id}/body`);
   assert.equal(afterClipBody.status, 200);

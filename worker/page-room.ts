@@ -1,4 +1,5 @@
 import { logError } from './errors.js';
+import { bookmarkKey, type SavedBookmark } from './bookmarks.js';
 import type { Connection, ConnectionContext } from 'partyserver';
 import { YServer } from 'y-partyserver';
 import * as Y from 'yjs';
@@ -843,14 +844,34 @@ export class PageRoom extends YServer<Env> {
         await this.persist(true, { skipClipSync: true });
         return json({ inserted: true, url, name, sourceUrl, keywords }, 201);
       }
-      if (request.method === 'POST' && path === '/insert-bookmark') {
-        const body = await readJson<{ url?: unknown; title?: unknown; note?: unknown; keywords?: unknown }>(request);
+      // A bookmark saved here: an address already on the page gets what is new about it instead of a second copy.
+      // `insert: false` only looks for it (and updates it): see insertBookmark in pages.ts.
+      if (request.method === 'POST' && path === '/save-bookmark') {
+        const body = await readJson<{ url?: unknown; title?: unknown; note?: unknown; keywords?: unknown; insert?: unknown; replaceNote?: unknown; update?: unknown }>(request);
         const url = str(body.url, 'url', 2000);
         const title = str(body.title, 'title', 300);
         const note = typeof body.note === 'string' ? body.note.trim().slice(0, 1000) : '';
         const keywords = Array.isArray(body.keywords)
           ? body.keywords.filter((k): k is string => typeof k === 'string' && !!k.trim()).slice(0, 20)
           : [];
+        // nothing below waits until the bookmark is in, so two saves at once can't both find it missing
+        const found = findBookmark(this.document.getXmlFragment(FRAGMENT), bookmarkKey(url));
+        if (found) {
+          const saved = savedBookmark(found);
+          const merged = [...new Set([...saved.keywords, ...keywords])].slice(0, 20);
+          const conflict = !!note && !!saved.note && note !== saved.note && body.replaceNote !== true;
+          const newNote = note && !conflict && note !== saved.note;
+          const changed = body.update !== false && !this.isOversize() && (merged.length > saved.keywords.length || !!newNote);
+          if (changed) {
+            this.document.transact(() => {
+              if (newNote) found.setAttribute('note', note);
+              if (merged.length) found.setAttribute('keywords', merged.join(', '));
+            });
+            await this.persist(true);
+          }
+          return json({ found: true, updated: changed, conflict, existing: savedBookmark(found) });
+        }
+        if (body.insert !== true) return json({ found: false });
         if (this.isOversize()) throw new HttpError(413, 'this page is over its size limit and cannot be edited');
         let host = '';
         try { host = new URL(url).hostname; } catch { /* ignore */ }
@@ -981,6 +1002,28 @@ function appendBlockToFragment(frag: Y.XmlFragment, blockEl: Y.XmlElement): void
     frag.push([container]);
   }
 }
+
+function findBookmark(node: Y.XmlFragment | Y.XmlElement, key: string): Y.XmlElement | null {
+  for (const child of node.toArray()) {
+    if (!(child instanceof Y.XmlElement)) continue;
+    if (child.nodeName === 'bookmark') {
+      const url = child.getAttribute('url');
+      if (url && bookmarkKey(url) === key) return child;
+      continue;
+    }
+    const inside = findBookmark(child, key);
+    if (inside) return inside;
+  }
+  return null;
+}
+
+const savedBookmark = (el: Y.XmlElement): SavedBookmark => ({
+  url: el.getAttribute('url') ?? '',
+  title: el.getAttribute('title') ?? '',
+  note: el.getAttribute('note') ?? '',
+  keywords: (el.getAttribute('keywords') ?? '').split(',').map((k) => k.trim()).filter(Boolean),
+  savedAt: el.getAttribute('savedAt') ?? '',
+});
 
 function base64ToBytes(b64: string): Uint8Array {
   const bin = atob(b64);
