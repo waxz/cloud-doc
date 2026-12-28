@@ -3,6 +3,7 @@
 // with it too (criticalCss in vite.config.ts picks the styles the first paint needs from what these use).
 import * as Y from 'yjs';
 import { CODE_LANGUAGES, codeColouring, highlightCode, resolveCodeLanguage } from '../client/src/codeHighlight.js';
+import { cellSpan, spanWidths } from '../client/src/tableSpan.js';
 import { escapeHtml } from './escape-html.js';
 
 /** A block the reader can't draw: it stops there, and so does this. */
@@ -88,7 +89,7 @@ function table(content: Y.XmlElement): string {
           return `<p>${inline(para)}</p>`;
         });
         const widths = cell.getAttribute('colwidth') as unknown;
-        const span = attr('colspan', Number(cell.getAttribute('colspan')) || 1) + attr('rowspan', Number(cell.getAttribute('rowspan')) || 1);
+        const span = attr('colspan', cellSpan(cell.getAttribute('colspan'))) + attr('rowspan', cellSpan(cell.getAttribute('rowspan')));
         return `<${tag}${span}${Array.isArray(widths) ? attr('colwidth', widths.join(',')) : ''}>${paras.join('')}</${tag}>`;
       });
       return `<tr>${cells.join('')}</tr>`;
@@ -96,11 +97,12 @@ function table(content: Y.XmlElement): string {
     .join('');
   const first = content.get(0);
   const columns = first instanceof Y.XmlElement
-    ? first.toArray().flatMap((cell) => {
-        if (!(cell instanceof Y.XmlElement)) return [];
-        const widths = cell.getAttribute('colwidth') as unknown;
-        return Array.from({ length: Number(cell.getAttribute('colspan')) || 1 }, (_, j) => (Array.isArray(widths) ? Number(widths[j]) || 0 : 0));
-      })
+    ? spanWidths(
+        first
+          .toArray()
+          .filter((cell) => cell instanceof Y.XmlElement)
+          .map((cell) => ({ colspan: cell.getAttribute('colspan'), colwidth: cell.getAttribute('colwidth') as unknown }))
+      )
     : [];
   const total = columns.reduce((sum, w) => sum + (w || CELL_MIN_WIDTH), 0);
   const style = `--default-cell-min-width:${CELL_MIN_WIDTH}px;${columns.every(Boolean) ? 'width' : 'min-width'}:${total}px`;
@@ -243,7 +245,7 @@ export function markup(page: Drawn, projectName: string, updatedAt: number, styl
   return (
     `<div id="first-view" class="first-view" aria-hidden="true"><div class="first-view-nav"></div>` +
     `<div class="main first-view-main${bg}"><div class="page-opening"><div class="page-reader page-layout${bg}${margin}${font}"><div class="page-main">` +
-    `<div class="page-header first-view-header"><span class="crumb crumb-root">${escapeHtml(projectName)}</span><span class="crumb-sep">/</span><span class="crumb current">${title || 'Untitled'}</span></div>` +
+    `<div class="page-header first-view-header">${projectName ? `<span class="crumb crumb-root">${escapeHtml(projectName)}</span><span class="crumb-sep">/</span>` : ''}<span class="crumb current">${title || 'Untitled'}</span></div>` +
     `<div class="page is-reading${page.article ? ' is-article' : ''}">` +
     `<div class="page-bar first-view-bar"><span class="live-pill is-reading"><span class="live-dot"></span><span class="live-pill-text">Reading</span></span><div class="page-bar-tools first-view-tools">${editor ? '<span class="first-view-modes"></span>' : ''}</div></div>` +
     `<div class="title-row">${page.icon ? `<span class="page-icon">${escapeHtml(page.icon)}</span>` : ''}<div class="title">${title}</div></div>` +

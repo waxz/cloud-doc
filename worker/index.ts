@@ -323,17 +323,26 @@ export default {
       const session = together && decodes(p) ? await sessionHash(req) : null;
       if (together && session) caller = new Caller(null, session);
       else if (p !== '/mcp') user = await currentUser(req, env);
-      const rate = caller ? refusedBefore(session!) : p === '/mcp' || p.startsWith('/api/') || p.startsWith('/parties/') || p.startsWith('/s/') ? await checkRate(env, user, req) : null;
+      // a page's address counts only when it has a page to draw: signed out it is just the app's own file
+      const drawsPage = !!user && req.method === 'GET' && p.startsWith('/w/') && env.STATIC_PAGES === '1';
+      const rate = caller ? refusedBefore(session!) : p === '/mcp' || p.startsWith('/api/') || p.startsWith('/parties/') || p.startsWith('/s/') || drawsPage ? await checkRate(env, user, req) : null;
       const allowExtensionApi =
         (p === '/api/auth/token' && !!extOrigin) ||
         (!!bearerToken(req) && (!origin || !!extOrigin));
-      if (rate && !rate.ok) res = json({ error: rate.message }, 429, { 'retry-after': String(rate.retryAfter) });
+      if (rate && !rate.ok && !drawsPage) res = json({ error: rate.message }, 429, { 'retry-after': String(rate.retryAfter) });
       else if (p.startsWith('/parties/')) res = await sync(req, env, user);
       else if (p.startsWith('/s/') && (req.method === 'GET' || req.method === 'HEAD')) {
         const [, token, page] = /^\/s\/([\w-]+)(?:\/([\w-]+))?\/?$/.exec(p) ?? [];
         res = token ? await sharePage(req, env, ctx, token, page) : await appShell(req, env);
       }
-      else if (p.startsWith('/w/') && (req.method === 'GET' || req.method === 'HEAD')) res = await pageAddress(req, env, ctx, user, p);
+      else if (p.startsWith('/w/') && (req.method === 'GET' || req.method === 'HEAD')) {
+        // over the limit, the app still opens (and says so itself); only the drawing is left out
+        res = await pageAddress(req, env, ctx, rate && !rate.ok ? null : user, p);
+        if (drawsPage) {
+          recordUsage(user, req, res);
+          ctx.waitUntil(flushUsage(env));
+        }
+      }
       else if (p === '/mcp') res = await mcp.handleMcp(req, env, user, mcpTokenId);
       else if (p.startsWith('/api/') && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !sameSiteOrigin(req, url) && !allowExtensionApi) {
         res = json({ error: 'cross-origin request blocked' }, 403);

@@ -16,6 +16,7 @@ import { previewData } from './previewData';
 import type { Intent } from './readerIntent';
 import { loadReadingSettings } from './readingSettings';
 import { href, navigate } from './route';
+import { cellSpan, spanWidths } from './tableSpan';
 import { pollWhenVisible, timeAgo } from './util';
 
 const TAGS: Record<string, 'p' | 'blockquote'> = { paragraph: 'p', bulletListItem: 'p', numberedListItem: 'p', checkListItem: 'p', quote: 'blockquote' };
@@ -124,11 +125,8 @@ const CELL_MIN_WIDTH = 120;
 function columnWidths(table: Y.XmlElement): number[] {
   const first = table.get(0);
   if (!(first instanceof Y.XmlElement)) return [];
-  return first.toArray().flatMap((cell) => {
-    if (!(cell instanceof Y.XmlElement)) return [];
-    const widths = cell.getAttribute('colwidth') as unknown;
-    return Array.from({ length: Number(cell.getAttribute('colspan')) || 1 }, (_, j) => (Array.isArray(widths) ? Number(widths[j]) || 0 : 0));
-  });
+  const cells = first.toArray().filter((cell) => cell instanceof Y.XmlElement);
+  return spanWidths(cells.map((cell) => ({ colspan: cell.getAttribute('colspan'), colwidth: cell.getAttribute('colwidth') as unknown })));
 }
 
 /** The table's width: fixed if every column has one, otherwise at least the columns' widths or minimums. */
@@ -156,8 +154,8 @@ function table(content: Y.XmlElement, out: Drawn): ReactNode {
           return (
             <Cell
               key={c}
-              colSpan={Number(cell.getAttribute('colspan')) || 1}
-              rowSpan={Number(cell.getAttribute('rowspan')) || 1}
+              colSpan={cellSpan(cell.getAttribute('colspan'))}
+              rowSpan={cellSpan(cell.getAttribute('rowspan'))}
               {...(Array.isArray(widths) ? { colwidth: widths.join(',') } : {})}
             >
               {cell.toArray().map((para, i) => {
