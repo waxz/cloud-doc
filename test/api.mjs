@@ -329,6 +329,7 @@ await carol.expect(404, 'GET', `/api/pages/${gPage.id}`);
     const para = new Y.XmlElement('tableParagraph');
     td.push([para]);
     cell(para);
+    return td;
   };
   live.doc.transact(() => {
     const group = new Y.XmlElement('blockGroup');
@@ -358,6 +359,8 @@ await carol.expect(404, 'GET', `/api/pages/${gPage.id}`);
     });
     add(4, (b) => tableOf(b, (p) => textIn(p, `cell ${run}`)));
     add(5, (b) => textIn(el(b, 'paragraph'), `between ${run}`));
+    // any editor can write any span: it is held to what a table can use
+    add('wide', (b) => tableOf(b, (p) => textIn(p, `wide ${run}`)).setAttribute('colspan', 100_000_000));
     // a table with an image in a cell: the reader stops there
     add(6, (b) => tableOf(b, (p) => p.push([new Y.XmlElement('inline-image')])));
     add(7, (b) => textIn(el(b, 'paragraph'), `after ${run}`));
@@ -371,6 +374,7 @@ await carol.expect(404, 'GET', `/api/pages/${gPage.id}`);
   assert.ok(drawnMixed.includes('<img class="bn-visual-media" src="/api/files/x/pic &#34;1&#34;.png"') && drawnMixed.includes('width="320"'), 'an image, at its width');
   assert.ok(drawnMixed.includes(`<figcaption class="bn-file-caption">caption &#60;${run}&#62;</figcaption>`), 'with its caption, escaped');
   assert.ok(drawnMixed.includes(`<td colspan="1" rowspan="1"><p><span>cell ${run}</span></p></td>`) && drawnMixed.includes(`between ${run}`), 'a table of text');
+  assert.ok(drawnMixed.includes(`<td colspan="1000" rowspan="1"><p><span>wide ${run}`) && drawnMixed.split('<col>').length < 1100, 'a huge column span is capped');
   assert.ok(!drawnMixed.includes(`after ${run}`), 'and nothing past a block the reader stops at');
   for (const [who, wid, pid, why] of [
     [bob, ws.id, sOther.id, 'a private project'],
@@ -385,6 +389,15 @@ await carol.expect(404, 'GET', `/api/pages/${gPage.id}`);
     const alone = await fetch(`${BASE}/w/${wid}/p/${pid}`, { headers: { cookie: who.cookieHeader ?? '', 'x-cloud-doc-first-view': '1' } }).then((x) => x.text());
     assert.ok(!alone.includes('id="first-view"') && !alone.includes(`text ${run}`), `${why}: no text asked for alone`);
   }
+}
+{
+  // through a share link alone, the view doesn't name the project, as the page's own answer doesn't
+  const open = await alice.ok('POST', `/api/pages/${gPage.id}/shares`, { role: 'viewer' });
+  await carol.ok('GET', `/api/share/${open.token}`);
+  assert.equal((await carol.ok('GET', `/api/pages/${gPage.id}`)).project, null);
+  const view = await fetch(`${BASE}/w/${ws.id}/p/${gPage.id}`, { headers: { cookie: carol.cookieHeader, 'x-cloud-doc-first-view': '1' } }).then((x) => x.text());
+  assert.ok(view.includes(`Open text ${run}`) && !view.includes('crumb-root'), 'no project name through a link');
+  await alice.ok('DELETE', `/api/shares/${open.token}`);
 }
 {
   // Pages asks the Worker for the page's view alone, to put into its own copy of the app
@@ -1395,7 +1408,26 @@ console.log('✓ share links: ready-made pages for guests, escaped, permission-c
   assert.equal((await alice.ok('GET', settings)).ratePerMinute, 600, 'a sensible limit is on by default');
   await alice.expect(400, 'PUT', settings, { ratePerMinute: -1 });
   await bob.expect(403, 'PUT', settings, { ratePerMinute: 5 });
+  // a page's address draws the page, so it counts too
+  const own = await alice.ok('POST', '/api/workspaces', { name: `Limits ${run}`, storageId: home.id });
+  const [ownProject] = await alice.ok('GET', `/api/workspaces/${own.id}/projects`);
+  const ownPage = await alice.ok('POST', `/api/projects/${ownProject.id}/pages`, {});
+  const typing = await alice.connect(ownPage.id);
+  typing.doc.getMap('meta').set('title', 'Counted');
+  await sleep(600);
+  await alice.ok('POST', `/api/workspaces/${own.id}/members`, { email: bob.email, role: 'member' });
+  typing.close();
+  const address = () => fetch(`${BASE}/w/${own.id}/p/${ownPage.id}`, { headers: { cookie: bob.cookieHeader } });
+  assert.ok((await (await address()).text()).includes('id="first-view"'));
   await alice.ok('PUT', settings, { ratePerMinute: 25 });
+  const opened = [];
+  for (let i = 0; i < 40; i++) {
+    const r = await address();
+    opened.push({ status: r.status, text: await r.text() });
+  }
+  assert.ok(opened.every((r) => r.status === 200 && r.text.includes('<div id="root">')), 'the app always opens');
+  const drew = opened.filter((r) => r.text.includes('id="first-view"')).length;
+  assert.ok(drew <= 25, `drawn only within the limit (${drew} of 40)`);
   const burst = await Promise.all(Array.from({ length: 60 }, () => bob.call('GET', '/api/me')));
   assert.ok(burst.filter((r) => r.status === 200).length <= 25, 'a member is held to the per-minute limit');
   assert.ok(burst.filter((r) => r.status === 429).length >= 35, 'the rest are told to slow down');
@@ -1417,6 +1449,7 @@ console.log('✓ share links: ready-made pages for guests, escaped, permission-c
   assert.equal((await alice.ok('GET', settings)).ratePerMinute, 600);
   assert.equal((await bob.call('GET', '/api/me')).status, 200);
   assert.equal((await carol.call('GET', '/api/me')).status, 200);
+  assert.ok((await (await address()).text()).includes('id="first-view"'), 'and pages are drawn again');
   console.log('✓ request limits: per minute and per hour, guests by address, admin exempt, retry-after');
 }
 

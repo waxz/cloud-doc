@@ -15,7 +15,7 @@ import { exportRoom } from './rooms.js';
 const STYLES_COOKIE = 'cloud-doc-css';
 
 /** Part of the cache key: change it whenever what `drawForReader` produces changes. */
-const VERSION = 4;
+const VERSION = 5;
 /** Bigger pages are left to the app: decoding one could take more CPU time than a free-plan request has. */
 const MAX_BYTES = 256 * 1024;
 
@@ -38,7 +38,8 @@ async function firstView(req: Request, env: Env, ctx: ExecutionContext, user: Us
     if (access.project.workspace_id !== wid) return '';
     const page = await drawn(env, ctx, pid, access.page.updated_at, access.cold);
     if (!page) return '';
-    return markup(page, access.project.name, access.page.updated_at, access.project.style_json, ['editor', 'admin'].includes(access.role));
+    // someone here through a share link isn't told the project (as getPage doesn't)
+    return markup(page, access.viaShare ? '' : access.project.name, access.page.updated_at, access.project.style_json, ['editor', 'admin'].includes(access.role));
   } catch (err) {
     // no access, or gone: the app says so in its own words
     if (!(err instanceof HttpError) || err.status >= 500) logError(env, 'request', 'first view', err);
