@@ -9,19 +9,24 @@
  */
 const PREFIX = 'enc1:';
 let secret: string | undefined;
-let keyPromise: Promise<CryptoKey> | undefined;
+// the finished key only: a request may not wait on work another one started (see ensureSchema in migrate.ts)
+let derived: CryptoKey | undefined;
 
 /** Called with the environment's secret on each request (cheap; the key itself is derived once). */
 export function useStorageKey(value: string | undefined): void {
   if (value === secret) return;
   secret = value;
-  keyPromise = undefined;
+  derived = undefined;
 }
 
-const key = () =>
-  (keyPromise ??= crypto.subtle
-    .digest('SHA-256', new TextEncoder().encode(secret ?? ''))
-    .then((raw) => crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt'])));
+async function key(): Promise<CryptoKey> {
+  if (derived) return derived;
+  const from = secret;
+  const raw = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(from ?? ''));
+  const made = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
+  if (from === secret) derived = made;
+  return made;
+}
 
 const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
 const unb64 = (text: string) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));

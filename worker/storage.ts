@@ -35,9 +35,8 @@ export const pageCommentsKey = (workspaceId: string, pageId: string) => `${ROOT}
 const historyFolder = (workspaceId: string, pageId: string) => `${ROOT}/${workspaceId}/${pageId}/history/`;
 export const workspaceFolder = (workspaceId: string) => `${ROOT}/${workspaceId}/`;
 
-/** Folders known to exist, per storage, for this isolate (bounded FIFO + in-flight dedupe). */
+/** Folders known to exist, per storage, for this isolate (bounded FIFO). */
 const madeDirs = new Set<string>();
-const inFlightDirs = new Map<string, Promise<void>>();
 const MAX_MADE_DIRS = 2000;
 
 function rememberDir(cacheKey: string) {
@@ -157,20 +156,25 @@ export class WebDav implements StorageBackend {
       const dir = `${parts.slice(0, i).join('/')}/`;
       const cacheKey = `${this.s.id}:${dir}`;
       if (madeDirs.has(cacheKey)) continue;
-      let pending = inFlightDirs.get(cacheKey);
-      if (!pending) {
-        pending = (async () => {
-          const res = await this.request('MKCOL', dir);
-          await res.body?.cancel().catch(() => undefined);
-          // 201 created, 405 already exists; anything else is a real problem.
-          if (!res.ok && res.status !== 405) {
-            throw new HttpError(502, `storage refused to create a folder (${res.status})`);
-          }
-          rememberDir(cacheKey);
-        })().finally(() => inFlightDirs.delete(cacheKey));
-        inFlightDirs.set(cacheKey, pending);
-      }
-      await pending;
+      await this.makeFolder(dir);
+      rememberDir(cacheKey);
+    }
+  }
+
+  /**
+   * Creates one folder; one that exists is fine. Another request may be creating it at the same moment (there is no
+   * waiting for it: see ensureSchema in migrate.ts), which some servers answer with a conflict or a lock: look, and try
+   * again, before calling that a failure.
+   */
+  private async makeFolder(dir: string): Promise<void> {
+    for (let attempt = 0; ; attempt++) {
+      const res = await this.request('MKCOL', dir);
+      await res.body?.cancel().catch(() => undefined);
+      // 201 created, 405 already exists
+      if (res.ok || res.status === 405) return;
+      if ((res.status === 409 || res.status === 423) && (await this.propfind(dir)) === 207) return;
+      if ((res.status !== 409 && res.status !== 423) || attempt >= 2) throw new HttpError(502, `storage refused to create a folder (${res.status})`);
+      await new Promise((resolve) => setTimeout(resolve, 150 * (attempt + 1)));
     }
   }
 
