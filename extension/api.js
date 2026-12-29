@@ -283,12 +283,22 @@ export const api = {
       ...(keywords?.length ? { keywords } : {}),
       ...(title ? { title } : {}),
     }),
-  insertBookmark: (pageId, { url, title, note = '', keywords = [] }) =>
+  /** Null when the address isn't bookmarked, or the server is too old to say. */
+  async lookUpBookmark(workspaceId, url) {
+    try {
+      return (await request('GET', `/api/workspaces/${encodeURIComponent(workspaceId)}/bookmarks/lookup?url=${encodeURIComponent(url)}`))?.bookmark || null;
+    } catch (err) {
+      if (err?.status === 404) return null;
+      throw err;
+    }
+  },
+  insertBookmark: (pageId, { url, title, note = '', keywords = [], replaceNote = false }) =>
     request('POST', `/api/pages/${encodeURIComponent(pageId)}/blocks/bookmark`, {
       url,
       title,
       note,
       ...(keywords?.length ? { keywords } : {}),
+      ...(replaceNote ? { replaceNote: true } : {}),
     }),
   deleteFile: (fileId) =>
     request('DELETE', `/api/files/${encodeURIComponent(fileId)}`),

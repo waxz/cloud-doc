@@ -1,5 +1,5 @@
 import { api, getCachedLocalPdf, removeCachedLocalPdf, removePdfSession, removeReadingProgress, listPdfSessions, hideManagerKey } from './api.js';
-import { localizeHtmlMedia, saveUrlAsBookmark, scrapeAndSaveTab } from './clipper.js';
+import { bookmarkOutcome, localizeHtmlMedia, saveUrlAsBookmark, scrapeAndSaveTab } from './clipper.js';
 import { createBackgroundTask, deleteTaskPayload, listBackgroundTasks, takeTaskPayload, updateBackgroundTask } from './tasks.js';
 
 const MENU_OPEN_PAGE = 'cloud-doc-open-pdf-page';
@@ -86,6 +86,14 @@ function defaultDetailForKind(kind) {
   return 'Capturing HTML…';
 }
 
+// One bookmark at a time: two at once could each create the Bookmarks page.
+let lastBookmark = Promise.resolve();
+function inTurn(save) {
+  const next = lastBookmark.then(save, save);
+  lastBookmark = next.catch(() => {});
+  return next;
+}
+
 async function executeBackgroundJob(kind, payload = {}) {
   const label = String(payload.title || payload.name || payload.url || defaultLabelForKind(kind)).trim();
   const task = await createBackgroundTask({
@@ -98,15 +106,16 @@ async function executeBackgroundJob(kind, payload = {}) {
   void (async () => {
     try {
       if (kind === 'bookmark') {
-        const res = await saveUrlAsBookmark({
+        const res = await inTurn(() => saveUrlAsBookmark({
           url: payload.url || '',
           title: payload.title || '',
           note: payload.note || '',
           keywords: payload.keywords || '',
-        });
+          replaceNote: payload.replaceNote === true,
+        }));
         await updateBackgroundTask(task.id, {
           status: 'done',
-          detail: `Bookmarked to "${res.pageTitle}"`,
+          detail: bookmarkOutcome(res),
           cloudUrl: res.cloudUrl || '',
           keywords: res.keywords || [],
         });

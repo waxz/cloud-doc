@@ -22,6 +22,7 @@ A Manifest V3 Chrome extension that connects to any Cloud Doc server, lets you o
   - Switch seamlessly between **Overview** (`Continue PDF & HTML Notes` + `Recent Bookmarks & Scraped HTML`), **PDF / HTML Viewer**, **Bookmarks & HTML**, **Notes Manager**, and the **Note Editor**.
 - **Web Clipper, Bookmarks & Per-Feature Storage Settings**:
   - Save current pages or links as bookmarks with optional notes and `#keyword` tags, or scrape self-contained static HTML snapshots straight into configured workspace/project targets.
+  - Saving an address that is already bookmarked in the workspace adds no second copy, also when it differs only in `http`/`https`, a trailing slash, tracking parameters or a page anchor. New keywords are added to the saved bookmark; if your note differs from the saved one, the popup asks which to keep (the context menu keeps the saved one).
   - Configure independent default Workspace / Project settings in the browser for **PDF Notes**, **Bookmarks**, and **Scraped HTML**, and search/filter saved clips by text or clickable `#keywords`.
 - **HTML Viewer, Element Inspector & Highlight/Note Sync**:
   - Render scraped/local HTML safely in a script-free sandboxed viewer (`allow-same-origin` with `script-src 'none'` CSP), select text to highlight in 7 colours × 4 shapes or take synced notes, and click `<mark>` highlights to open thread popovers.

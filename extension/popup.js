@@ -21,6 +21,7 @@ import {
   samePdfSessionTarget,
   savePrefs,
 } from './api.js';
+import { cloudPageUrl, resolveStorageTarget } from './clipper.js';
 import { dispatchBackgroundTask, mountBackgroundTasksBar } from './tasks.js';
 
 const loginView = document.getElementById('login-view');
@@ -850,7 +851,7 @@ async function renderApp(session) {
       ...(selectedWs === prefs.pdfWorkspaceId && prefs.pdfProjectId ? { projectId: prefs.pdfProjectId } : {}),
     });
   }
-  await Promise.all([detectActiveTabPdf(), loadWorkspacePdfs(selectedWs)]);
+  await Promise.all([detectActiveTabPdf().then(() => void showSavedBookmark()), loadWorkspacePdfs(selectedWs)]);
   void refreshClipTargetHint();
   if (new URLSearchParams(window.location.search).get('settings') === '1') {
     await openSettingsPanel();
@@ -1021,6 +1022,55 @@ settingScrapeFolder?.addEventListener('change', async () => {
   flashSettingsSaved();
 });
 
+/** The current tab's bookmark, if it is one already (looked up as the popup opens). */
+let savedBookmark = null;
+
+async function showSavedBookmark() {
+  const url = activeTabInfo?.url;
+  savedBookmark = null;
+  if (!url || !/^https?:/i.test(url)) return;
+  try {
+    const { session, workspaceId } = await resolveStorageTarget('bookmark');
+    const found = await api.lookUpBookmark(workspaceId, url);
+    if (!found || activeTabInfo?.url !== url) return;
+    savedBookmark = found;
+    showClipStatus(`Already bookmarked in "${found.pageTitle}"${found.note ? `: ${found.note}` : ''}`, {
+      linkUrl: cloudPageUrl(session.serverUrl, workspaceId, found.pageId),
+      keywords: found.keywords,
+    });
+  } catch {
+    // saving still checks for itself
+  }
+}
+
+/** A new note for a bookmark that has another one: which to keep is the person's call. */
+function askAboutNote(found, payload) {
+  showClipStatus(`Already bookmarked with the note "${found.note}". Replace it with yours?`);
+  const row = document.createElement('div');
+  row.className = 'clip-status-top';
+  for (const [label, replaceNote] of [['Replace note', true], ['Keep old note', false]]) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'link-btn';
+    button.textContent = label;
+    button.addEventListener('click', () => void queueBookmark({ ...payload, replaceNote }));
+    row.appendChild(button);
+  }
+  clipStatus.appendChild(row);
+}
+
+async function queueBookmark(payload) {
+  bookmarkNoteInput.value = '';
+  clipKeywordsInput.value = '';
+  clipStatus.classList.add('hidden');
+  savedBookmark = null;
+  try {
+    await dispatchBackgroundTask('bookmark', payload);
+  } catch (err) {
+    showClipStatus(err?.message || 'Could not queue bookmark task', { isError: true });
+  }
+}
+
 saveBookmarkBtn.addEventListener('click', async () => {
   if (!activeTabInfo) return;
   const payload = {
@@ -1030,14 +1080,8 @@ saveBookmarkBtn.addEventListener('click', async () => {
     note: bookmarkNoteInput.value.trim(),
     keywords: clipKeywordsInput.value.trim(),
   };
-  bookmarkNoteInput.value = '';
-  clipKeywordsInput.value = '';
-  clipStatus.classList.add('hidden');
-  try {
-    await dispatchBackgroundTask('bookmark', payload);
-  } catch (err) {
-    showClipStatus(err?.message || 'Could not queue bookmark task', { isError: true });
-  }
+  if (savedBookmark?.note && payload.note && payload.note !== savedBookmark.note) askAboutNote(savedBookmark, payload);
+  else await queueBookmark(payload);
 });
 
 optScrapeFixUrls?.addEventListener('change', () => {

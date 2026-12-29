@@ -1,4 +1,5 @@
 import { logError } from './errors.js';
+import { bookmarkKey } from './bookmarks.js';
 import * as Y from 'yjs';
 import { moveToTrash } from './trash.js';
 import {
@@ -688,13 +689,54 @@ export async function insertHtmlBlock(req: Request, env: Env, u: User | null, id
   return json({ ...roomData, clipId, keywords }, 201);
 }
 
-/** Appends a clickable URL bookmark item to a page. */
+/** Where this address is already bookmarked, among the workspace's projects this person can see. Newest first. */
+async function bookmarkedPages(env: Env, user: User, wid: string, url: string) {
+  const key = bookmarkKey(url);
+  let host = '';
+  try {
+    host = new URL(url).host.toLowerCase();
+  } catch {
+    return [];
+  }
+  const projects = await visibleProjects(env, user, wid);
+  if (!projects.length) return [];
+  const { results } = await env.DB.prepare(
+    `SELECT c.page_id, c.url, c.title, c.note, c.keywords_json, c.created_at, c.project_id, p.title AS page_title
+     FROM web_clips c JOIN pages p ON p.id = c.page_id
+     WHERE c.workspace_id = ?1 AND c.kind = 'bookmark' AND c.project_id IN (SELECT value FROM json_each(?2))
+       AND instr(lower(c.url), ?3) > 0
+     ORDER BY c.created_at DESC
+     LIMIT 500`
+  )
+    .bind(wid, JSON.stringify(projects.map((p) => p.id)), host)
+    .all<{ page_id: string; url: string; title: string; note: string; keywords_json: string; created_at: number; project_id: string; page_title: string }>();
+  return results.filter((r) => bookmarkKey(r.url) === key);
+}
+
+/** Whether an address is already bookmarked in the workspace, for the extension to say so before saving. */
+export async function lookUpBookmark(env: Env, u: User | null, wid: string, reqUrl: URL): Promise<Response> {
+  const user = requireUser(u);
+  await requireWorkspace(env, user, wid);
+  const url = str(reqUrl.searchParams.get('url'), 'url', 2000);
+  const [hit] = await bookmarkedPages(env, user, wid, url);
+  return json({
+    bookmark: hit
+      ? { pageId: hit.page_id, pageTitle: hit.page_title || 'Untitled', url: hit.url, title: hit.title, note: hit.note, keywords: parseKeywordsJson(hit.keywords_json), createdAt: hit.created_at }
+      : null,
+  });
+}
+
+/**
+ * Appends a clickable URL bookmark item to a page, unless the address is already bookmarked there or elsewhere in the
+ * workspace: then that bookmark gets the new keywords and, if it had none, the note. A different note is a conflict: the
+ * saved one is kept unless `replaceNote` says otherwise.
+ */
 export async function insertBookmark(req: Request, env: Env, u: User | null, id: string): Promise<Response> {
   const user = requireUser(u);
   const access = await requirePage(req, env, user, id, 'editor');
   if (access.viaShare) throw new HttpError(403, 'share links cannot add bookmarks');
   await requireProject(env, user, access.page.project_id, 'editor');
-  const body = await readJson<{ url?: unknown; title?: unknown; note?: unknown; keywords?: unknown }>(req);
+  const body = await readJson<{ url?: unknown; title?: unknown; note?: unknown; keywords?: unknown; replaceNote?: unknown }>(req);
   const url = str(body.url, 'url', 2000);
   if (!/^https?:\/\//i.test(url)) {
     throw new HttpError(400, 'bookmark url must start with http:// or https://');
@@ -702,17 +744,36 @@ export async function insertBookmark(req: Request, env: Env, u: User | null, id:
   const title = typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 300) : url;
   const note = typeof body.note === 'string' ? body.note.trim().slice(0, 1000) : '';
   const keywords = normalizeKeywords(body.keywords);
-  const response = await (await room(env, id)).fetch(new Request('http://room/insert-bookmark', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ url, title, note, keywords }),
-  }));
-  if (!response.ok) {
-    const result = await response.json() as { error?: string };
-    throw new HttpError(response.status, result.error ?? 'could not insert bookmark');
-  }
-  const roomData = await response.json() as Record<string, unknown>;
   const wid = await workspaceOfPage(env, id);
+  const save = async (pageId: string, how: { insert: boolean; update: boolean }) => {
+    const response = await (await room(env, pageId)).fetch(new Request('http://room/save-bookmark', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url, title, note, keywords, replaceNote: body.replaceNote === true, ...how }),
+    }));
+    if (!response.ok) {
+      const result = await response.json() as { error?: string };
+      throw new HttpError(response.status, result.error ?? 'could not insert bookmark');
+    }
+    return { status: response.status, data: await response.json() as Record<string, unknown> };
+  };
+  const duplicate = (pageId: string, pageTitle: string, data: Record<string, unknown>) =>
+    json({ inserted: false, duplicate: true, updated: data.updated, conflict: data.conflict, existing: data.existing, pageId, pageTitle });
+
+  // The page saved to first, then the others that have it (one deleted from its page since it was indexed is passed by).
+  const elsewhere = (await bookmarkedPages(env, user, wid, url)).filter((r) => r.page_id !== id);
+  if (elsewhere.length) {
+    const here = await save(id, { insert: false, update: true });
+    if (here.data.found) return duplicate(id, access.page.title, here.data);
+  }
+  for (const hit of elsewhere.slice(0, 5)) {
+    // changed only where this person may edit; otherwise just reported
+    const editable = await requirePage(req, env, user, hit.page_id, 'editor').then(() => true, () => false);
+    const there = await save(hit.page_id, { insert: false, update: editable });
+    if (there.data.found) return duplicate(hit.page_id, hit.page_title, there.data);
+  }
+  const saved = await save(id, { insert: true, update: true });
+  if (saved.status !== 201) return duplicate(id, access.page.title, saved.data);
   const clipId = newId();
   const now = Date.now();
   await env.DB.prepare(
@@ -721,7 +782,7 @@ export async function insertBookmark(req: Request, env: Env, u: User | null, id:
   )
     .bind(clipId, wid, access.page.project_id, id, title, url, JSON.stringify(keywords), note, user.id, now)
     .run();
-  return json({ ...roomData, clipId, keywords }, 201);
+  return json({ ...saved.data, clipId, keywords }, 201);
 }
 
 /**

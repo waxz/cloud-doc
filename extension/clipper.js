@@ -118,22 +118,33 @@ async function resolveOrCreateRootPage(tree, projectId, folderTitle) {
  * Saves a URL as a clickable bookmark inside the configured workspace-project's Bookmarks page
  * (creating the Bookmarks page automatically if absent).
  */
-export async function saveUrlAsBookmark({ url, title = '', note = '', keywords = '' }) {
+export async function saveUrlAsBookmark({ url, title = '', note = '', keywords = '', replaceNote = false }) {
   if (!isHttpUrl(url)) throw new Error('Only http(s) pages can be bookmarked.');
   const { session, prefs, workspaceId, projectId, tree } = await resolveStorageTarget('bookmark');
   const bookmarkTitle = String(prefs.bookmarkPageTitle || 'Bookmarks').trim() || 'Bookmarks';
   const targetPage = await resolveOrCreateRootPage(tree, projectId, bookmarkTitle);
   const cleanTitle = String(title || '').trim() || url;
   const kwList = normalizeKeywords(keywords);
-  await api.insertBookmark(targetPage.id, { url, title: cleanTitle, note, keywords: kwList });
+  const res = await api.insertBookmark(targetPage.id, { url, title: cleanTitle, note, keywords: kwList, replaceNote });
+  // an address that was already bookmarked may be on another page than the one saved to
+  const pageId = res?.pageId || targetPage.id;
   return {
     workspaceId,
     projectId,
-    pageId: targetPage.id,
-    pageTitle: targetPage.title || bookmarkTitle,
-    keywords: kwList,
-    cloudUrl: cloudPageUrl(session.serverUrl, workspaceId, targetPage.id),
+    pageId,
+    pageTitle: res?.pageTitle || targetPage.title || bookmarkTitle,
+    keywords: res?.existing?.keywords || kwList,
+    duplicate: !!res?.duplicate,
+    updated: !!res?.updated,
+    conflict: !!res?.conflict,
+    cloudUrl: cloudPageUrl(session.serverUrl, workspaceId, pageId),
   };
+}
+
+export function bookmarkOutcome({ pageTitle, duplicate, updated, conflict }) {
+  if (!duplicate) return `Bookmarked to "${pageTitle}"`;
+  if (conflict) return `Already in "${pageTitle}" with another note: kept that note${updated ? ', added the keywords' : ''}`;
+  return updated ? `Already in "${pageTitle}": updated it` : `Already in "${pageTitle}": not added again`;
 }
 
 /**
